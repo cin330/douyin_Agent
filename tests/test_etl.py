@@ -34,6 +34,10 @@ CASES = [
     (EMOJI, "https://p3.douyinpic.com/sticker.webp", "emoji", "[表情]"),
     (EMOJI, "", "emoji", "[表情]"),
     (EMOJI, None, "emoji", "[表情]"),
+    (EMOJI, "[1234567890123456789]", "emoji", "[表情]"),
+    (EMOJI, "[晚上好-早点睡]", "emoji", "[晚上好-早点睡]"),
+    (0, "[捂脸][捂脸][捂脸]", "emoji", "[捂脸][捂脸][捂脸]"),
+    (0, "[憨笑]我也这么觉得", "text", "[憨笑]我也这么觉得"),
     (0, "[微笑][微笑]", "emoji", "[微笑][微笑]"),
     (0, "😂😂", "emoji", "😂😂"),
     (0, "👍🏻 ❤️", "emoji", "👍🏻 ❤️"),
@@ -55,6 +59,9 @@ CASES = [
     (0, "[分享视频] 标题 | @作者 | https://www.douyin.com/video/7", "share", "[分享视频] 标题 @作者"),
     (SHARE, "[分享商品] 登山杖 | https://www.douyin.com/product/1", "share", "[分享商品] 登山杖"),
     (0, "[一起看视频] 邀你一起看视频", "share", "[一起看视频] 邀你一起看视频"),
+    (0, "[分享内容]", "share", "[分享]"),
+    (24, "[分享直播] 游戏主播小明正在直播 | @游戏主播小明", "share", "[分享直播] 游戏主播小明正在直播 @游戏主播小明"),
+    (24, "[分享图文] 我的小猫。#猫 | @撸猫日记 | https://www.douyin.com/note/77", "share", "[分享图文] 我的小猫。#猫 @撸猫日记"),
     (27, "[用户名片] 户外君 | 爱爬山 | https://www.douyin.com/user/x", "card", "[用户名片] 户外君 爱爬山"),
     (FORWARD, "小王: 去吗\n我: 去 https://a.com", "forward", "小王: 去吗\n我: 去"),
     (0, "[通话成功]", "call", "[通话]"),
@@ -72,7 +79,6 @@ DROPPED = [
     (0, None),
     (0, "   \u200b  "),
     (0, '{"aweType": 9999}'),
-    (0, "[分享内容]"),
 ]
 
 
@@ -126,6 +132,7 @@ def test_normalize_ts(raw, sec):
         ("[分享视频]  | https://www.douyin.com/video/5", "5", "", "", ()),
         ("[分享视频] 图文笔记 #穿搭 | @博主 | https://www.douyin.com/note/66", "66", "图文笔记 #穿搭", "博主", ("穿搭",)),
         ("[分享视频] #重复 #重复 话题 | @a | https://www.douyin.com/video/1", "1", "#重复 #重复 话题", "a", ("重复",)),
+        ("[分享动图] 猫猫 #萌宠 | @铲屎官 | https://www.douyin.com/note/8", "8", "猫猫 #萌宠", "铲屎官", ("萌宠",)),
     ],
 )
 def test_parse_share(content, item_id, title, author, hashtags):

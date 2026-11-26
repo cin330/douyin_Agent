@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from core import db
 from core.config import AppConfig, Paths, get_paths, load_config
-from core.etl import Cleaned, clean_message, normalize_text, normalize_ts
+from core.etl import Cleaned, ShareInfo, clean_message, normalize_text, normalize_ts, parse_share
 
 _PRIVATE_NAME_RE = re.compile(r"^与(.+)的对话$")
 SUFFIXES = (".jsonl", ".json")
@@ -31,7 +32,8 @@ class ImportReport:
     conv_type: str = "private"
     total: int = 0          # 文件里的消息条数
     added: int = 0
-    duplicates: int = 0     # 之前导入过的
+    updated: int = 0        # 之前导入过、这次内容有变化（比如清洗规则改进了）
+    duplicates: int = 0     # 之前导入过、内容没变
     dropped: int = 0        # 清洗后丢弃：系统消息、撤回提示等
     bad_lines: int = 0      # 无法解析的行
     no_timestamp: int = 0
@@ -46,6 +48,8 @@ class ImportReport:
             return f"❌ {self.source}：{self.error}"
         kinds = "、".join(f"{KIND_NAMES.get(k, k)} {n}" for k, n in self.kinds.most_common())
         parts = [f"✅ {self.conv_name}：新增 {self.added} 条"]
+        if self.updated:
+            parts.append(f"更新 {self.updated} 条")
         if self.duplicates:
             parts.append(f"已存在 {self.duplicates} 条")
         if self.dropped:
@@ -131,6 +135,16 @@ def _iter_records(path: Path, report: ImportReport) -> Iterator[dict]:
                 report.bad_lines += 1
 
 
+def _structured_share(value) -> ShareInfo | None:
+    """本项目采集器导出时附带的 douyinShare 字段，比从文本里解析更可靠。"""
+    if not isinstance(value, dict) or value.get("type") != "video" or not value.get("itemId"):
+        return None
+    title = normalize_text(value.get("title"))
+    parsed = parse_share(f"[分享视频] {title} | https://www.douyin.com/video/{value['itemId']}")
+    return ShareInfo(str(value["itemId"]), title, normalize_text(value.get("author")),
+                     parsed.hashtags if parsed else ())
+
+
 def _reply_prefix(m: dict) -> str:
     reply = m.get("replyTo")
     if not isinstance(reply, dict):
@@ -163,9 +177,12 @@ def _parse(path: Path, report: ImportReport) -> _Parsed:
             if cleaned is None:
                 report.dropped += 1
                 continue
+            structured = _structured_share(rec.get("douyinShare"))
+            if structured:
+                cleaned = dataclasses.replace(cleaned, share=structured)
             prefix = _reply_prefix(rec)
             if prefix and cleaned.kind in ("text", "emoji", "voice", "other"):
-                cleaned = Cleaned(cleaned.kind, prefix + cleaned.text)
+                cleaned = dataclasses.replace(cleaned, text=prefix + cleaned.text)
             sender = str(rec.get("sender") or "")
             name = normalize_text(rec.get("accountName") or rec.get("groupNickname"))
             if sender and name:
@@ -247,11 +264,18 @@ def import_file(path: Path, conn, owner_hint: str | None = None) -> ImportReport
         "ON CONFLICT(conv_id, platform_id) DO UPDATE SET name = excluded.name",
         [(conv_id, pid, n) for pid, n in parsed.members.items()],
     )
+    count_sql = "SELECT COUNT(*) FROM messages WHERE conv_id = ?"
+    existing = conn.execute(count_sql, (conv_id,)).fetchone()[0]
     before = conn.total_changes
+    # 已存在的消息只在清洗结果有变化时更新，这样改进清洗规则后重新导入就能修正旧数据
     conn.executemany(
-        "INSERT OR IGNORE INTO messages "
-        "(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content, item_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """INSERT INTO messages (id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content, item_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             sender_name = excluded.sender_name, type = excluded.type, kind = excluded.kind,
+             content = excluded.content, item_id = excluded.item_id
+           WHERE messages.content IS NOT excluded.content OR messages.kind IS NOT excluded.kind
+              OR messages.item_id IS NOT excluded.item_id OR messages.sender_name IS NOT excluded.sender_name""",
         [
             (
                 _message_id(conv_id, m), conv_id, m.sender, m.sender_name or parsed.members.get(m.sender, ""),
@@ -261,8 +285,10 @@ def import_file(path: Path, conn, owner_hint: str | None = None) -> ImportReport
             for m in parsed.messages
         ],
     )
-    report.added = conn.total_changes - before
-    report.duplicates = len(parsed.messages) - report.added
+    changes = conn.total_changes - before
+    report.added = conn.execute(count_sql, (conv_id,)).fetchone()[0] - existing
+    report.updated = changes - report.added
+    report.duplicates = len(parsed.messages) - changes
     report.kinds = Counter(m.cleaned.kind for m in parsed.messages)
     report.voice_with_text = sum(1 for m in parsed.messages if m.cleaned.kind == "voice" and m.cleaned.text != "[语音]")
     report.videos = _save_shared_videos(conn, parsed.messages)

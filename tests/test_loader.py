@@ -41,6 +41,17 @@ def test_reimport_adds_nothing(paths, tmp_path):
     assert reports[0].added == 0 and reports[0].duplicates == len(SAMPLE) - DROPPED_IN_SAMPLE
 
 
+def test_reimport_updates_changed_messages(paths, tmp_path):
+    msgs = [(False, 0, 0, "第一版内容", {}), (True, 10, 0, "不变的内容", {})]
+    import_paths([write_jsonl(tmp_path / "a.jsonl", records(messages=msgs))], paths)
+    msgs = [(False, 0, 0, "第二版内容", {}), (True, 10, 0, "不变的内容", {}), (False, 20, 0, "新消息", {})]
+    reports, _ = import_paths([write_jsonl(tmp_path / "a.jsonl", records(messages=msgs))], paths)
+    r = reports[0]
+    assert (r.added, r.updated, r.duplicates) == (1, 1, 1)
+    assert "更新 1 条" in r.summary()
+    assert _messages(paths)["srv_2002_0"]["content"] == "第二版内容"
+
+
 def test_json_with_bom_and_millisecond_timestamps(paths, tmp_path):
     f = write_json(tmp_path / "xw.json", records(ts_scale=1000), bom=True)
     reports, _ = import_paths([f], paths)

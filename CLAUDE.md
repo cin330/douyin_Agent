@@ -19,6 +19,9 @@ uv run pytest tests/test_config.py::test_roundtrip_keeps_chinese   # 单个测�
 uv run ruff check .                       # lint（--fix 自动修复）
 uv run python scripts/check_env.py        # 环境自检；加 --api 测试 data/config.yaml 里的模型接口
 uv run douyin-agent import <文件或目录>    # 导入 ChatLab JSONL/JSON；info 查看统计；set-owner <ID> 指定「我」
+uv run douyin-agent login                  # 弹出浏览器扫码登录抖音（登录态存 data/collector/）
+uv run douyin-agent conversations          # 列出私信会话
+uv run douyin-agent export --names "A,B"   # 采集 → 导出 JSONL → 自动导入（--incremental 只拉新消息）
 ```
 
 uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
@@ -27,7 +30,7 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 **采集与分析解耦，唯一接口是 ChatLab v0.0.2 JSONL。** 采集层（`core/collector/`）把抖音私信写成 JSONL 放进 `data/raw_jsonl/`；之后的导入、清洗、切块、检索、画像只读 JSONL，不依赖采集器。抖音改版只影响采集层；用户也可以直接导入别的工具导出的 ChatLab 文件。
 
-**采集层借用上游 douyin-chat-export（MIT）。** 它靠 Playwright 持久化浏览器在页面里调用抖音 IM 接口，借用页面签名，所以采集必须有浏览器（Cookie 导入也只是写进浏览器 profile）。计划以最小改动放在 `core/collector/upstream/`（ruff 已排除该目录），改动记录在 `UPSTREAM.md`。Playwright 一律在子进程里跑（Windows 上和 Streamlit 的事件循环会冲突）。浏览器通道由 `core/collector/browser.py` 选择：Windows 优先系统 Edge（`msedge`），其它平台优先 Chrome，最后回退自带 Chromium。
+**采集层借用上游 douyin-chat-export（MIT）。** 它靠 Playwright 持久化浏览器在页面里调用抖音 IM 接口，借用页面签名，所以采集必须有浏览器（Cookie 导入也只是写进浏览器 profile）。以最小改动放在 `core/collector/upstream/`（ruff 已排除该目录），改动记录在 `UPSTREAM.md`。Playwright 一律在子进程里跑（Windows 上和 Streamlit 的事件循环会冲突）：`core/collector/runner.py` 启动 `core/collector/worker.py`，worker 把 `upstream/` 加进 sys.path，输出里 `@@` 开头的行是 JSON 事件。worker 的 `export` 是本项目自己的导出适配（不嵌图片、私聊写 `meta.convId`、分享卡片规范化并附 `douyinShare` 字段），改上游代码前先看 `upstream/UPSTREAM.md`。浏览器通道由 `core/collector/browser.py` 选择：Windows 优先系统 Edge（`msedge`），其它平台优先 Chrome，最后回退自带 Chromium。
 
 **所有私人数据都在 `data/` 下**（已 gitignore）：`config.yaml`（含 API Key）、`app.db`、`raw_jsonl/`、`collector/`（浏览器登录态等同账号密码）、`my_profile.md`、`logs/`。路径统一从 `core.config.get_paths()` 取；环境变量 `DOUYIN_AGENT_DATA_DIR` 可改位置，测试里的 `paths` fixture（`tests/conftest.py`）就是这样把每个测试隔离到临时目录的。
 

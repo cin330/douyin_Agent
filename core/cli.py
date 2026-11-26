@@ -103,6 +103,73 @@ def set_owner(owner_id: Annotated[str, typer.Argument(help="你自己的账号 I
     typer.echo(f"已设置。你发出的消息共 {mine} 条。")
 
 
+def _print_event(evt: dict) -> None:
+    if evt.get("event") == "error":
+        typer.echo(f"❌ {evt.get('message')}", err=True)
+
+
+@app.command()
+def login(timeout: Annotated[int, typer.Option(help="最多等待扫码的秒数")] = 300) -> None:
+    """弹出浏览器，用抖音 App 扫码登录。登录状态保存在 data/collector/，只需登录一次。"""
+    from core.collector.runner import run_worker
+
+    raise typer.Exit(run_worker(["login", "--timeout", str(timeout)], on_line=typer.echo, on_event=_print_event))
+
+
+@app.command()
+def conversations() -> None:
+    """列出抖音私信里的会话（需要先登录），用于选择要导出哪些。"""
+    from core.collector.runner import conversations_file, run_worker
+
+    items: list[dict] = []
+
+    def on_event(evt: dict) -> None:
+        if evt.get("event") == "conversations":
+            items.extend(evt["items"])
+        _print_event(evt)
+
+    code = run_worker(["list", "--out", str(conversations_file(get_paths().ensure()))], on_line=typer.echo,
+                      on_event=on_event)
+    if items:
+        typer.echo(f"\n共 {len(items)} 个会话：")
+        for i, c in enumerate(items, 1):
+            typer.echo(f"  {i:>3}. {c['nickname']}  （{c['time']}）")
+        typer.echo('\n导出示例：douyin-agent export --names "昵称1,昵称2"')
+    raise typer.Exit(code)
+
+
+@app.command()
+def export(
+    names: Annotated[str, typer.Option(help="要导出的会话昵称，逗号分隔（用 conversations 查看）")],
+    incremental: Annotated[bool, typer.Option(help="只拉取新消息")] = False,
+    auto_import: Annotated[bool, typer.Option("--import/--no-import", help="导出后自动导入知识库")] = True,
+) -> None:
+    """采集指定会话 → 导出 ChatLab JSONL 到 data/raw_jsonl/ → 自动导入。"""
+    from core.collector.runner import run_worker
+    from core.loader import import_paths
+
+    paths = get_paths().ensure()
+    args = ["extract", "--names", names] + (["--incremental"] if incremental else [])
+    code = run_worker(args, on_line=typer.echo, on_event=_print_event, paths=paths)
+    if code:
+        raise typer.Exit(code)
+    files: list[Path] = []
+
+    def on_event(evt: dict) -> None:
+        if evt.get("event") == "exported":
+            files.append(Path(evt["file"]))
+        _print_event(evt)
+
+    code = run_worker(["export", "--out-dir", str(paths.raw_jsonl), "--names", names], on_line=typer.echo,
+                      on_event=on_event, paths=paths)
+    if code or not auto_import:
+        raise typer.Exit(code)
+    typer.echo("\n== 导入知识库 ==")
+    reports, owner = import_paths(files, paths, copy=False)
+    for r in reports:
+        typer.echo(r.summary())
+
+
 def _date(ts: int | None) -> str:
     import datetime
 

@@ -39,10 +39,12 @@ _VOICE_RE = re.compile(r"^\[语音(?:\s*\d+(?:\.\d+)?\s*(?:秒|s|″|\"))?\]\s*"
 _VIDEO_RE = re.compile(r"^\[视频(?:\s*\d+(?:\.\d+)?\s*(?:秒|s))?\]\s*")
 _IMAGE_LABELS = ("[图片]", "[图片未下载]", "[照片]", "[动画表情]")
 _CALL_LABELS = ("[通话成功]", "[视频通话邀请]", "[语音通话]", "[视频通话]", "[通话]")
-_SYSTEM_EXACT = ("[系统消息]", "[分享内容]")
+_SYSTEM_EXACT = ("[系统消息]",)
 _SYSTEM_PREFIX = ("[系统] ", "[系统]")
 _RECALL_RE = re.compile(r"^.{0,30}撤回了一条消息[。.]?$")
-_SHARE_PREFIX = ("[分享视频]", "[分享商品]", "[分享直播]", "[分享", "[一起看视频]", "[链接]")
+_SHARE_PREFIX = ("[分享", "[一起看视频]", "[链接]")
+_LABEL_PREFIX_RE = re.compile(r"^\[[^\[\]\n]{1,8}\]")
+_NUMERIC_LABEL_RE = re.compile(r"^\[\d{6,}\]$")
 
 
 _VIDEO_URL_RE = re.compile(r"douyin\.com/(?:video|note)/(\d+)")
@@ -98,11 +100,7 @@ def parse_share(content: str) -> ShareInfo | None:
     m = _VIDEO_URL_RE.search(content)
     if not m:
         return None
-    first = content.split("\n", 1)[0]
-    for prefix in ("[分享视频]", "[一起看视频]", "[引用视频]"):
-        if first.startswith(prefix):
-            first = first[len(prefix):]
-            break
+    first = _LABEL_PREFIX_RE.sub("", content.split("\n", 1)[0], count=1)
     segments = [seg.strip() for seg in first.split("|")]
     author = ""
     title_parts = []
@@ -126,7 +124,8 @@ def is_emoji_only(text: str) -> bool:
 
 
 def _emoji_label(c: str) -> str:
-    if not c or _is_url_or_path(c) or c.startswith("{"):
+    if not c or _is_url_or_path(c) or c.startswith("{") or _NUMERIC_LABEL_RE.match(c):
+        # 纯数字标签：贴纸链接里编码的名字本身就是数字，对理解内容没有帮助
         return "[表情]"
     if _BRACKET_ONLY_RE.match(c) or is_emoji_only(c):
         return c
@@ -187,7 +186,9 @@ def clean_message(msg_type, content) -> Cleaned | None:
 
     # 7. 分享视频 / 商品 / 链接卡片：去链接保留标题和作者
     if t in (SHARE, LINK) or c.startswith(_SHARE_PREFIX):
-        return Cleaned("share", strip_links(c) or "[分享]", parse_share(c))
+        text = strip_links(c)
+        # 上游无法识别的分享卡片会写成「[分享内容]」
+        return Cleaned("share", "[分享]" if text in ("", "[分享内容]") else text, parse_share(c))
 
     # 8. 名片、合并转发、文件、位置、红包转账
     if t == CONTACT or c.startswith("[用户名片]"):

@@ -1,0 +1,293 @@
+"""采集子进程：python -m core.collector.worker <login|status|list|extract|export> ...
+
+只由 runner.py 启动（它负责设置环境变量），不要在 Streamlit 进程里直接 import：
+Playwright 在 Windows 上和 Streamlit 的事件循环会冲突。
+输出里以 @@ 开头的行是给调用方解析的 JSON 事件，其余是给人看的日志。
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+UPSTREAM_DIR = Path(__file__).resolve().parent / "upstream"
+DOUYIN_URL = "https://www.douyin.com/"
+
+
+def event(kind: str, /, **data) -> None:
+    print("@@" + json.dumps({"event": kind, **data}, ensure_ascii=False), flush=True)
+
+
+def _launch_kwargs(headless: bool) -> dict:
+    return {
+        "headless": headless,
+        "channel": os.environ.get("DOUYIN_BROWSER_CHANNEL") or None,
+        "viewport": {"width": 1280, "height": 800},
+        "locale": "zh-CN",
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
+
+
+def _has_session(cookies: list[dict]) -> bool:
+    # sessionid 是 httpOnly cookie，只能从浏览器 cookie 罐里读；值为空的残留不算登录
+    return any(c.get("name") == "sessionid" and c.get("value") for c in cookies)
+
+
+async def login(timeout: int) -> int:
+    """弹出浏览器让用户扫码。逻辑参照上游 login.py，去掉了 Docker 同步。"""
+    from common import paths
+    from playwright.async_api import async_playwright
+
+    os.makedirs(paths.BROWSER_PROFILE, exist_ok=True)
+    async with async_playwright() as pw:
+        ctx = await pw.chromium.launch_persistent_context(paths.BROWSER_PROFILE, **_launch_kwargs(False))
+        await ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        try:
+            await page.goto(DOUYIN_URL, wait_until="commit", timeout=60000)
+        except Exception as e:  # noqa: BLE001 - 页面加载慢不影响扫码
+            print(f"[!] 页面加载较慢，继续等待登录：{e}")
+        print(f"[*] 请在弹出的浏览器里用抖音 App 扫码登录（最多等 {timeout // 60} 分钟）")
+        event("waiting_scan")
+        for _ in range(timeout):
+            try:
+                if _has_session(await ctx.cookies()):
+                    print("[+] 登录成功")
+                    event("login_ok")
+                    await asyncio.sleep(2)  # 让浏览器把 cookie 写进 profile
+                    await ctx.close()
+                    return 0
+            except Exception:  # noqa: BLE001 - 页面跳转时读 cookie 可能失败，下一秒再试
+                pass
+            await asyncio.sleep(1)
+        await ctx.close()
+    event("error", message="登录超时，请重新扫码")
+    return 2
+
+
+async def status() -> int:
+    from common import paths
+    from playwright.async_api import async_playwright
+
+    if not os.path.isdir(paths.BROWSER_PROFILE):
+        event("status", logged_in=False)
+        return 0
+    async with async_playwright() as pw:
+        ctx = await pw.chromium.launch_persistent_context(paths.BROWSER_PROFILE, **_launch_kwargs(True))
+        logged_in = _has_session(await ctx.cookies("https://www.douyin.com"))
+        await ctx.close()
+    event("status", logged_in=logged_in)
+    return 0
+
+
+async def _with_scraper(fn, **kwargs) -> int:
+    from extractor.web_scraper import WebChatScraper
+
+    scraper = WebChatScraper(**kwargs)
+    try:
+        await scraper.launch()
+        if not await scraper.wait_for_login():
+            event("error", message="没有登录，请先运行登录（扫码）")
+            return 2
+        await fn(scraper)
+        return 0
+    finally:
+        await scraper.close()
+
+
+async def list_conversations(out: Path) -> int:
+    async def run(scraper):
+        convs = await scraper.list_conversations()
+        items = [
+            {"nickname": c.get("nickname") or c.get("name", ""), "time": c.get("time", ""), "preview": c.get("preview", "")}
+            for c in convs
+        ]
+        out.write_text(json.dumps({"discovered_at": int(time.time()), "items": items}, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        event("conversations", items=items)
+
+    return await _with_scraper(run)
+
+
+async def extract(names: str, incremental: bool) -> int:
+    async def run(scraper):
+        await scraper.extract_all()
+
+    return await _with_scraper(run, name_filter=names, incremental=incremental)
+
+
+def _share_meta(cj: dict | None) -> dict | None:
+    """从消息的 content_json 提取分享信息，兼容上游没处理的格式：
+
+    - 常规分享：itemId / content_title / content_name
+    - 新卡片（aweType 11054，视频、图文、动图）：item_id / description，作者名在 im_dynamic_patch 里
+    - 直播分享：room_id / room_owner_name / room_description（上游会写成「[分享内容]」）
+    """
+    from backend.forwarded import as_object
+
+    if not isinstance(cj, dict) or cj.get("related_share_video"):  # 回复里引用视频，不是分享
+        return None
+    cover = (as_object(cj.get("cover_url")).get("url_list") or [None])[0]
+    item_id = cj.get("itemId") or cj.get("item_id") or as_object(cj.get("aweme_info")).get("item_id")
+    if item_id:
+        patch = as_object(as_object(cj.get("im_dynamic_patch")).get("raw_data"))
+        desc = str(cj.get("content_title") or cj.get("description") or "")
+        label = "[分享视频]"
+        if desc.startswith("[") and "]" in desc[:8]:
+            label, desc = desc[: desc.index("]") + 1], desc[desc.index("]") + 1:]
+        title = desc.strip() or str(as_object(patch.get("top_bottom_top")).get("content") or "")
+        author = str(cj.get("content_name") or as_object(patch.get("top_bottom_content_right")).get("content") or "")
+        return {"type": "video", "label": label, "itemId": str(item_id), "title": title.strip(),
+                "author": author.strip(), "coverUrl": cover}
+    if cj.get("room_id"):
+        return {"type": "live", "label": "[分享直播]", "roomId": str(cj["room_id"]),
+                "title": str(cj.get("room_description") or ""), "author": str(cj.get("room_owner_name") or ""),
+                "coverUrl": cover}
+    return None
+
+
+def _normalize_share(msg: dict, share: dict) -> None:
+    """把分享消息改写成统一格式「标签 标题 | @作者 | 链接」，并附上结构化的 douyinShare 字段。"""
+    parts = [p for p in (share["title"], f"@{share['author']}" if share["author"] else "") if p]
+    if share["type"] == "video":
+        path = "note" if share["label"] in ("[分享图文]", "[分享动图]") else "video"
+        parts.append(f"https://www.douyin.com/{path}/{share['itemId']}")
+    content = f"{share['label']} " + " | ".join(parts)
+    old = str(msg.get("content") or "")
+    if "\n" in old:  # 保留上游附带的评论行
+        content += old[old.index("\n"):]
+    msg["content"] = content.strip()
+    msg["type"] = 24
+    msg["douyinShare"] = {k: v for k, v in share.items() if k != "label"}
+
+
+def export(out_dir: Path, names: set[str] | None) -> int:
+    """上游 chat.db → 每个会话一个 ChatLab JSONL。
+
+    和上游 export.py 的区别：不嵌入 base64 图片；私聊也在 meta 里写 convId（本项目扩展字段），
+    文件名按会话固定，重复导出直接覆盖。
+    """
+    from common import paths
+    from common.db import init_db
+    from extractor.exporter import (
+        _detect_owner,
+        _get_content_json,
+        _safe_filename_component,
+        build_chatlab_header,
+        build_chatlab_message,
+        sender_display_name,
+    )
+    from extractor.models import get_db
+
+    init_db()
+    conn = get_db()
+    owner_uid, owner_name = _detect_owner(conn)
+    users_map = {r["uid"]: r["nickname"] for r in conn.execute("SELECT uid, nickname FROM users") if r["nickname"]}
+    convs = conn.execute(
+        "SELECT conv_id, name, conv_type FROM conversations ORDER BY last_message_time DESC"
+    ).fetchall()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exported_at = int(time.time())
+    written = 0
+    for row in convs:
+        conv_id, name, conv_type = row["conv_id"], row["name"], row["conv_type"]
+        if names and name not in names:
+            continue
+        msgs = conn.execute(
+            """SELECT m.*, vt.text_result AS voice_transcription, vt.status AS voice_transcription_status,
+                      vt.error AS voice_transcription_error
+               FROM messages m LEFT JOIN voice_transcriptions vt ON vt.msg_id = m.msg_id
+               WHERE m.conv_id = ? ORDER BY m.seq ASC""",
+            (conv_id,),
+        ).fetchall()
+        if not msgs:
+            continue
+        header = build_chatlab_header(conv_id, name, conv_type, owner_uid, exported_at)
+        header["meta"]["convId"] = conv_id
+        members: dict[str, str] = {}
+        lines = []
+        previous_shares: dict = {}
+        common_kw = dict(users_map=users_map, owner_uid=owner_uid, owner_name=owner_name,
+                         conv_type=conv_type, conv_name=name)
+        for m in msgs:
+            uid = m["sender_uid"] or ""
+            if uid and uid not in members:
+                members[uid] = sender_display_name(uid, m["sender_name"], **common_kw)
+            msg, _ = build_chatlab_message(m, conn, paths.MEDIA_DIR, previous_shares=previous_shares,
+                                           embed_images=False, **common_kw)
+            share = _share_meta(_get_content_json(m))
+            if share:
+                _normalize_share(msg, share)
+            lines.append({"_type": "message", **msg})
+        digest = hashlib.md5(str(conv_id).encode()).hexdigest()[:8]
+        target = out_dir / f"{_safe_filename_component(name, max_bytes=180)}_{digest}.jsonl"
+        tmp = target.with_suffix(".jsonl.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            for rec in [{"_type": "header", **header},
+                        *({"_type": "member", "platformId": k, "accountName": v} for k, v in members.items()),
+                        *lines]:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        os.replace(tmp, target)
+        written += 1
+        print(f"[+] 已导出 {name}：{len(lines)} 条 → {target.name}")
+        event("exported", name=name, file=str(target), messages=len(lines))
+    conn.close()
+    if not written:
+        event("error", message="没有可导出的会话，请先采集")
+        return 2
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if not os.environ.get("DOUYIN_COLLECTOR_DATA_DIR"):
+        print("请通过 core.collector.runner 启动（需要设置 DOUYIN_COLLECTOR_DATA_DIR）", file=sys.stderr)
+        return 64
+    sys.path.insert(0, str(UPSTREAM_DIR))
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+
+    parser = argparse.ArgumentParser(prog="worker")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("login")
+    p.add_argument("--timeout", type=int, default=300)
+    sub.add_parser("status")
+    p = sub.add_parser("list")
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("extract")
+    p.add_argument("--names", required=True, help="逗号分隔的会话昵称")
+    p.add_argument("--incremental", action="store_true")
+    p = sub.add_parser("export")
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--names", default="")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.cmd == "login":
+            return asyncio.run(login(args.timeout))
+        if args.cmd == "status":
+            return asyncio.run(status())
+        if args.cmd == "list":
+            return asyncio.run(list_conversations(args.out))
+        if args.cmd == "extract":
+            return asyncio.run(extract(args.names, args.incremental))
+        names = {n.strip() for n in args.names.split(",") if n.strip()} or None
+        return export(args.out_dir, names)
+    except KeyboardInterrupt:
+        event("error", message="已取消")
+        return 130
+    except Exception as e:  # noqa: BLE001 - 子进程兜底：把错误变成调用方能看懂的事件
+        import traceback
+
+        traceback.print_exc()
+        event("error", message=f"{type(e).__name__}: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
