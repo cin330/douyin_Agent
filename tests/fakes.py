@@ -46,10 +46,28 @@ class FakeLLM:
         self.fail = fail
         self.calls: list[list[dict]] = []
 
+    PROFILE_SUMMARY = {
+        "relationship": "好朋友", "topics": ["爬山"], "events": [{"date": "2024-03-01", "event": "约周末爬山"}],
+        "facts_about_me": ["喜欢爬山"], "my_style": "爱用[捂脸]", "my_traits": ["热情"],
+    }
+
+    def chat(self, messages, **kw):
+        self.calls.append(messages)
+        if self.fail:
+            raise self.fail
+        prompt = messages[-1]["content"]
+        if "## 各聊天对象的关系摘要" in prompt:
+            return "## 基本信息\n你喜欢爬山（和小王的聊天，2024-03）\n\n## 兴趣爱好\n爬山"
+        if "合并成一段关于这段关系的描述" in prompt:
+            return "你和对方是好朋友，2024-03-01 约了爬山。"
+        return "这是一段年度寄语。\n第二段。"
+
     def chat_json(self, messages, **kw):
         self.calls.append(messages)
         if self.fail:
             raise self.fail
+        if "facts_about_me" in messages[0]["content"]:
+            return dict(self.PROFILE_SUMMARY)
         items = []
         for line in messages[-1]["content"].splitlines():
             idx, _, title = line.partition(". ")

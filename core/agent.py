@@ -21,13 +21,14 @@ class Answer:
     note: str | None = None  # 给用户的提示，比如「指定的联系人不存在」
 
 
-def _system_prompt(paths: Paths) -> str:
+def _system_prompt(paths: Paths, conn) -> str:
     tpl = (ROOT_DIR / "prompts" / "answer_system.md").read_text(encoding="utf-8")
     try:
         profile = paths.profile.read_text(encoding="utf-8").strip() or NO_PROFILE
     except FileNotFoundError:
         profile = NO_PROFILE
-    return tpl.replace("{profile}", profile)
+    stats = db.get_meta(conn, "stats_card") or "（还没有统计数据，运行一次建库即可生成）"
+    return tpl.replace("{profile}", profile).replace("{stats}", stats)
 
 
 def build_messages(question: str, hits: list[Hit], system: str, masker: Masker | None) -> list[dict]:
@@ -68,7 +69,7 @@ def ask(
             extra = [h for h in recent(conn, conv_ids, since, until, cfg.retrieval.final_k) if h.chunk_id not in seen]
             hits = sorted(hits + extra, key=lambda h: h.start_ts)
         masker = Masker(conn) if cfg.privacy.masking else None
-        messages = build_messages(question, hits, _system_prompt(paths), masker)
+        messages = build_messages(question, hits, _system_prompt(paths, conn), masker)
         if masker:
             masker.save()
             conn.commit()

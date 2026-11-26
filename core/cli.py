@@ -265,6 +265,91 @@ def ask(
             typer.echo(f"[{i}] {first}")
 
 
+YearOpt = Annotated[int | None, typer.Option(help="只统计这一年，如 2026；不填则统计全部")]
+
+
+@app.command()
+def stats(year: YearOpt = None, contact: ContactOpt = None) -> None:
+    """聊天统计：消息量、活跃时段、回复速度、谁更主动、表情和分享视频（由代码精确计算）。"""
+    from core.retriever import resolve_contacts
+    from core.stats import compute, stats_card
+
+    cfg = load_config()
+    with db.session() as conn:
+        conv_ids = resolve_contacts(conn, contact) if contact else None
+        s = compute(conn, year=year, conv_ids=conv_ids, include_groups=cfg.privacy.include_groups)
+    typer.echo(stats_card(s, max_contacts=20))
+    if s["busiest_day"]:
+        b = s["busiest_day"]
+        typer.echo(f"- 最忙的一天：{b['date']}，{b['count']} 条（主要和 {b['contact']}）")
+    if s["latest_night"]:
+        n = s["latest_night"]
+        typer.echo(f"- 你最晚的一条消息：{n['date']} {n['time']}，发给 {n['contact']}")
+
+
+@app.command()
+def report(
+    year: YearOpt = None,
+    ai: Annotated[bool, typer.Option("--ai/--no-ai", help="让 AI 根据统计数字写一段年度寄语")] = True,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="生成后用浏览器打开")] = False,
+) -> None:
+    """生成年度报告（HTML，含图表），保存在 data/reports/。"""
+    from core.report import narrative, write
+    from core.stats import compute
+
+    paths = get_paths()
+    cfg = load_config(paths)
+    with db.session(paths) as conn:
+        s = compute(conn, year=year, include_groups=cfg.privacy.include_groups)
+    if not s["totals"]["messages"]:
+        typer.echo("这个时间范围里没有聊天记录")
+        raise typer.Exit(1)
+    story = None
+    if ai and cfg.llm_ready:
+        from core.llm import LLMError
+
+        typer.echo("正在让 AI 写年度寄语……")
+        try:
+            story = narrative(s, cfg)
+        except LLMError as e:
+            typer.echo(f"⚠️ 年度寄语没写成：{e}（报告的其它部分照常生成）")
+    out = write(s, paths, story)
+    typer.echo(f"✅ 报告已生成：{out}")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(out.as_uri())
+
+
+@app.command()
+def profile(
+    estimate_only: Annotated[bool, typer.Option("--estimate", help="只估算要处理多少内容，不调用大模型")] = False,
+) -> None:
+    """生成「AI 眼中的你」个人画像（data/my_profile.md），可手动修改；问答时会参考它。"""
+    from core.profiler import build_profile, estimate
+
+    plan = estimate()
+    typer.echo(plan.summary())
+    if estimate_only:
+        return
+    if not load_config().llm_ready:
+        typer.echo("还没配置大模型 API Key：请在 data/config.yaml 的 llm.api_key 填入你的 DeepSeek Key", err=True)
+        raise typer.Exit(2)
+    from core.llm import LLMError
+
+    def progress(stage: str, done: int, total: int) -> None:
+        typer.echo(f"  [{stage}] {done}/{total}")
+
+    try:
+        result = build_profile(on_progress=progress)
+    except LLMError as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(1) from None
+    if result["windows_failed"]:
+        typer.echo(f"⚠️ 有 {result['windows_failed']} 段没处理成功（{'；'.join(result['errors'])}），再运行一次会自动补上")
+    typer.echo(f"✅ 画像已生成：{result['path']}")
+
+
 def _date(ts: int | None) -> str:
     import datetime
 

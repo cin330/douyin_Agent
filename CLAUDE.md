@@ -25,6 +25,9 @@ uv run douyin-agent export --names "A,B"   # 采集 → 导出 JSONL → 自动�
 uv run douyin-agent build                  # 建库：视频主题归类 → 切块 → 关键词索引 → 本地向量化（增量）
 uv run douyin-agent search "问题"          # 只检索不调用大模型（不花钱，调试用）
 uv run douyin-agent ask "问题" -c 联系人    # 问答，附出处
+uv run douyin-agent stats [--year 2026]     # 统计（代码精确计算）
+uv run douyin-agent report --year 2026      # 年度报告 HTML（data/reports/），--no-ai 不写 AI 寄语
+uv run douyin-agent profile [--estimate]    # 个人画像 data/my_profile.md（窗口摘要有缓存）
 ```
 
 uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
@@ -42,6 +45,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 **清洗以内容为主、类型为辅**（`core/etl.py`）：上游把语音、视频、系统消息都标成 TEXT 类型，所以靠 `[语音 3秒] …` 这类内容特征识别；结果是 `Cleaned(kind, text)`，`kind` 存进 `messages.kind` 供统计和画像使用。用例在 `tests/test_etl.py`，改规则时先加用例。
 
 **RAG 链路**：`build.py` 串起 `video_topics.py`（方案 A，标题归类）→ `chunker.py`（块 ID 由内容哈希得出，内容变了就是新块）→ `index.py`（向量 + FTS5）；`agent.py` 调 `retriever.py` 混合检索后交给 `llm.py`。脱敏（`masking.py`）只在数据离开本机时做：发给大模型的片段和问题、以及 `embedding.provider: api` 时的建库文本；本地存储和本地向量化用原文。DeepSeek 默认开思考模式，`llm.py` 通过 `extra_body={"thinking": {"type": "disabled"}}` 关掉。测试用 `tests/fakes.py` 里的 FakeEmbedder / FakeLLM，不联网。
+
+**三层知识**：问答的 system prompt = 画像（`profiler.py` 生成的 `data/my_profile.md`）+ 统计卡片（`stats.py`，建库时存进 `meta.stats_card`）+ 检索片段。整体类问题靠统计卡片，具体事件靠片段。统计一律由代码计算，绝不让模型估算数字。`charts.py` 是不依赖图表库的 SVG 组件（配色按 dataviz 规范校验过），`report.py` 用它拼年度报告，界面也复用它。
 
 **时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。
 

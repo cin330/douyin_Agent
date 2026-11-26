@@ -225,6 +225,14 @@ def clean_message(msg_type, content) -> Cleaned | None:
     return Cleaned("text" if t in (TEXT, REPLY) else "other", c, quoted)
 
 
+_EMOJI_TOKEN_RE = re.compile(r"\[[^\[\]\n]{1,20}\]|[\U0001F300-\U0001FAFF]")
+
+
+def emoji_tokens(text: str) -> list[str]:
+    """拆出一条消息里的每个表情：方括号标签和常见 emoji 图形字符。"""
+    return _EMOJI_TOKEN_RE.findall(text)
+
+
 def is_low_value(text: str) -> bool:
     """画像抽样时跳过：短句、纯表情、纯占位符。"""
     return len(text) < 4 or is_emoji_only(text)

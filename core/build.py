@@ -124,6 +124,11 @@ def build(
             progress("向量化", report.embedded, len(todo))
         if not todo:
             db.set_meta(conn, "embedding_model", embedder.model_id)
+
+        # 4. 统计卡片：问答时给模型的「整体」数字
+        from core.stats import compute, stats_card
+
+        db.set_meta(conn, "stats_card", stats_card(compute(conn, include_groups=cfg.privacy.include_groups)))
         db.set_meta(conn, "built_at", str(int(time.time())))
         conn.commit()
     finally:
