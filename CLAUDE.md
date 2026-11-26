@@ -1,0 +1,43 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目是什么
+
+抖音记忆助手：把抖音私信聊天记录导出 → 自动建 RAG 知识库 → 生成个人画像 → 基于原话问答。目标用户是 Windows 上的编程新手，要求双击启动、全程网页操作。
+
+- `PLAN.md` 是**执行计划**（技术栈、架构、分阶段路线、验收标准），开发按其第 7 节的 Phase 顺序推进。
+- `1.md` 是用户最初的草案，只读参考，不要修改；两者冲突时以 `PLAN.md` 为准（第 2 节列了对草案的修正）。
+- `docs/spike-notes.md` 记录了对上游 douyin-chat-export 源码的分析结论（数据格式、时间戳单位、私聊无会话 ID 等），改采集或导入逻辑前先看。
+
+## 常用命令
+
+```bash
+uv sync                                   # 安装依赖（含 dev 组）
+uv run pytest -q                          # 全部测试
+uv run pytest tests/test_config.py::test_roundtrip_keeps_chinese   # 单个测试
+uv run ruff check .                       # lint（--fix 自动修复）
+uv run python scripts/check_env.py        # 环境自检；加 --api 测试 data/config.yaml 里的模型接口
+```
+
+uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
+
+## 架构要点
+
+**采集与分析解耦，唯一接口是 ChatLab v0.0.2 JSONL。** 采集层（`core/collector/`）把抖音私信写成 JSONL 放进 `data/raw_jsonl/`；之后的导入、清洗、切块、检索、画像只读 JSONL，不依赖采集器。抖音改版只影响采集层；用户也可以直接导入别的工具导出的 ChatLab 文件。
+
+**采集层借用上游 douyin-chat-export（MIT）。** 它靠 Playwright 持久化浏览器在页面里调用抖音 IM 接口，借用页面签名，所以采集必须有浏览器（Cookie 导入也只是写进浏览器 profile）。计划以最小改动放在 `core/collector/upstream/`（ruff 已排除该目录），改动记录在 `UPSTREAM.md`。Playwright 一律在子进程里跑（Windows 上和 Streamlit 的事件循环会冲突）。浏览器通道由 `core/collector/browser.py` 选择：Windows 优先系统 Edge（`msedge`），其它平台优先 Chrome，最后回退自带 Chromium。
+
+**所有私人数据都在 `data/` 下**（已 gitignore）：`config.yaml`（含 API Key）、`app.db`、`raw_jsonl/`、`collector/`（浏览器登录态等同账号密码）、`my_profile.md`、`logs/`。路径统一从 `core.config.get_paths()` 取；环境变量 `DOUYIN_AGENT_DATA_DIR` 可改位置，测试里的 `paths` fixture（`tests/conftest.py`）就是这样把每个测试隔离到临时目录的。
+
+**`app.db` 一个 SQLite 文件装下全部索引**（表结构在 `core/db.py` 的 `SCHEMA`）：消息、聊天块、`chunk_vectors`（float32 归一化向量 BLOB）、`chunks_fts`（FTS5，存 jieba 分词后空格连接的 token）、画像摘要缓存、脱敏映射。`core/index.py` 的 `VectorStore` 把整库向量加载成 numpy 矩阵常驻内存，以 `meta.vectors_version` 判断是否需要重新加载——任何写向量的代码都必须走 `VectorStore.upsert/delete/clear`，否则缓存不会失效。检索是向量 + FTS5 关键词两路，结果用 RRF 合并（PLAN 6.4）。
+
+**时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。
+
+## 必须遵守的约束
+
+- **Streamlit 界面不能触发 pyarrow / pandas。** 这几个包（加 pydeck、altair）被 `pyproject.toml` 的 `override-dependencies` 去掉了（省约 270MB）。因此：不用 `st.write_stream`（流式输出用 `core.ui.stream_markdown`，Phase 4 创建），`st.write` 只传字符串；不用 `st.dataframe` / `st.table` / `st.*_chart` / `st.map` 等（图表用 `core.ui` 的 HTML 组件）；`st.fragment(run_every=...)` 写数字不写 `"5s"`。`tests/test_streamlit_rules.py` 会扫描 `app.py`、`core/ui.py`、`pages/*.py` 并检查这些包没被装回来。
+- **不要引入 chromadb 等重依赖**；新增依赖前考虑体积（PLAN 3.1）。
+- **Windows 兼容**：所有 `open()` / `read_text()` / `write_text()` 显式写 `encoding="utf-8"`（Windows CI 故意不设 `PYTHONUTF8`，漏写会挂）；路径用 `pathlib`；Windows 上删不掉打开中的 SQLite 文件，清空数据前先关连接（用 `core.db.session()`）。
+- 面向用户的文字和代码注释用中文。
+- 测试只用假数据（`tests/fixtures/`），仓库里不能出现真实聊天记录。
