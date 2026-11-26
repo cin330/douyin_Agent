@@ -1,0 +1,112 @@
+"""Embedding：默认本机 fastembed（bge-small-zh），也可以用 OpenAI 兼容接口。"""
+from __future__ import annotations
+
+import os
+import threading
+from collections.abc import Callable
+from typing import Protocol
+
+import numpy as np
+
+from core.config import AppConfig, Paths
+
+Progress = Callable[[int, int], None]
+
+
+class Embedder(Protocol):
+    # 写进 meta.embedding_model；变了就要重建向量
+    model_id: str
+    # 是否会把文本发出本机（决定建库时要不要先脱敏）
+    remote: bool
+
+    def embed_documents(self, texts: list[str], on_progress: Progress | None = None) -> np.ndarray: ...
+
+    def embed_query(self, text: str) -> np.ndarray: ...
+
+
+class LocalEmbedder:
+    remote = False
+
+    def __init__(self, cfg: AppConfig, paths: Paths):
+        self.name = cfg.embedding.local_model
+        self.model_id = f"local:{self.name}"
+        self.batch_size = cfg.embedding.batch_size
+        self._cache_dir = paths.models
+        self._hf_endpoint = cfg.embedding.hf_endpoint
+        self._model = None
+        self._lock = threading.Lock()
+
+    @property
+    def model(self):
+        with self._lock:
+            if self._model is None:
+                # huggingface_hub 在 import 时读取 HF_ENDPOINT，必须先设置
+                if self._hf_endpoint:
+                    os.environ.setdefault("HF_ENDPOINT", self._hf_endpoint)
+                from fastembed import TextEmbedding
+
+                self._cache_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    self._model = TextEmbedding(self.name, cache_dir=str(self._cache_dir))
+                except Exception as e:  # noqa: BLE001 - 下载失败给出可操作的提示
+                    raise RuntimeError(
+                        f"本地向量模型 {self.name} 加载失败（第一次使用需要联网下载约 90MB）：{e}\n"
+                        f"如果下载慢或失败，可在 data/config.yaml 里修改 embedding.hf_endpoint"
+                    ) from e
+            return self._model
+
+    def embed_documents(self, texts: list[str], on_progress: Progress | None = None) -> np.ndarray:
+        out = []
+        step = max(self.batch_size, 1) * 4
+        for i in range(0, len(texts), step):
+            out.extend(self.model.embed(texts[i : i + step], batch_size=self.batch_size))
+            if on_progress:
+                on_progress(min(i + step, len(texts)), len(texts))
+        return np.asarray(out, dtype=np.float32).reshape(len(texts), -1) if out else np.zeros((0, 0), np.float32)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return np.asarray(next(iter(self.model.query_embed([text]))), dtype=np.float32)
+
+
+class ApiEmbedder:
+    remote = True
+
+    def __init__(self, cfg: AppConfig):
+        e = cfg.embedding
+        self.model_id = f"api:{e.base_url}:{e.model}"
+        self.cfg = e
+        self._client = None
+
+    @property
+    def client(self):
+        if self._client is None:
+            from openai import OpenAI
+
+            self._client = OpenAI(base_url=self.cfg.base_url, api_key=self.cfg.api_key or "not-needed", max_retries=3)
+        return self._client
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
+        resp = self.client.embeddings.create(model=self.cfg.model, input=texts)
+        return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+
+    def embed_documents(self, texts: list[str], on_progress: Progress | None = None) -> np.ndarray:
+        out: list[list[float]] = []
+        for i in range(0, len(texts), self.cfg.batch_size):
+            out.extend(self._embed(texts[i : i + self.cfg.batch_size]))
+            if on_progress:
+                on_progress(min(i + self.cfg.batch_size, len(texts)), len(texts))
+        return np.asarray(out, dtype=np.float32)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return np.asarray(self._embed([text])[0], dtype=np.float32)
+
+
+_instances: dict[str, Embedder] = {}
+_instances_lock = threading.Lock()
+
+
+def get_embedder(cfg: AppConfig, paths: Paths) -> Embedder:
+    """同一进程里复用同一个实例：本地模型加载一次要一两秒。"""
+    emb: Embedder = LocalEmbedder(cfg, paths) if cfg.embedding.provider == "local" else ApiEmbedder(cfg)
+    with _instances_lock:
+        return _instances.setdefault(emb.model_id, emb)

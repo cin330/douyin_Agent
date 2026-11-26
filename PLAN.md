@@ -50,8 +50,8 @@
 | 结构化存储 | **SQLite**（标准库 `sqlite3`） | 不用部署服务，只有一个文件；存消息、统计、摘要缓存、脱敏映射 | — |
 | 关键词检索 | **jieba** 分词 + **SQLite FTS5**（`bm25()`） | 中文分词；和主库放在同一个文件里 | rank_bm25（纯内存） |
 | 向量库 | **SQLite + numpy**（向量存在 app.db 的 `chunk_vectors` 表） | 个人数据量 numpy 直接算相似度只要几毫秒；比 ChromaDB 少装 277MB；备份和清空只涉及一个文件 | ChromaDB / LanceDB（数据量上几十万块再考虑） |
-| Embedding | **OpenAI 兼容 embeddings API**，默认 `BAAI/bge-m3` | 不占本地显卡，配置低的电脑也能用 | 本地：Ollama `bge-m3` / fastembed `bge-small-zh-v1.5`（ONNX，不用装 torch） |
-| 大模型 | **`openai` SDK** 调用 OpenAI 兼容接口 | 同一套代码就能接 DeepSeek、通义、Kimi、智谱等 | 本地：Ollama + Qwen |
+| Embedding | **本地 fastembed + `BAAI/bge-small-zh-v1.5`**（ONNX，不用装 torch；模型约 90MB，经 hf-mirror 下载） | DeepSeek 没有 Embedding 接口（2026-11 官方文档）；本地计算不用再注册 Key，聊天内容不发给 Embedding 服务商。真实数据 3.9k 块首次约 1.5 分钟、内存约 0.7GB | OpenAI 兼容 embeddings API（如硅基流动 bge-m3），`embedding.provider: api` |
+| 大模型 | **`openai` SDK** 调用 OpenAI 兼容接口，默认 DeepSeek `deepseek-flash`（base_url `https://api.deepseek.com`，关闭思考模式） | 同一套代码就能接 DeepSeek、通义、Kimi、智谱等。注意 `deepseek-chat` 等旧模型名已停用 | 本地：Ollama + Qwen |
 | 统计与图表 | SQL 计算 + `core/ui.py` 里的 HTML 柱状图 | 统计结果准确，不会像大模型那样编数字；不依赖 pandas | — |
 | Web 界面 | **Streamlit**（去掉 pyarrow / pandas / pydeck / altair） | 纯 Python，自带聊天组件。去掉的几个包共 270MB，代价是不能用 `st.write_stream`、表格和图表组件（见 3.1） | Gradio |
 | 命令行 | **Typer** | 界面背后的每个功能都能在命令行单独跑，方便测试 | argparse |
@@ -66,6 +66,7 @@
 | 向量库用 SQLite + numpy，不用 ChromaDB（连带 onnxruntime、kubernetes、grpcio 等） | 277MB |
 | 用 uv 的 `override-dependencies` 去掉 Streamlit 带的 pyarrow、pandas、pydeck、altair | 约 270MB |
 | **合计**：运行时依赖从 916MB 降到 366MB（另加 Python 解释器约 110MB） | 550MB |
+| 之后为本地 Embedding 加上 fastembed（onnxruntime 等） | +110MB，当前合计 450MB |
 
 去掉 Streamlit 那几个包的代价，界面代码必须遵守三条规则（`tests/test_streamlit_rules.py` 自动检查）：
 1. 不用 `st.write_stream`；`st.write` 只传字符串。流式输出用 `core.ui.stream_markdown`。
@@ -209,7 +210,7 @@ douyin_Agent/
 
 ### 6.3 切块参数（都可以在 config 里改）
 - 同一会话里，相邻消息间隔 **> 30 分钟** 就切成新的一段对话。
-- 每块上限 **约 500 字**，超出就按消息边界拆开，相邻两块**重叠 2 条消息**。
+- 每块上限 **约 400 字**（bge-small-zh 最多 512 token，块头和时间戳也占位置），超出就按消息边界拆开，相邻两块**重叠 2 条消息**。
 - 每块开头加一行标题：`[与 小王 的私聊 | 2024-03-01 21:03 ~ 21:40]`，说话人统一写成「我」或对方昵称。
 - 元数据：`conv_id, contact, is_group, start_ts(int), end_ts(int), msg_count`。
 - 每块的 id 用 `hash(conv_id + 首尾消息 id)` 生成，内容没变就不再调用 embedding。

@@ -20,6 +20,7 @@ dependencies = [
     "cryptography>=42",
     "certifi>=2024.2.2",
     "truststore>=0.10",
+    "fastembed>=0.4",
 ]
 
 [project.scripts]

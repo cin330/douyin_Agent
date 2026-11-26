@@ -1,7 +1,7 @@
 """Phase 0 环境自检：Python、SQLite FTS5、jieba、向量检索、浏览器、模型 API。
 
 用法：uv run python scripts/check_env.py [--api]
-  --api  同时测试 data/config.yaml 里配置的大模型和 Embedding 接口（会产生极少量费用）
+  --api  同时测试 data/config.yaml 里配置的大模型和向量模型（大模型会产生极少量费用）
 """
 from __future__ import annotations
 
@@ -73,14 +73,15 @@ def browser_check():
 
 
 def api_check():
-    from core.config import load_config
+    from core.config import get_paths, load_config
+    from core.embedder import get_embedder
     from core.llm import LLMClient
 
-    cfg = load_config()
-    client = LLMClient(cfg)
-    vec = client.embed(["连通性测试"])[0]
-    reply = client.chat([{"role": "user", "content": "只回复两个字：你好"}], max_tokens=10)
-    return f"embedding 维度 {len(vec)}，模型回复「{reply.strip()}」"
+    paths = get_paths()
+    cfg = load_config(paths)
+    vec = get_embedder(cfg, paths).embed_query("连通性测试")
+    reply = LLMClient(cfg).chat([{"role": "user", "content": "只回复两个字：你好"}], max_tokens=10)
+    return f"{cfg.embedding.provider} 向量维度 {len(vec)}；{cfg.llm.model} 回复「{reply.strip()}」"
 
 
 def main():

@@ -37,7 +37,7 @@ _BRACKET_ONLY_RE = re.compile(rf"^(?:{_BRACKET})+$")
 
 _VOICE_RE = re.compile(r"^\[语音(?:\s*\d+(?:\.\d+)?\s*(?:秒|s|″|\"))?\]\s*")
 _VIDEO_RE = re.compile(r"^\[视频(?:\s*\d+(?:\.\d+)?\s*(?:秒|s))?\]\s*")
-_IMAGE_LABELS = ("[图片]", "[图片未下载]", "[照片]", "[动画表情]")
+_IMAGE_LABELS = ("[图片]", "[图片未下载]", "[照片]")
 _CALL_LABELS = ("[通话成功]", "[视频通话邀请]", "[语音通话]", "[视频通话]", "[通话]")
 _SYSTEM_EXACT = ("[系统消息]",)
 _SYSTEM_PREFIX = ("[系统] ", "[系统]")
@@ -45,6 +45,7 @@ _RECALL_RE = re.compile(r"^.{0,30}撤回了一条消息[。.]?$")
 _SHARE_PREFIX = ("[分享", "[一起看视频]", "[链接]")
 _LABEL_PREFIX_RE = re.compile(r"^\[[^\[\]\n]{1,8}\]")
 _NUMERIC_LABEL_RE = re.compile(r"^\[\d{6,}\]$")
+_GENERIC_EMOJI = ("[sticker]", "[Sticker]", "[动画表情]", "[自定义表情]")
 
 
 _VIDEO_URL_RE = re.compile(r"douyin\.com/(?:video|note)/(\d+)")
@@ -124,7 +125,7 @@ def is_emoji_only(text: str) -> bool:
 
 
 def _emoji_label(c: str) -> str:
-    if not c or _is_url_or_path(c) or c.startswith("{") or _NUMERIC_LABEL_RE.match(c):
+    if not c or _is_url_or_path(c) or c.startswith("{") or _NUMERIC_LABEL_RE.match(c) or c in _GENERIC_EMOJI:
         # 纯数字标签：贴纸链接里编码的名字本身就是数字，对理解内容没有帮助
         return "[表情]"
     if _BRACKET_ONLY_RE.match(c) or is_emoji_only(c):
@@ -220,7 +221,7 @@ def clean_message(msg_type, content) -> Cleaned | None:
     if not c:
         return None
     if is_emoji_only(c):
-        return Cleaned("emoji", c)
+        return Cleaned("emoji", _emoji_label(c))
     return Cleaned("text" if t in (TEXT, REPLY) else "other", c, quoted)
 
 

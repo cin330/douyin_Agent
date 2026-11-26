@@ -1,0 +1,81 @@
+"""混合检索（PLAN 6.4）：向量 + 关键词两路，各取 Top-K，用 RRF 合并，最后按时间排序。"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+from core.config import RetrievalConfig
+from core.index import KeywordStore, VectorStore
+
+
+@dataclass(frozen=True)
+class Hit:
+    chunk_id: str
+    score: float
+    conv_id: str
+    contact: str
+    start_ts: int
+    end_ts: int
+    text: str
+
+
+def resolve_contacts(conn: sqlite3.Connection, names: list[str]) -> list[str]:
+    """联系人名 → 会话 ID。先精确匹配，没有再模糊匹配。"""
+    ids: list[str] = []
+    for name in names:
+        rows = conn.execute("SELECT id FROM conversations WHERE name = ?", (name,)).fetchall() or conn.execute(
+            "SELECT id FROM conversations WHERE name LIKE ?", (f"%{name}%",)
+        ).fetchall()
+        ids.extend(r[0] for r in rows)
+    return ids
+
+
+def _allowed(conn: sqlite3.Connection, conv_ids: list[str] | None, since: int | None, until: int | None) -> set[str] | None:
+    if conv_ids is None and since is None and until is None:
+        return None
+    sql, args = "SELECT id FROM chunks WHERE 1=1", []
+    if conv_ids is not None:
+        sql += f" AND conv_id IN ({','.join('?' * len(conv_ids))})" if conv_ids else " AND 0"
+        args += conv_ids
+    if since is not None:
+        sql += " AND end_ts >= ?"
+        args.append(since)
+    if until is not None:
+        sql += " AND start_ts <= ?"
+        args.append(until)
+    return {r[0] for r in conn.execute(sql, args)}
+
+
+def rrf(rankings: list[list[str]], k: int) -> dict[str, float]:
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, cid in enumerate(ranking):
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank + 1)
+    return scores
+
+
+def search(
+    conn: sqlite3.Connection,
+    embedder,
+    query: str,
+    cfg: RetrievalConfig,
+    conv_ids: list[str] | None = None,
+    since: int | None = None,
+    until: int | None = None,
+    k: int | None = None,
+) -> list[Hit]:
+    allowed = _allowed(conn, conv_ids, since, until)
+    if allowed is not None and not allowed:
+        return []
+    vec = [cid for cid, _ in VectorStore(conn).search(embedder.embed_query(query), cfg.vector_k, allowed)]
+    kw = [cid for cid, _ in KeywordStore(conn).search(query, cfg.keyword_k, allowed)]
+    scores = rrf([vec, kw], cfg.rrf_k)
+    top = sorted(scores, key=scores.get, reverse=True)[: k or cfg.final_k]
+    if not top:
+        return []
+    rows = conn.execute(
+        f"SELECT id, conv_id, contact, start_ts, end_ts, text FROM chunks WHERE id IN ({','.join('?' * len(top))})",
+        top,
+    ).fetchall()
+    hits = [Hit(r["id"], scores[r["id"]], r["conv_id"], r["contact"], r["start_ts"], r["end_ts"], r["text"]) for r in rows]
+    return sorted(hits, key=lambda h: h.start_ts)

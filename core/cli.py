@@ -170,6 +170,101 @@ def export(
         typer.echo(r.summary())
 
 
+def _parse_day(value: str | None, end: bool = False) -> int | None:
+    import datetime
+
+    if not value:
+        return None
+    try:
+        day = datetime.datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        typer.echo(f"日期格式应为 2024-03-01，收到：{value}", err=True)
+        raise typer.Exit(2) from None
+    return int((day + datetime.timedelta(days=1 if end else 0)).timestamp()) - (1 if end else 0)
+
+
+ContactOpt = Annotated[list[str] | None, typer.Option("--contact", "-c", help="只查这个联系人（可多次指定）")]
+SinceOpt = Annotated[str | None, typer.Option(help="开始日期，如 2024-01-01")]
+UntilOpt = Annotated[str | None, typer.Option(help="结束日期，如 2024-12-31")]
+
+
+@app.command()
+def build(
+    rebuild: Annotated[bool, typer.Option(help="清空后全部重算")] = False,
+    videos: Annotated[bool, typer.Option("--videos/--no-videos", help="用大模型归类分享视频的主题")] = True,
+) -> None:
+    """建知识库：分享视频主题归类 → 切块 → 关键词索引 → 向量化（增量，可中断续跑）。"""
+    from core.build import build as run_build
+
+    last = {"stage": None}
+
+    def progress(stage: str, done: int, total: int) -> None:
+        if stage != last["stage"]:
+            typer.echo(f"[{stage}]")
+            last["stage"] = stage
+        typer.echo(f"  {done}/{total}")
+
+    report = run_build(on_progress=progress, rebuild=rebuild, classify_videos=videos)
+    typer.echo(report.summary())
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="要找的内容")],
+    contact: ContactOpt = None,
+    since: SinceOpt = None,
+    until: UntilOpt = None,
+    k: Annotated[int, typer.Option(help="返回几个片段")] = 5,
+) -> None:
+    """只检索、不调用大模型：看看能找到哪些聊天片段（不花钱，用来调试和评测）。"""
+    from core.embedder import get_embedder
+    from core.retriever import resolve_contacts
+    from core.retriever import search as run_search
+
+    paths = get_paths()
+    cfg = load_config(paths)
+    with db.session(paths) as conn:
+        conv_ids = resolve_contacts(conn, contact) if contact else None
+        hits = run_search(conn, get_embedder(cfg, paths), query, cfg.retrieval, conv_ids,
+                          _parse_day(since), _parse_day(until, end=True), k=k)
+    if not hits:
+        typer.echo("没有找到相关片段。还没建库的话先运行：douyin-agent build")
+    for i, h in enumerate(hits, 1):
+        typer.echo(f"\n── [{i}] 相关度 {h.score:.4f} ──\n{h.text}")
+
+
+@app.command()
+def ask(
+    question: Annotated[str, typer.Argument(help="你的问题")],
+    contact: ContactOpt = None,
+    since: SinceOpt = None,
+    until: UntilOpt = None,
+    sources: Annotated[bool, typer.Option("--sources/--no-sources", help="显示引用的聊天片段")] = True,
+) -> None:
+    """向你的聊天记录提问。"""
+    from core.agent import ask as run_ask
+    from core.llm import LLMError
+
+    if not load_config().llm_ready:
+        typer.echo("还没配置大模型 API Key：请在 data/config.yaml 的 llm.api_key 填入你的 DeepSeek Key", err=True)
+        raise typer.Exit(2)
+    answer = run_ask(question, contacts=contact, since=_parse_day(since), until=_parse_day(until, end=True))
+    if answer.note:
+        typer.echo(f"⚠️ {answer.note}")
+    try:
+        for piece in answer.stream:
+            typer.echo(piece, nl=False)
+    except LLMError as e:
+        typer.echo(f"\n❌ {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo()
+    if sources and answer.sources:
+        typer.echo("\n── 出处 ──")
+        for i, h in enumerate(answer.sources, 1):
+            first = h.text.split("\n", 1)[0]
+            typer.echo(f"[{i}] {first}")
+
+
 def _date(ts: int | None) -> str:
     import datetime
 
