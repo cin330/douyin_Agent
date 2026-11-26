@@ -1,0 +1,20 @@
+# 私人数据：聊天记录、登录态、API Key 全在这里，绝不提交
+data/
+*.jsonl
+config.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

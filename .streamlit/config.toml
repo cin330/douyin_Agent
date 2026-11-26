@@ -1,0 +1,10 @@
+[server]
+headless = true
+maxUploadSize = 1024
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"

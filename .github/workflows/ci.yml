@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # 海外 runner 直接用 PyPI；国内用户默认走 pyproject 里的清华源
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      # 不设置 PYTHONUTF8：Windows 上漏写 encoding="utf-8" 时让测试直接报错
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: uv sync
+      - name: Lint
+        run: uv run ruff check .
+      - name: Test
+        run: uv run pytest -q
