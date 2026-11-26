@@ -14,6 +14,7 @@ from core.etl import (
     is_emoji_only,
     normalize_text,
     normalize_ts,
+    parse_share,
     strip_links,
 )
 
@@ -113,3 +114,31 @@ def test_helpers():
 )
 def test_normalize_ts(raw, sec):
     assert normalize_ts(raw) == sec
+
+
+@pytest.mark.parametrize(
+    ("content", "item_id", "title", "author", "hashtags"),
+    [
+        ("[分享视频] 香山爬山攻略 #徒步 #北京周边 | @户外君 | https://www.douyin.com/video/7311",
+         "7311", "香山爬山攻略 #徒步 #北京周边", "户外君", ("徒步", "北京周边")),
+        ("[分享视频] A | B 两段标题 | @作者 | https://www.douyin.com/video/9\n小王: 好看",
+         "9", "A | B 两段标题", "作者", ()),
+        ("[分享视频]  | https://www.douyin.com/video/5", "5", "", "", ()),
+        ("[分享视频] 图文笔记 #穿搭 | @博主 | https://www.douyin.com/note/66", "66", "图文笔记 #穿搭", "博主", ("穿搭",)),
+        ("[分享视频] #重复 #重复 话题 | @a | https://www.douyin.com/video/1", "1", "#重复 #重复 话题", "a", ("重复",)),
+    ],
+)
+def test_parse_share(content, item_id, title, author, hashtags):
+    sh = parse_share(content)
+    assert (sh.item_id, sh.title, sh.author, sh.hashtags) == (item_id, title, author, hashtags)
+
+
+def test_share_without_video_link():
+    assert parse_share("[分享商品] 登山杖 | https://www.douyin.com/product/1") is None
+    got = clean_message(SHARE, "[分享视频] 没有链接的第三方格式")
+    assert got.kind == "share" and got.share is None
+
+
+def test_quoted_video_keeps_id():
+    got = clean_message(0, "好啊\n[引用视频] https://www.douyin.com/video/9")
+    assert got.text == "好啊\n[引用视频]" and got.share.item_id == "9"

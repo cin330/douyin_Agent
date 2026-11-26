@@ -24,7 +24,9 @@ SAMPLE = [
     (True, 260, 0, "[通话成功]", {}),
     (True, 300, 0, "那就周六早上八点", {"replyTo": {"replyToAuthor": "小王", "replyToContent": "去香山吧，人少一点"}}),
     (False, 320, 0, '{"text": "残留在JSON里的话"}', {}),
-    (False, 340, 0, "好​的﻿，不见不散", {}),
+    (False, 340, 0, "好\u200b的\ufeff，不见不散", {}),
+    (True, 350, 24, "[分享视频] 京郊徒步路线 #徒步 #周末去哪儿 | @户外君 | https://www.douyin.com/video/7300000000000000001", {}),
+    (False, 360, 0, "这个好！\n[引用视频] https://www.douyin.com/video/7300000000000000001", {}),
 ]
 
 

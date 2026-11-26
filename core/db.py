@@ -42,10 +42,24 @@ CREATE TABLE IF NOT EXISTS messages (
     ts          INTEGER NOT NULL,         -- 秒
     type        INTEGER NOT NULL,         -- ChatLab 原始类型
     kind        TEXT NOT NULL,            -- 清洗后的类别：text / emoji / voice / image ...（见 etl.KINDS）
-    content     TEXT NOT NULL             -- 清洗后的文本
+    content     TEXT NOT NULL,            -- 清洗后的文本
+    item_id     TEXT                      -- 分享或引用的视频 ID，对应 shared_videos
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conv_id, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind);
+
+-- 分享过的视频。title/author/hashtags 来自消息本身；
+-- topic/tags 由建库时读标题归类（方案 A）；detail 由采集时查视频详情补充（方案 B）
+CREATE TABLE IF NOT EXISTS shared_videos (
+    item_id     TEXT PRIMARY KEY,
+    title       TEXT NOT NULL DEFAULT '',
+    author      TEXT NOT NULL DEFAULT '',
+    hashtags    TEXT NOT NULL DEFAULT '[]',   -- JSON 数组
+    topic       TEXT,                         -- 固定主题分类
+    tags        TEXT,                         -- JSON 数组：自由标签
+    detail      TEXT,                         -- JSON：视频详情
+    first_seen  INTEGER
+);
 
 CREATE TABLE IF NOT EXISTS chunks (
     id          TEXT PRIMARY KEY,
@@ -87,12 +101,30 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+# 给旧库补字段：(表, 字段, 定义)。CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
+MIGRATIONS = [
+    ("conversations", "owner_from_file", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "item_id", "TEXT"),
+]
+# 依赖迁移字段的索引，必须在迁移之后建
+POST_MIGRATION = "CREATE INDEX IF NOT EXISTS idx_messages_item ON messages(item_id);"
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    conn.executescript(POST_MIGRATION)
+
+
 def connect(paths: Paths | None = None) -> sqlite3.Connection:
     paths = (paths or get_paths()).ensure()
     conn = sqlite3.connect(paths.db, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
     return conn
 

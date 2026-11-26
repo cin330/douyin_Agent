@@ -37,6 +37,7 @@ class ImportReport:
     no_timestamp: int = 0
     kinds: Counter = field(default_factory=Counter)
     voice_with_text: int = 0
+    videos: int = 0         # 分享 / 引用到的不同视频数
     owner_known: bool = False
     error: str | None = None
 
@@ -57,6 +58,8 @@ class ImportReport:
         voice = self.kinds.get("voice", 0)
         if voice:
             line += f"；语音有转写文字的 {self.voice_with_text}/{voice} 条"
+        if self.videos:
+            line += f"；涉及 {self.videos} 个不同的分享视频"
         if not self.owner_known:
             line += "\n   ⚠️ 文件里没有标明哪个账号是「你」，导入全部文件后会自动推断，推断不出时请手动指定"
         return line
@@ -246,12 +249,14 @@ def import_file(path: Path, conn, owner_hint: str | None = None) -> ImportReport
     )
     before = conn.total_changes
     conn.executemany(
-        "INSERT OR IGNORE INTO messages (id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO messages "
+        "(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content, item_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 _message_id(conv_id, m), conv_id, m.sender, m.sender_name or parsed.members.get(m.sender, ""),
                 int(bool(owner) and m.sender == owner), m.ts, m.type, m.cleaned.kind, m.cleaned.text,
+                m.cleaned.share.item_id if m.cleaned.share else None,
             )
             for m in parsed.messages
         ],
@@ -260,8 +265,36 @@ def import_file(path: Path, conn, owner_hint: str | None = None) -> ImportReport
     report.duplicates = len(parsed.messages) - report.added
     report.kinds = Counter(m.cleaned.kind for m in parsed.messages)
     report.voice_with_text = sum(1 for m in parsed.messages if m.cleaned.kind == "voice" and m.cleaned.text != "[语音]")
+    report.videos = _save_shared_videos(conn, parsed.messages)
     db.refresh_conversation_stats(conn, conv_id)
     return report
+
+
+def _save_shared_videos(conn, messages: list[_Msg]) -> int:
+    """同一个视频可能被分享多次：标题、作者取第一个非空的，first_seen 取最早的。
+
+    只补空字段，不覆盖建库时归类出的 topic/tags 和采集时查到的 detail。
+    """
+    videos: dict[str, list] = {}
+    for m in messages:
+        sh = m.cleaned.share
+        if not sh:
+            continue
+        v = videos.setdefault(sh.item_id, [sh.title, sh.author, list(sh.hashtags), m.ts])
+        v[0] = v[0] or sh.title
+        v[1] = v[1] or sh.author
+        v[2] = list(dict.fromkeys(v[2] + list(sh.hashtags)))
+        v[3] = min(v[3], m.ts)
+    conn.executemany(
+        """INSERT INTO shared_videos (item_id, title, author, hashtags, first_seen) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(item_id) DO UPDATE SET
+             title = CASE WHEN shared_videos.title = '' THEN excluded.title ELSE shared_videos.title END,
+             author = CASE WHEN shared_videos.author = '' THEN excluded.author ELSE shared_videos.author END,
+             hashtags = CASE WHEN shared_videos.hashtags = '[]' THEN excluded.hashtags ELSE shared_videos.hashtags END,
+             first_seen = MIN(COALESCE(shared_videos.first_seen, excluded.first_seen), excluded.first_seen)""",
+        [(vid, t, a, json.dumps(h, ensure_ascii=False), ts) for vid, (t, a, h, ts) in videos.items()],
+    )
+    return len(videos)
 
 
 def resolve_owner(conn, owner_hint: str | None = None) -> str | None:

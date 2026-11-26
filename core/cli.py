@@ -70,6 +70,11 @@ def info() -> None:
         voice_total = next((n for k, n in kinds if k == "voice"), 0)
         if voice_total:
             typer.echo(f"语音有转写文字：{voice_text}/{voice_total}")
+        videos, tagged = conn.execute(
+            "SELECT COUNT(*), SUM(hashtags != '[]') FROM shared_videos"
+        ).fetchone()
+        if videos:
+            typer.echo(f"分享视频：{videos} 个不同视频，其中 {tagged or 0} 个标题里带 #话题")
         unknown = [c["name"] for c in convs if not c["owner_id"]]
         if unknown:
             typer.echo(f"\n⚠️ 这些会话还不知道哪个账号是「你」：{'、'.join(unknown)}")

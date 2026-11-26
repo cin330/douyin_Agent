@@ -23,7 +23,7 @@ KINDS = ("text", "emoji", "voice", "image", "video", "share", "card", "forward",
 
 MAX_FORWARD_CHARS = 1000
 
-_INVISIBLE_RE = re.compile(r"[​-‏  ‪-‮⁠-⁤﻿\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\ufeff\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BLANK_LINES_RE = re.compile(r"\n\s*\n+")
 _SPACES_RE = re.compile(r"[ \t　]+")
 _URL_RE = re.compile(r"https?://\S+")
@@ -31,7 +31,7 @@ _DATA_URL_RE = re.compile(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+")
 _PATH_RE = re.compile(r"^(?:[A-Za-z]:\\|/|\.{1,2}/)\S+\.\w{2,5}$")
 
 _BRACKET = r"\[[^\[\]\n]{1,20}\]"
-_UNICODE_EMOJI = "\U0001f000-\U0001faff☀-➿⬀-⯿️‍\U0001f3fb-\U0001f3ff"
+_UNICODE_EMOJI = r"\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d\U0001f3fb-\U0001f3ff"
 _EMOJI_ONLY_RE = re.compile(rf"^(?:{_BRACKET}|[{_UNICODE_EMOJI}]|\s)+$")
 _BRACKET_ONLY_RE = re.compile(rf"^(?:{_BRACKET})+$")
 
@@ -45,10 +45,25 @@ _RECALL_RE = re.compile(r"^.{0,30}撤回了一条消息[。.]?$")
 _SHARE_PREFIX = ("[分享视频]", "[分享商品]", "[分享直播]", "[分享", "[一起看视频]", "[链接]")
 
 
+_VIDEO_URL_RE = re.compile(r"douyin\.com/(?:video|note)/(\d+)")
+_HASHTAG_RE = re.compile(r"#([^\s#@|，。！？,!?]{1,30})")
+
+
+@dataclass(frozen=True)
+class ShareInfo:
+    """分享视频的基本信息：来自消息本身。主题分类和视频详情在建库、采集时另外补充。"""
+
+    item_id: str
+    title: str
+    author: str
+    hashtags: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class Cleaned:
     kind: str
     text: str
+    share: ShareInfo | None = None
 
 
 def normalize_text(value) -> str:
@@ -73,6 +88,33 @@ def strip_links(text: str) -> str:
         if line:
             lines.append(line)
     return "\n".join(lines).strip()
+
+
+def parse_share(content: str) -> ShareInfo | None:
+    """解析上游格式 `[分享视频] 标题 | @作者 | https://www.douyin.com/video/<id>`（后面可能还有评论行）。
+
+    标题里本身可能含有 ` | `，所以按「链接段」「@作者段」识别，剩下的才是标题。
+    """
+    m = _VIDEO_URL_RE.search(content)
+    if not m:
+        return None
+    first = content.split("\n", 1)[0]
+    for prefix in ("[分享视频]", "[一起看视频]", "[引用视频]"):
+        if first.startswith(prefix):
+            first = first[len(prefix):]
+            break
+    segments = [seg.strip() for seg in first.split("|")]
+    author = ""
+    title_parts = []
+    for seg in segments:
+        if not seg or _URL_RE.search(seg):
+            continue
+        if seg.startswith("@") and len(seg) > 1:
+            author = seg[1:].strip()
+        else:
+            title_parts.append(seg)
+    title = " | ".join(title_parts).strip()
+    return ShareInfo(m.group(1), title, author, tuple(dict.fromkeys(_HASHTAG_RE.findall(title))))
 
 
 def _is_url_or_path(s: str) -> bool:
@@ -145,7 +187,7 @@ def clean_message(msg_type, content) -> Cleaned | None:
 
     # 7. 分享视频 / 商品 / 链接卡片：去链接保留标题和作者
     if t in (SHARE, LINK) or c.startswith(_SHARE_PREFIX):
-        return Cleaned("share", strip_links(c) or "[分享]")
+        return Cleaned("share", strip_links(c) or "[分享]", parse_share(c))
 
     # 8. 名片、合并转发、文件、位置、红包转账
     if t == CONTACT or c.startswith("[用户名片]"):
@@ -170,13 +212,15 @@ def clean_message(msg_type, content) -> Cleaned | None:
         c = normalize_text(extracted)
     if _DATA_URL_RE.search(c):
         c = _DATA_URL_RE.sub("[图片]", c)
+    quoted = None
     if "[引用视频]" in c:
+        quoted = parse_share(c[c.index("[引用视频]"):])
         c = strip_links(c)
     if not c:
         return None
     if is_emoji_only(c):
         return Cleaned("emoji", c)
-    return Cleaned("text" if t in (TEXT, REPLY) else "other", c)
+    return Cleaned("text" if t in (TEXT, REPLY) else "other", c, quoted)
 
 
 def is_low_value(text: str) -> bool:

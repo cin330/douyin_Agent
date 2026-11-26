@@ -1,3 +1,5 @@
+import json
+
 from typer.testing import CliRunner
 
 from core import db
@@ -45,7 +47,7 @@ def test_json_with_bom_and_millisecond_timestamps(paths, tmp_path):
     assert reports[0].error is None and reports[0].added == len(SAMPLE) - DROPPED_IN_SAMPLE
     with db.session(paths) as conn:
         first, last = conn.execute("SELECT first_ts, last_ts FROM conversations").fetchone()
-    assert first == 1709298000 and last == 1709298000 + 340
+    assert first == 1709298000 and last == 1709298000 + 360
 
 
 def test_bad_lines_are_skipped(paths, tmp_path):
@@ -115,3 +117,54 @@ def test_cli_import_and_info(paths, tmp_path):
 def test_cli_import_missing_file(paths, tmp_path):
     out = CliRunner().invoke(app, ["import", str(tmp_path / "nope.jsonl")])
     assert out.exit_code == 1 and "找不到文件" in out.output
+
+
+def test_shared_videos(paths, tmp_path):
+    f = write_jsonl(tmp_path / "xw.jsonl", records())
+    reports, _ = import_paths([f], paths)
+    assert reports[0].videos == 2
+    with db.session(paths) as conn:
+        videos = {r["item_id"]: dict(r) for r in conn.execute("SELECT * FROM shared_videos")}
+        quoted = conn.execute("SELECT item_id FROM messages WHERE content LIKE '这个好！%'").fetchone()[0]
+    v = videos["7300000000000000001"]
+    assert v["title"] == "京郊徒步路线 #徒步 #周末去哪儿" and v["author"] == "户外君"
+    assert json.loads(v["hashtags"]) == ["徒步", "周末去哪儿"] and v["first_seen"] == 1709298000 + 350
+    assert videos["42"]["title"] == "香山爬山攻略"
+    assert quoted == "7300000000000000001"
+
+
+def test_cli_info_shows_videos(paths, tmp_path):
+    import_paths([write_jsonl(tmp_path / "xw.jsonl", records())], paths)
+    out = CliRunner().invoke(app, ["info"])
+    assert "分享视频：2 个不同视频，其中 1 个标题里带 #话题" in out.output
+
+
+def test_reimport_keeps_topic_and_fills_blanks(paths, tmp_path):
+    msgs = [(False, 0, 24, "[分享视频]  | https://www.douyin.com/video/88", {})]
+    import_paths([write_jsonl(tmp_path / "a.jsonl", records(messages=msgs))], paths)
+    with db.session(paths) as conn:
+        conn.execute("UPDATE shared_videos SET topic = '旅行户外' WHERE item_id = '88'")
+    msgs = [(True, 10, 24, "[分享视频] 补上的标题 #露营 | @新作者 | https://www.douyin.com/video/88", {})]
+    import_paths([write_jsonl(tmp_path / "b.jsonl", records(messages=msgs))], paths)
+    with db.session(paths) as conn:
+        v = dict(conn.execute("SELECT * FROM shared_videos WHERE item_id = '88'").fetchone())
+    assert v["topic"] == "旅行户外" and v["title"] == "补上的标题 #露营" and v["author"] == "新作者"
+    assert v["first_seen"] == 1709298000
+
+
+def test_old_database_is_migrated(paths):
+    import sqlite3
+
+    old = sqlite3.connect(paths.db)
+    old.executescript(
+        "CREATE TABLE conversations (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, owner_id TEXT,"
+        " source TEXT, msg_count INTEGER DEFAULT 0, first_ts INTEGER, last_ts INTEGER, imported_at INTEGER);"
+        "CREATE TABLE messages (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, sender_id TEXT, sender_name TEXT,"
+        " is_me INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL, type INTEGER NOT NULL, kind TEXT NOT NULL,"
+        " content TEXT NOT NULL);"
+    )
+    old.close()
+    with db.session(paths) as conn:
+        msg_cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+        conv_cols = {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}
+    assert "item_id" in msg_cols and "owner_from_file" in conv_cols
