@@ -76,6 +76,9 @@ CSS = """
 .viz-tip span { color: var(--text-secondary); }
 """
 
+# 嵌进固定浅色主题的界面时用：去掉跟随系统的深色配色，避免图表变深而页面是浅色
+CSS_LIGHT = CSS[: CSS.index("@media (prefers-color-scheme: dark)")] + CSS[CSS.index(".viz-card {") :]
+
 # 悬停提示：读取 data-tip-value / data-tip-label，用 textContent 写入（不拼 HTML）
 JS = """
 (function () {

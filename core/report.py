@@ -24,7 +24,7 @@ def _period(s: dict) -> str:
     return "全部"
 
 
-def _facts(s: dict) -> list[tuple[str, str]]:
+def facts(s: dict) -> list[tuple[str, str]]:
     facts = []
     if s["busiest_day"]:
         b = s["busiest_day"]
@@ -48,8 +48,32 @@ def narrative(s: dict, cfg: AppConfig, llm=None) -> str:
 
     tpl = (ROOT_DIR / "prompts" / "annual_report.md").read_text(encoding="utf-8")
     prompt = (tpl.replace("{period}", _period(s)).replace("{stats}", stats_card(s))
-              .replace("{facts}", "\n".join(f"- {v}：{d}" for v, d in _facts(s))))
+              .replace("{facts}", "\n".join(f"- {v}：{d}" for v, d in facts(s))))
     return (llm or LLMClient(cfg)).chat([{"role": "user", "content": prompt}], max_tokens=1200).strip()
+
+
+def facts_html(s: dict) -> str:
+    cells = "".join(f'<div class="fact"><b>{html.escape(v)}</b>{html.escape(d)}</div>' for v, d in facts(s))
+    return f'<div class="facts">{cells}</div>'
+
+
+def relationship_table(s: dict, limit: int = 10) -> str:
+    """关系温度表：消息占比、主动开启、回复中位数、最长连续聊天。"""
+    e = html.escape
+    rows = "".join(
+        f"<tr><td>{e(c['name'])}</td><td class='num'>{c['my_ratio']:.0%}</td>"
+        f"<td class='num'>{'-' if c['my_start_ratio'] is None else format(c['my_start_ratio'], '.0%')}</td>"
+        f"<td class='num'>{e(fmt_duration(c['my_reply_median']))}</td>"
+        f"<td class='num'>{e(fmt_duration(c['their_reply_median']))}</td>"
+        f"<td class='num'>{c['longest_streak']} 天</td></tr>"
+        for c in s["contacts"][:limit]
+    )
+    return (
+        '<figure class="viz-card"><h3>关系温度</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；'
+        "回复时间取中位数，超过 12 小时的不算回复</p><div class='viz-table'><table>"
+        "<tr><th>聊天对象</th><th class='num'>我的消息占比</th><th class='num'>我主动开启</th>"
+        f"<th class='num'>我回复</th><th class='num'>对方回复</th><th class='num'>最长连续</th></tr>{rows}</table></div></figure>"
+    )
 
 
 def render(s: dict, story: str | None = None) -> str:
@@ -85,26 +109,11 @@ def render(s: dict, story: str | None = None) -> str:
         "什么时候最爱聊天", WEEKDAYS, [f"{h}点" for h in range(24)], s["heatmap"],
         subtitle="颜色越深，那个时段的消息越多",
     ))
-    facts = "".join(f'<div class="fact"><b>{e(v)}</b>{e(d)}</div>' for v, d in _facts(s))
-    body.append(f'<div class="facts">{facts}</div>')
+    body.append(facts_html(s))
 
     body.append("<h2>和谁聊得最多</h2>")
-    top = s["contacts"][:10]
-    body.append(charts.hbar("消息数排行", [(c["name"], c["messages"]) for c in top], unit="条"))
-    rows = "".join(
-        f"<tr><td>{e(c['name'])}</td><td class='num'>{c['my_ratio']:.0%}</td>"
-        f"<td class='num'>{'-' if c['my_start_ratio'] is None else format(c['my_start_ratio'], '.0%')}</td>"
-        f"<td class='num'>{e(fmt_duration(c['my_reply_median']))}</td>"
-        f"<td class='num'>{e(fmt_duration(c['their_reply_median']))}</td>"
-        f"<td class='num'>{c['longest_streak']} 天</td></tr>"
-        for c in top
-    )
-    body.append(
-        '<figure class="viz-card"><h3>关系温度</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；'
-        "回复时间取中位数，超过 12 小时的不算回复</p><div class='viz-table'><table>"
-        "<tr><th>聊天对象</th><th class='num'>我的消息占比</th><th class='num'>我主动开启</th>"
-        f"<th class='num'>我回复</th><th class='num'>对方回复</th><th class='num'>最长连续</th></tr>{rows}</table></div></figure>"
-    )
+    body.append(charts.hbar("消息数排行", [(c["name"], c["messages"]) for c in s["contacts"][:10]], unit="条"))
+    body.append(relationship_table(s))
 
     if s["share_topics"]:
         body.append("<h2>分享视频的口味</h2>")

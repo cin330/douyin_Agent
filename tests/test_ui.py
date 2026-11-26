@@ -1,0 +1,126 @@
+"""Phase 4：用 Streamlit AppTest 把每个页面跑一遍（假模型、临时数据目录），以及后台任务。
+
+这些测试也守着依赖瘦身：页面里一旦用了会触发 pyarrow / pandas 的组件，这里就会报 ModuleNotFoundError。
+"""
+import json
+import time
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from core import tasks
+from core.build import build
+from core.config import ROOT_DIR, AppConfig, load_config, save_config
+from core.loader import import_paths
+from tests.fakes import FakeEmbedder, FakeLLM
+from tests.fixtures.fake_chat import records, write_jsonl
+
+PAGES = ["views/setup.py", "views/sync.py", "views/memory.py", "views/chat.py"]
+
+
+def _app(page: str | None = None) -> AppTest:
+    at = AppTest.from_file(str(ROOT_DIR / "app.py"), default_timeout=60).run()
+    if page:
+        at.switch_page(page).run()
+    return at
+
+
+def _errors(at: AppTest) -> list[str]:
+    return [e.value for e in at.exception]
+
+
+@pytest.fixture
+def fakes(monkeypatch):
+    emb = FakeEmbedder()
+    monkeypatch.setattr("core.agent.get_embedder", lambda *a, **k: emb)
+    monkeypatch.setattr("core.agent.LLMClient", lambda *a, **k: FakeLLM(answer="你们约了周六去香山 [1]"))
+    return emb
+
+
+@pytest.fixture
+def with_data(paths, tmp_path, fakes):
+    import_paths([write_jsonl(tmp_path / "xw.jsonl", records())], paths)
+    cfg = AppConfig()
+    cfg.llm.api_key = "sk-test"
+    save_config(cfg, paths)
+    build(paths, cfg, llm=FakeLLM(), embedder=fakes)
+    return paths
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_pages_render_without_data(paths, fakes, page):
+    at = _app(page)
+    assert _errors(at) == []
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_pages_render_with_data(with_data, page):
+    at = _app(page)
+    assert _errors(at) == []
+
+
+def test_default_page_is_setup_until_ready(paths, fakes):
+    assert _app().title[0].value == "初始配置"
+
+
+def test_default_page_is_chat_when_ready(with_data):
+    assert _app().title[0].value == "智能对话"
+
+
+def test_setup_saves_key(paths, fakes):
+    at = _app("views/setup.py")
+    at.text_input[2].input("sk-from-ui").run()  # base_url、模型名、API Key
+    next(b for b in at.button if b.label == "保存").click().run()
+    assert _errors(at) == []
+    assert load_config(paths).llm.api_key == "sk-from-ui"
+
+
+def test_chat_answers_with_sources(with_data):
+    at = _app("views/chat.py")
+    at.chat_input[0].set_value("我们约过去哪里爬山").run()
+    assert _errors(at) == []
+    assert any("你们约了周六去香山" in m.value for m in at.markdown)
+    assert any(e.label.startswith("出处") for e in at.expander)
+
+
+def test_sync_lists_conversations(with_data):
+    conv = with_data.collector / "conversations.json"
+    conv.write_text(json.dumps({"discovered_at": int(time.time()), "items": [
+        {"nickname": "小王", "time": "刚刚", "preview": ""},
+        {"nickname": "甲, 乙, 丙", "time": "昨天", "preview": ""},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    at = _app("views/sync.py")
+    assert _errors(at) == []
+    picker = at.multiselect[0]
+    assert picker.options == ["小王（已导入）"]  # 名字带逗号的群聊暂不可选
+
+
+def test_background_task_runs_cli(paths):
+    task = tasks.start("测试任务", [["info"]], paths)
+    with pytest.raises(tasks.TaskBusy):
+        tasks.start("第二个任务", [["info"]], paths)
+    for _ in range(120):
+        task = tasks.load(task.id, paths)
+        if not task.running:
+            break
+        time.sleep(0.25)
+    assert task.status == "done" and task.exit_code == 0
+    assert any("还没有导入" in line for line in tasks.log_tail(task.id, paths=paths))
+    assert tasks.current(paths) is None
+
+
+def test_failed_task_is_reported(paths):
+    task = tasks.start("会失败的任务", [["import", "/不存在的文件.jsonl"], ["info"]], paths)
+    for _ in range(120):
+        task = tasks.load(task.id, paths)
+        if not task.running:
+            break
+        time.sleep(0.25)
+    assert task.status == "failed" and task.step == 0
+
+
+def test_memory_page_renders_svg_charts(with_data):
+    """st.html 会把 SVG 过滤掉，图表必须走 st.markdown（回归测试）。"""
+    at = _app("views/memory.py")
+    svgs = sum(m.value.count("<svg") for m in at.markdown)
+    assert svgs >= 3 and _errors(at) == []

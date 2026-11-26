@@ -8,3 +8,7 @@ gatherUsageStats = false
 
 [theme]
 base = "light"
+
+[client]
+# 隐藏右上角面向开发者的 Deploy 等菜单
+toolbarMode = "minimal"

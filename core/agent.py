@@ -31,14 +31,19 @@ def _system_prompt(paths: Paths, conn) -> str:
     return tpl.replace("{profile}", profile).replace("{stats}", stats)
 
 
-def build_messages(question: str, hits: list[Hit], system: str, masker: Masker | None) -> list[dict]:
+def build_messages(
+    question: str, hits: list[Hit], system: str, masker: Masker | None, history: list[tuple[str, str]] | None = None
+) -> list[dict]:
     mask = masker.mask if masker else (lambda s: s)
     if hits:
         context = "\n\n".join(f"【片段 {i}】\n{mask(h.text)}" for i, h in enumerate(hits, 1))
     else:
         context = "（没有检索到相关片段）"
     user = f"## 相关聊天片段\n{context}\n\n## 问题\n{mask(question)}"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    turns = []
+    for q, a in (history or [])[-2:]:  # 最近两轮，让追问能接上
+        turns += [{"role": "user", "content": mask(q)}, {"role": "assistant", "content": mask(a)}]
+    return [{"role": "system", "content": system}, *turns, {"role": "user", "content": user}]
 
 
 def ask(
@@ -51,6 +56,7 @@ def ask(
     cfg: AppConfig | None = None,
     llm: LLMClient | None = None,
     embedder=None,
+    history: list[tuple[str, str]] | None = None,
 ) -> Answer:
     paths = paths or get_paths()
     cfg = cfg or load_config(paths)
@@ -69,23 +75,70 @@ def ask(
             extra = [h for h in recent(conn, conv_ids, since, until, cfg.retrieval.final_k) if h.chunk_id not in seen]
             hits = sorted(hits + extra, key=lambda h: h.start_ts)
         masker = Masker(conn) if cfg.privacy.masking else None
-        messages = build_messages(question, hits, _system_prompt(paths, conn), masker)
+        messages = build_messages(question, hits, _system_prompt(paths, conn), masker, history)
         if masker:
             masker.save()
             conn.commit()
     finally:
         conn.close()
 
-    llm = llm or LLMClient(cfg)
+    return Answer(_stream(llm or LLMClient(cfg), messages, masker), hits, note)
 
-    def stream() -> Iterator[str]:
-        unmasker = StreamUnmasker(masker)
-        for delta in llm.stream(messages):
-            out = unmasker.feed(delta)
-            if out:
-                yield out
-        rest = unmasker.flush()
-        if rest:
-            yield rest
 
-    return Answer(stream(), hits, note)
+def _stream(llm: LLMClient, messages: list[dict], masker: Masker | None) -> Iterator[str]:
+    unmasker = StreamUnmasker(masker)
+    for delta in llm.stream(messages):
+        out = unmasker.feed(delta)
+        if out:
+            yield out
+    rest = unmasker.flush()
+    if rest:
+        yield rest
+
+
+def _style_section(paths: Paths) -> str:
+    try:
+        text = paths.profile.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "（还没有生成画像）"
+    start = text.find("## 说话风格")
+    if start < 0:
+        return "（画像里没有这一节）"
+    end = text.find("\n## ", start + 1)
+    return text[start : end if end > 0 else None].strip()
+
+
+def reply_in_my_style(
+    message: str,
+    contact: str,
+    *,
+    paths: Paths | None = None,
+    cfg: AppConfig | None = None,
+    llm: LLMClient | None = None,
+    samples: int = 40,
+) -> Answer:
+    """模仿用户本人的语气回复某个联系人：用他发给这个人的真实消息做风格样本。"""
+    paths = paths or get_paths()
+    cfg = cfg or load_config(paths)
+    conn = db.connect(paths)
+    try:
+        conv_ids = resolve_contacts(conn, [contact])
+        if not conv_ids:
+            return Answer(iter(()), [], f"没有找到联系人「{contact}」")
+        rows = conn.execute(
+            f"""SELECT content FROM messages WHERE is_me = 1 AND kind IN ('text', 'emoji')
+                AND conv_id IN ({','.join('?' * len(conv_ids))}) ORDER BY ts DESC LIMIT ?""",
+            [*conv_ids, samples],
+        ).fetchall()
+        masker = Masker(conn) if cfg.privacy.masking else None
+        mask = masker.mask if masker else (lambda s: s)
+        lines = "\n".join(f"- {mask(r[0][:80])}" for r in reversed(rows)) or "（没有找到你发给对方的文字消息）"
+        tpl = (ROOT_DIR / "prompts" / "style_reply.md").read_text(encoding="utf-8")
+        prompt = tpl.replace("{contact}", contact).replace("{samples}", lines).replace("{style}", _style_section(paths))
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": f"对方说：{mask(message)}"}]
+        if masker:
+            masker.save()
+            conn.commit()
+    finally:
+        conn.close()
+    return Answer(_stream(llm or LLMClient(cfg), messages, masker), [])

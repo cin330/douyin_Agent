@@ -28,6 +28,7 @@ uv run douyin-agent ask "问题" -c 联系人    # 问答，附出处
 uv run douyin-agent stats [--year 2026]     # 统计（代码精确计算）
 uv run douyin-agent report --year 2026      # 年度报告 HTML（data/reports/），--no-ai 不写 AI 寄语
 uv run douyin-agent profile [--estimate]    # 个人画像 data/my_profile.md（窗口摘要有缓存）
+uv run douyin-agent ui                      # 启动图形界面（Streamlit，入口 app.py，页面在 views/）
 ```
 
 uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
@@ -52,7 +53,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 ## 必须遵守的约束
 
-- **Streamlit 界面不能触发 pyarrow / pandas。** 这几个包（加 pydeck、altair）被 `pyproject.toml` 的 `override-dependencies` 去掉了（省约 270MB）。因此：不用 `st.write_stream`（流式输出用 `core.ui.stream_markdown`，Phase 4 创建），`st.write` 只传字符串；不用 `st.dataframe` / `st.table` / `st.*_chart` / `st.map` 等（图表用 `core.ui` 的 HTML 组件）；`st.fragment(run_every=...)` 写数字不写 `"5s"`。`tests/test_streamlit_rules.py` 会扫描 `app.py`、`core/ui.py`、`pages/*.py` 并检查这些包没被装回来。
+- **Streamlit 界面不能触发 pyarrow / pandas。** 这几个包（加 pydeck、altair）被 `pyproject.toml` 的 `override-dependencies` 去掉了（省约 270MB）。因此：不用 `st.write_stream`（流式输出用 `core.ui.stream_markdown`），`st.write` 只传字符串；不用 `st.dataframe` / `st.table` / `st.*_chart` / `st.map` 等（图表用 `core.ui` 的 HTML 组件）；`st.fragment(run_every=...)` 写数字不写 `"5s"`。`tests/test_streamlit_rules.py` 会扫描 `app.py`、`core/ui.py`、`views/*.py` 并检查这些包没被装回来。
+- **图表用 `core.ui.chart()` 嵌入**（内部是 `st.markdown(unsafe_allow_html=True)`），不能用 `st.html`：它会把 SVG 过滤掉。页面目录必须叫 `views/` 而不是 `pages/`，否则会触发 Streamlit 旧式多页面、和 `st.navigation` 冲突。界面里的耗时操作一律通过 `core.tasks.start()` 放进子进程。
 - **不要引入 chromadb 等重依赖**；新增依赖前考虑体积（PLAN 3.1）。
 - **Windows 兼容**：所有 `open()` / `read_text()` / `write_text()` 显式写 `encoding="utf-8"`（Windows CI 故意不设 `PYTHONUTF8`，漏写会挂）；路径用 `pathlib`；Windows 上删不掉打开中的 SQLite 文件，清空数据前先关连接（用 `core.db.session()`）。
 - 面向用户的文字和代码注释用中文。

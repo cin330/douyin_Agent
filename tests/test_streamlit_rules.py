@@ -12,7 +12,7 @@ FORBIDDEN = {
 
 
 def ui_files():
-    files = [ROOT / "app.py", ROOT / "core" / "ui.py", *sorted((ROOT / "pages").glob("*.py"))]
+    files = [ROOT / "app.py", ROOT / "core" / "ui.py", *sorted((ROOT / "views").glob("*.py"))]
     return [f for f in files if f.exists()]
 
 

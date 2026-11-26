@@ -350,6 +350,33 @@ def profile(
     typer.echo(f"✅ 画像已生成：{result['path']}")
 
 
+def _free_port(start: int = 8501) -> int:
+    import socket
+
+    for port in range(start, start + 50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    return start
+
+
+@app.command()
+def ui(
+    port: Annotated[int | None, typer.Option(help="端口，不填则从 8501 开始找空闲端口")] = None,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="启动后自动打开浏览器")] = True,
+) -> None:
+    """启动图形界面。"""
+    import subprocess
+
+    from core.config import ROOT_DIR
+
+    port = port or _free_port()
+    typer.echo(f"界面地址：http://localhost:{port}  （关闭这个窗口即可退出）")
+    cmd = [sys.executable, "-m", "streamlit", "run", str(ROOT_DIR / "app.py"), "--server.port", str(port),
+           "--server.headless", "false" if open_browser else "true"]
+    raise typer.Exit(subprocess.call(cmd, cwd=ROOT_DIR))
+
+
 def _date(ts: int | None) -> str:
     import datetime
 
