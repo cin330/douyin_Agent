@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     name        TEXT NOT NULL,            -- 私聊为对方昵称，群聊为群名
     type        TEXT NOT NULL,            -- private / group
     owner_id    TEXT,
+    owner_from_file INTEGER NOT NULL DEFAULT 0,  -- 1：文件里标明了 ownerId；0：推断或手动指定
     source      TEXT,                     -- 导入来源文件名
     msg_count   INTEGER DEFAULT 0,
     first_ts    INTEGER,
@@ -39,10 +40,12 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_name TEXT,
     is_me       INTEGER NOT NULL DEFAULT 0,
     ts          INTEGER NOT NULL,         -- 秒
-    type        INTEGER NOT NULL,         -- ChatLab 类型
+    type        INTEGER NOT NULL,         -- ChatLab 原始类型
+    kind        TEXT NOT NULL,            -- 清洗后的类别：text / emoji / voice / image ...（见 etl.KINDS）
     content     TEXT NOT NULL             -- 清洗后的文本
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conv_id, ts);
+CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind);
 
 CREATE TABLE IF NOT EXISTS chunks (
     id          TEXT PRIMARY KEY,

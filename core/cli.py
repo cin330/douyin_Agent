@@ -1,0 +1,108 @@
+"""命令行入口：douyin-agent <命令>。界面里的每个操作背后都是这里的一个命令。"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from core import db
+from core.config import get_paths, load_config, save_config
+
+app = typer.Typer(help="抖音记忆助手", no_args_is_help=True, add_completion=False)
+
+
+@app.callback()
+def _setup() -> None:
+    # Windows 控制台默认 GBK，打印 emoji 会抛 UnicodeEncodeError
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
+@app.command("import")
+def import_cmd(
+    targets: Annotated[list[Path], typer.Argument(help="ChatLab 格式的 .jsonl / .json 文件，或包含它们的文件夹")],
+    copy: Annotated[bool, typer.Option(help="把文件复制一份到 data/raw_jsonl/")] = True,
+) -> None:
+    """导入聊天记录（可重复导入，已有的消息会自动跳过）。"""
+    from core.loader import import_paths
+
+    missing = [str(t) for t in targets if not t.exists()]
+    if missing:
+        typer.echo(f"找不到文件：{', '.join(missing)}", err=True)
+        raise typer.Exit(1)
+    reports, owner = import_paths(targets, copy=copy)
+    if not reports:
+        typer.echo("没有找到 .jsonl / .json 文件")
+        raise typer.Exit(1)
+    for r in reports:
+        typer.echo(r.summary())
+    if owner is None:
+        typer.echo("\n⚠️ 无法判断哪个账号是「你」。请用 `douyin-agent info` 查看发送者，再用 `douyin-agent set-owner <ID>` 指定。")
+    if any(r.error for r in reports):
+        raise typer.Exit(1)
+
+
+@app.command()
+def info() -> None:
+    """查看已导入的会话和消息统计。"""
+    with db.session() as conn:
+        convs = conn.execute(
+            "SELECT id, name, type, owner_id, msg_count, first_ts, last_ts FROM conversations ORDER BY msg_count DESC"
+        ).fetchall()
+        if not convs:
+            typer.echo("还没有导入任何聊天记录。先运行：douyin-agent import <文件>")
+            return
+        kinds = conn.execute("SELECT kind, COUNT(*) FROM messages GROUP BY kind ORDER BY 2 DESC").fetchall()
+        voice_text = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE kind = 'voice' AND content != '[语音]'"
+        ).fetchone()[0]
+        typer.echo(f"共 {len(convs)} 个会话，{sum(c['msg_count'] for c in convs)} 条消息\n")
+        for c in convs:
+            span = f"{_date(c['first_ts'])} ~ {_date(c['last_ts'])}" if c["first_ts"] else "-"
+            label = "群聊" if c["type"] == "group" else "私聊"
+            typer.echo(f"  [{label}] {c['name']}：{c['msg_count']} 条，{span}")
+        from core.loader import KIND_NAMES
+
+        typer.echo("\n按类别：" + "、".join(f"{KIND_NAMES.get(k, k)} {n}" for k, n in kinds))
+        voice_total = next((n for k, n in kinds if k == "voice"), 0)
+        if voice_total:
+            typer.echo(f"语音有转写文字：{voice_text}/{voice_total}")
+        unknown = [c["name"] for c in convs if not c["owner_id"]]
+        if unknown:
+            typer.echo(f"\n⚠️ 这些会话还不知道哪个账号是「你」：{'、'.join(unknown)}")
+            senders = conn.execute(
+                "SELECT sender_id, MAX(sender_name), COUNT(*) FROM messages GROUP BY sender_id ORDER BY 3 DESC LIMIT 10"
+            ).fetchall()
+            typer.echo("发送者（ID / 昵称 / 消息数）：")
+            for s in senders:
+                typer.echo(f"  {s[0]}  {s[1]}  {s[2]}")
+
+
+@app.command("set-owner")
+def set_owner(owner_id: Annotated[str, typer.Argument(help="你自己的账号 ID（info 里列出的发送者 ID）")]) -> None:
+    """手动指定哪个账号是「你」。"""
+    from core.loader import resolve_owner
+
+    paths = get_paths()
+    cfg = load_config(paths)
+    cfg.owner_id = owner_id
+    save_config(cfg, paths)
+    with db.session(paths) as conn:
+        # 文件里明确标明的 ownerId 保留；推断出来的全部按手动指定的重算
+        conn.execute("UPDATE conversations SET owner_id = NULL WHERE owner_from_file = 0")
+        resolve_owner(conn, owner_id)
+        mine = conn.execute("SELECT COUNT(*) FROM messages WHERE is_me = 1").fetchone()[0]
+    typer.echo(f"已设置。你发出的消息共 {mine} 条。")
+
+
+def _date(ts: int | None) -> str:
+    import datetime
+
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else "-"
+
+
+if __name__ == "__main__":
+    app()

@@ -18,6 +18,7 @@ uv run pytest -q                          # 全部测试
 uv run pytest tests/test_config.py::test_roundtrip_keeps_chinese   # 单个测试
 uv run ruff check .                       # lint（--fix 自动修复）
 uv run python scripts/check_env.py        # 环境自检；加 --api 测试 data/config.yaml 里的模型接口
+uv run douyin-agent import <文件或目录>    # 导入 ChatLab JSONL/JSON；info 查看统计；set-owner <ID> 指定「我」
 ```
 
 uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
@@ -31,6 +32,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 **所有私人数据都在 `data/` 下**（已 gitignore）：`config.yaml`（含 API Key）、`app.db`、`raw_jsonl/`、`collector/`（浏览器登录态等同账号密码）、`my_profile.md`、`logs/`。路径统一从 `core.config.get_paths()` 取；环境变量 `DOUYIN_AGENT_DATA_DIR` 可改位置，测试里的 `paths` fixture（`tests/conftest.py`）就是这样把每个测试隔离到临时目录的。
 
 **`app.db` 一个 SQLite 文件装下全部索引**（表结构在 `core/db.py` 的 `SCHEMA`）：消息、聊天块、`chunk_vectors`（float32 归一化向量 BLOB）、`chunks_fts`（FTS5，存 jieba 分词后空格连接的 token）、画像摘要缓存、脱敏映射。`core/index.py` 的 `VectorStore` 把整库向量加载成 numpy 矩阵常驻内存，以 `meta.vectors_version` 判断是否需要重新加载——任何写向量的代码都必须走 `VectorStore.upsert/delete/clear`，否则缓存不会失效。检索是向量 + FTS5 关键词两路，结果用 RRF 合并（PLAN 6.4）。
+
+**清洗以内容为主、类型为辅**（`core/etl.py`）：上游把语音、视频、系统消息都标成 TEXT 类型，所以靠 `[语音 3秒] …` 这类内容特征识别；结果是 `Cleaned(kind, text)`，`kind` 存进 `messages.kind` 供统计和画像使用。用例在 `tests/test_etl.py`，改规则时先加用例。
 
 **时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。
 
