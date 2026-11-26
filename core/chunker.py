@@ -76,7 +76,7 @@ def _render(lines: list[_Line], contact: str, is_group: bool) -> tuple[str, int]
     start, end = lines[0].ts, lines[-1].ts
     same_day = fmt_dt(start, "%Y-%m-%d") == fmt_dt(end, "%Y-%m-%d")
     end_fmt = "%H:%M" if same_day else "%Y-%m-%d %H:%M"
-    title = f"群聊「{contact}」" if is_group else f"与{contact}的私聊"
+    title = f"群聊「{contact}」" if is_group else f"与「{contact}」的私聊"
     header = f"[{title} | {fmt_dt(start)} ~ {fmt_dt(end, end_fmt)}]"
     time_fmt = "%H:%M" if same_day else "%m-%d %H:%M"
     body = "\n".join(f"{fmt_dt(x.ts, time_fmt)} {x.speaker}: {x.text}" for x in lines)

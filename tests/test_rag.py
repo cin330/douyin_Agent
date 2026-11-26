@@ -53,7 +53,7 @@ def test_chunks_split_by_gap_and_compress_emoji(chat):
         chunks = list(build_chunks(conn, ChunkConfig()))
     assert len(chunks) == 3
     first = chunks[0].text
-    assert first.startswith("[与小王的私聊 | 2024-03-01 ")
+    assert first.startswith("[与「小王」的私聊 | 2024-03-01 ")
     assert "小王: [捂脸]×3" in first and first.count("[捂脸]") == 1
     assert "我: 好啊去哪" in first and "[语音] 去香山吧" in first
     assert chunks[0].msg_count == 7
@@ -196,3 +196,17 @@ def test_ask_includes_profile_when_present(chat):
     llm = FakeLLM()
     "".join(ask("我喜欢什么", paths=chat, cfg=_cfg(), llm=llm, embedder=emb).stream)
     assert "爱爬山" in llm.calls[-1][0]["content"]
+
+
+def test_overview_question_adds_recent_chunks(chat):
+    from core.retriever import wants_overview
+
+    assert wants_overview("我和小王最近在聊什么") and not wants_overview("小王的电话是多少")
+    emb = FakeEmbedder()
+    cfg = _cfg()
+    cfg.retrieval.final_k = 1
+    build(chat, cfg, llm=FakeLLM(), embedder=emb)
+    ans = ask("最近聊了什么", contacts=["小王"], paths=chat, cfg=cfg, llm=FakeLLM(), embedder=emb)
+    "".join(ans.stream)
+    assert any("考试" in h.text for h in ans.sources)  # 最新的一段一定在里面
+    assert len(ans.sources) >= 2

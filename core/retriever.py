@@ -1,6 +1,7 @@
 """混合检索（PLAN 6.4）：向量 + 关键词两路，各取 Top-K，用 RRF 合并，最后按时间排序。"""
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -52,6 +53,33 @@ def rrf(rankings: list[list[str]], k: int) -> dict[str, float]:
         for rank, cid in enumerate(ranking):
             scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank + 1)
     return scores
+
+
+_OVERVIEW_RE = re.compile(r"最近|近期|这几天|这段时间|聊(了)?(些)?什么|聊啥|都说了|总结|概括|回顾|发生了什么")
+
+
+def wants_overview(question: str) -> bool:
+    """「最近聊了什么」这类问题要看一段时间的整体，光靠意思相似度找不全。"""
+    return bool(_OVERVIEW_RE.search(question))
+
+
+def recent(
+    conn: sqlite3.Connection, conv_ids: list[str] | None, since: int | None, until: int | None, n: int
+) -> list[Hit]:
+    """范围内最新的 n 个块（按时间倒序取，再按时间正序返回）。"""
+    sql, args = "SELECT id, conv_id, contact, start_ts, end_ts, text FROM chunks WHERE 1=1", []
+    if conv_ids is not None:
+        sql += f" AND conv_id IN ({','.join('?' * len(conv_ids))})" if conv_ids else " AND 0"
+        args += conv_ids
+    if since is not None:
+        sql += " AND end_ts >= ?"
+        args.append(since)
+    if until is not None:
+        sql += " AND start_ts <= ?"
+        args.append(until)
+    rows = conn.execute(sql + " ORDER BY end_ts DESC LIMIT ?", [*args, n]).fetchall()
+    hits = [Hit(r["id"], 0.0, r["conv_id"], r["contact"], r["start_ts"], r["end_ts"], r["text"]) for r in rows]
+    return sorted(hits, key=lambda h: h.start_ts)
 
 
 def search(

@@ -9,7 +9,7 @@ from core.config import ROOT_DIR, AppConfig, Paths, get_paths, load_config
 from core.embedder import get_embedder
 from core.llm import LLMClient
 from core.masking import Masker, StreamUnmasker
-from core.retriever import Hit, resolve_contacts, search
+from core.retriever import Hit, recent, resolve_contacts, search, wants_overview
 
 NO_PROFILE = "（还没有生成画像）"
 
@@ -62,6 +62,11 @@ def ask(
             note = f"没有找到联系人「{'、'.join(contacts)}」，已改为在全部聊天里查找"
             conv_ids = None
         hits = search(conn, embedder, question, cfg.retrieval, conv_ids, since, until)
+        # 「最近聊了什么」类问题，且限定了联系人或时间：再补上范围内最近的几段聊天
+        if wants_overview(question) and (conv_ids is not None or since is not None or until is not None):
+            seen = {h.chunk_id for h in hits}
+            extra = [h for h in recent(conn, conv_ids, since, until, cfg.retrieval.final_k) if h.chunk_id not in seen]
+            hits = sorted(hits + extra, key=lambda h: h.start_ts)
         masker = Masker(conn) if cfg.privacy.masking else None
         messages = build_messages(question, hits, _system_prompt(paths), masker)
         if masker:
