@@ -53,7 +53,15 @@ playwright 164M（自带 Node 驱动）、kubernetes 75M + onnxruntime 73M + rus
 
 ## 5. Windows 报错记录
 
-（暂无）
+环境：Windows 11 Pro，uv 0.12，Python 3.12.14（uv 自带），系统 Edge。2026-11-27 实测：155 个测试通过，
+`check_env.py` 全部通过（浏览器通道 `msedge`），用户在界面里走通了 登录 → 采集 → 建库 → 问答。
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `check_env.py` 输出被管道或重定向接走时崩溃：`UnicodeEncodeError: 'gbk' codec can't encode character '✅'` | 中文 Windows 上，非控制台输出用 GBK 编码，打印不了 emoji（直接在控制台运行没问题） | 和 `cli.py` 一样 `reconfigure(errors="replace")`。后台任务和采集子进程本来就设了 `PYTHONUTF8=1`，不受影响 |
+| 第一次建库时打印一大段英文警告：huggingface_hub 的 cache 不能用符号链接、建议设置 HF_TOKEN | Windows 默认不允许普通用户建符号链接；不影响使用，只是多占一点磁盘 | `embedder.py` 加载模型前设置 `HF_HUB_DISABLE_SYMLINKS_WARNING=1`、`HF_HUB_VERBOSITY=error` |
+
+首次下载向量模型（hf-mirror）约 20 秒。
 
 ## 6. 真实数据测试（2026-11-26）
 

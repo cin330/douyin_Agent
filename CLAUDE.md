@@ -19,8 +19,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   曾经发生过并且改写过一次历史。检查 `data/` 里的真实数据时，只输出统计数字和截断的样本。
 - 用户用中文交流，代码注释和界面文字也用中文。
 
-**当前进度**（2026-11-26）：Phase 0～4 完成，采集主流程已提前接入并用真实数据验证过（Linux + Chrome）。
-Phase 5、6 转到 Windows 上做，准备清单和待验证项见 `docs/windows.md`。
+**当前进度**（2026-11-27）：Phase 0～4 完成，采集主流程已提前接入并用真实数据验证过（Linux + Chrome）。
+开发已迁到 Windows 11，`docs/windows.md` 第 4 节的实测全部通过（Edge 扫码 → 采集 → 建库 → 问答）。
+下一步是 Phase 5 剩下的项目，清单见 `docs/windows.md` 第 5 节。
 
 ## 常用命令
 

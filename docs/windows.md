@@ -44,12 +44,14 @@ uv run python scripts/check_env.py --api   # 浏览器通道应显示 msedge；-
 
 ## 4. 到 Windows 后先验证（Phase 0 延后的项目）
 
-- [ ] `check_env.py` 全部通过，浏览器通道是 `msedge`
-- [ ] `douyin-agent ui` 能打开界面，首次启动会自动打开浏览器
-- [ ] 扫码登录：弹出 Edge、扫码成功
-- [ ] 刷新会话列表 → 采集 1 个会话 → 建库 → 在「智能对话」提问，答案带出处
-- [ ] 后台任务期间不会弹出黑色命令行窗口（`core/tasks.py` 用了 `CREATE_NO_WINDOW`）
-- [ ] 遇到的报错都记到 `docs/spike-notes.md` 第 5 节
+（2026-11-27 在 Windows 11 上全部通过，问题和修复见 `docs/spike-notes.md` 第 5 节。）
+
+- [x] `check_env.py` 全部通过，浏览器通道是 `msedge`
+- [x] `douyin-agent ui` 能打开界面，首次启动会自动打开浏览器
+- [x] 扫码登录：弹出 Edge、扫码成功
+- [x] 刷新会话列表 → 采集 1 个会话 → 建库 → 在「智能对话」提问，答案带出处
+- [x] 后台任务期间不会弹出黑色命令行窗口（`core/tasks.py` 用了 `CREATE_NO_WINDOW`）
+- [x] 遇到的报错都记到 `docs/spike-notes.md` 第 5 节
 
 ## 5. 接下来的两个阶段
 
@@ -59,6 +61,6 @@ uv run python scripts/check_env.py --api   # 浏览器通道应显示 msedge；-
 - [ ] 补全没有转写的语音（上游有 `--transcribe-voices`）
 - [ ] Cookie 导入作为备用登录方式
 - [ ] 采集限速、常见错误翻译成中文提示（登录失效、页面改版）
-- [ ] 上面第 4 节的 Windows 实测
+- [x] 上面第 4 节的 Windows 实测
 
 **Phase 6：一键启动 + 打包 + 新手试用**：见 PLAN.md 第 7 节 Phase 6。

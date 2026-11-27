@@ -43,6 +43,10 @@ class LocalEmbedder:
                 # huggingface_hub 在 import 时读取 HF_ENDPOINT，必须先设置
                 if self._hf_endpoint:
                     os.environ.setdefault("HF_ENDPOINT", self._hf_endpoint)
+                # Windows 默认不能建符号链接，huggingface_hub 会打印一大段英文警告（不影响使用），
+                # 还会提示设置 HF_TOKEN。新手在任务日志里看到会以为出错，统一关掉
+                os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+                os.environ.setdefault("HF_HUB_VERBOSITY", "error")
                 from fastembed import TextEmbedding
 
                 self._cache_dir.mkdir(parents=True, exist_ok=True)

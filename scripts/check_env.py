@@ -14,6 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 OK, FAIL, WARN = "✅", "❌", "⚠️"
 
+# 输出被重定向或管道接走时，中文 Windows 用 GBK 编码，打印 emoji 会抛 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(errors="replace")
+
 
 def check(name, fn):
     try:
