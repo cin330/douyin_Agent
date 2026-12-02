@@ -1,9 +1,11 @@
 """抖音记忆助手 · 图形界面入口：uv run douyin-agent ui（或 streamlit run app.py）。"""
+import os
 from datetime import datetime
 
 import streamlit as st
 
 from core import tasks, ui
+from core.launcher import LAUNCHER_ENV
 
 st.set_page_config(page_title="抖音记忆助手", page_icon="💬", layout="wide")
 
@@ -32,5 +34,13 @@ with st.sidebar:
     if running:
         st.info(f"⏳ {running.title}")
     st.caption("所有数据都保存在本机的 data/ 目录")
+    if os.environ.get(LAUNCHER_ENV):  # 安装版没有命令行窗口可关，在这里退出
+        if st.button("退出程序", icon=":material/power_settings_new:", width="stretch"):
+            if running:
+                st.caption("后台任务会继续在后台跑完，下次打开能看到结果。")
+            st.success("已退出，可以关掉这个网页了。")
+            from core.launcher import shutdown
+
+            shutdown(ui.paths(), delay=2)
 
 nav.run()

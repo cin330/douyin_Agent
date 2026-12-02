@@ -1,14 +1,16 @@
 """Embedding：默认本机 fastembed（bge-small-zh），也可以用 OpenAI 兼容接口。"""
 from __future__ import annotations
 
+import json
 import os
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
-from core.config import AppConfig, Paths
+from core.config import ROOT_DIR, AppConfig, Paths
 
 Progress = Callable[[int, int], None]
 
@@ -24,6 +26,19 @@ class Embedder(Protocol):
     def embed_query(self, text: str) -> np.ndarray: ...
 
 
+BUNDLED_MODELS = ROOT_DIR / "models"  # 离线安装包里预先放好的模型（scripts/build_installer.py）
+BUNDLED_MARKER = "bundled.json"  # {"model": 模型名}；不按缓存目录名判断：fastembed 实际下载的仓库名和模型名不一样
+
+
+def model_cache_dir(name: str, paths: Paths) -> Path:
+    """安装包自带这个模型就直接用（不用联网下载），否则下载到 data/models。"""
+    try:
+        bundled = json.loads((BUNDLED_MODELS / BUNDLED_MARKER).read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError, AttributeError):
+        bundled = None
+    return BUNDLED_MODELS if bundled == name else paths.models
+
+
 class LocalEmbedder:
     remote = False
 
@@ -31,7 +46,7 @@ class LocalEmbedder:
         self.name = cfg.embedding.local_model
         self.model_id = f"local:{self.name}"
         self.batch_size = cfg.embedding.batch_size
-        self._cache_dir = paths.models
+        self._cache_dir = model_cache_dir(self.name, paths)
         self._hf_endpoint = cfg.embedding.hf_endpoint
         self._model = None
         self._lock = threading.Lock()

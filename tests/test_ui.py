@@ -133,3 +133,13 @@ def test_sync_cookie_login_rejects_bad_input(paths, fakes):
     next(b for b in at.button if b.label == "导入 Cookie").click().run()
     assert _errors(at) == []
     assert any("sessionid" in e.value for e in at.error)
+
+
+def test_quit_button_only_in_installed_app(paths, fakes, monkeypatch):
+    assert not any(b.label == "退出程序" for b in _app().sidebar.button)  # 开发时用命令行窗口退出
+    calls = []
+    monkeypatch.setenv("DOUYIN_AGENT_LAUNCHER", "1")
+    monkeypatch.setattr("core.launcher.shutdown", lambda *a, **k: calls.append(1))  # 真的调用会结束测试进程
+    at = _app()
+    next(b for b in at.sidebar.button if b.label == "退出程序").click().run()
+    assert calls == [1] and any("已退出" in s.value for s in at.success)

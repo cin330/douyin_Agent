@@ -23,6 +23,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 开发已迁到 Windows 11，`docs/windows.md` 第 4 节的实测全部通过（Edge 扫码 → 采集 → 建库 → 问答）。
 Phase 5 进行中，清单见 `docs/windows.md` 第 5 节：会话名带逗号、限速与中文报错提示、语音补全、Cookie 导入已完成（假数据测试），
 采集提速和以上几项**待真实账号验证**；方案 B（查视频详情）需要先用真实账号摸清接口。
+Phase 6 按用户要求提前开始（2026-12-02）：离线安装包已在本机构建，并在带中文和空格的路径上实测过安装 → 启动 → 后台任务 →
+卸载（保留数据）；GitHub Actions 的安装包流程还没运行过；`start.sh`、新手试用未做。
 
 ## 常用命令
 
@@ -45,6 +47,7 @@ uv run douyin-agent stats [--year 2026]     # 统计（代码精确计算）
 uv run douyin-agent report --year 2026      # 年度报告 HTML（data/reports/），--no-ai 不写 AI 寄语
 uv run douyin-agent profile [--estimate]    # 个人画像 data/my_profile.md（窗口摘要有缓存）
 uv run douyin-agent ui                      # 启动图形界面（Streamlit，入口 app.py，页面在 views/）
+uv run python scripts/build_installer.py    # Windows 离线安装包 → dist/（需要 Inno Setup 6；--fast 试装用）
 ```
 
 uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的 `[[tool.uv.index]]`），CI 用 `UV_DEFAULT_INDEX=https://pypi.org/simple` 覆盖。
@@ -70,6 +73,13 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 **「我」由 worker 导出时确定**（`core/collector/worker.py` 的 `resolve_owner`：采集时记下的登录账号 → 私聊会话 ID 里双方的交集 → 昵称等于会话名的是对方），不要用上游的 `_detect_owner`：只采一个私聊时它会把对方当成「我」。私聊里的抖音 AI 宠物等非真人发言导出成系统消息，导入时丢弃。
 
 **时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。
+
+**安装版**（Phase 6）：`scripts/build_installer.py` 把独立 Python（uv 管理的 python-build-standalone）+ 锁文件里的运行依赖 +
+程序文件 + 向量模型放进 `build/bundle`，再用 `installer/douyin-agent.iss`（Inno Setup，带 BOM 的 UTF-8）编译。
+装到 `%LOCALAPPDATA%\Programs\DouyinAgent`（不要管理员），数据在安装目录的 `data\`。桌面图标运行
+`python\pythonw.exe launcher.pyw` → `core/launcher.py`：不弹命令行窗口，已在运行就复用（`data/ui.json`），
+界面侧边栏有「退出程序」。安装包自带的模型在 `<安装目录>/models`，`embedder.model_cache_dir` 优先用它。
+构建脚本装依赖前会确认目标 Python 是打包目录里那个——曾经误把依赖装进 uv 自己的 Python。
 
 ## 必须遵守的约束
 

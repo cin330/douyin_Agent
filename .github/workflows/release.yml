@@ -1,0 +1,45 @@
+name: 安装包
+
+# 打版本标签（git tag v0.1.0 && git push origin v0.1.0）时自动生成 Windows 离线安装包，发布到 Releases；
+# 也可以在 Actions 页面手动运行，安装包在这次运行的 Artifacts 里。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # GitHub 的服务器在海外：依赖直接用 PyPI，模型直接用 Hugging Face
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      HF_ENDPOINT: https://huggingface.co
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: 安装依赖并跑测试
+        run: |
+          uv sync
+          uv run pytest -q
+      - name: 生成安装包
+        run: uv run python scripts/build_installer.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DouyinAgent-Setup
+          path: dist/*.exe
+          if-no-files-found: error
+      - name: 发布到 Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" (Get-ChildItem dist\*.exe).FullName --title "${{ github.ref_name }}" --notes "Windows 离线安装包：下载后双击安装。第一次运行如果被 SmartScreen 拦截，点「更多信息」→「仍要运行」。"

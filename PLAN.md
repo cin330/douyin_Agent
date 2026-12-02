@@ -394,9 +394,13 @@ douyin_Agent/
 **验收**：在 Win11 上能在界面里完成登录 → 采集 → 建库；第二次运行只拉新消息。（用户决定不单独测 Win10，2026-11-27）
 
 ### Phase 6：一键启动 + 打包 + 新手试用（3～4 天）· 最后做
-- [ ] `一键启动.bat`：`chcp 65001` → 检查路径 → 设置镜像和 `PYTHONUTF8` → 第一次运行时用自带的 `uv.exe` 执行 `uv sync` → 检查端口 → 启动 → 打开浏览器
+> **2026-12-02 用户决定**：不做 `.bat` + 在线安装，直接做**离线安装包**（Inno Setup）：独立 Python + 全部依赖 + 向量模型，
+> 装完不用再下载；装到当前用户目录，不需要管理员权限。原来排在 Phase 7 第 8 项的「离线便携包」因此提前。
+- [x] ~~`一键启动.bat`~~ → 桌面图标运行 `pythonw.exe launcher.pyw`（`core/launcher.py`）：不弹命令行窗口、端口自动选择、
+  已在运行就复用、启动失败弹窗说明；界面侧边栏「退出程序」
+- [x] `scripts/build_installer.py` + `installer/douyin-agent.iss`：本机构建离线安装包，构建时冒烟测试、断网加载模型
 - [ ] `start.sh`（Linux/macOS）
-- [ ] GitHub Actions 在 Windows 上构建 zip（v0.x 在线安装版：`uv.exe` + 源码 + 启动脚本）
+- [ ] GitHub Actions 在 Windows 上构建安装包（`.github/workflows/release.yml`，推 `v*` 标签发布到 Releases）：流程已写好，**还没运行过**
 - [ ] 写给新手的 README：每一步配截图，外加常见问题（SmartScreen 拦截、端口被占用、登录失效、API 余额不足）
 - [ ] **找 3～5 个不会编程的朋友试用**：只给压缩包，不提供任何帮助，记下他们在哪里卡住，然后改进
 
