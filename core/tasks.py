@@ -86,6 +86,18 @@ def log_tail(task_id: str, lines: int = 12, paths: Paths | None = None) -> list[
     return out[-lines:]
 
 
+def hints(task_id: str, paths: Paths | None = None) -> list[str]:
+    """任务日志里所有「💡 」开头的中文提示（见 core/collector/errors.py），去重、保持顺序。"""
+    from core.collector.errors import HINT_PREFIX
+
+    try:
+        text = (_dir(paths or get_paths()) / f"{task_id}.log").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    found = [ln[len(HINT_PREFIX):].strip() for ln in text.splitlines() if ln.startswith(HINT_PREFIX)]
+    return list(dict.fromkeys(found))
+
+
 def progress(task_id: str, paths: Paths | None = None) -> float | None:
     """从日志最后一个「已完成/总数」估算进度。"""
     for line in reversed(log_tail(task_id, 40, paths)):

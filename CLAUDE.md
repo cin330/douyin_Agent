@@ -19,9 +19,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   曾经发生过并且改写过一次历史。检查 `data/` 里的真实数据时，只输出统计数字和截断的样本。
 - 用户用中文交流，代码注释和界面文字也用中文。
 
-**当前进度**（2026-11-27）：Phase 0～4 完成，采集主流程已提前接入并用真实数据验证过（Linux + Chrome）。
+**当前进度**（2026-12-02）：Phase 0～4 完成，采集主流程已提前接入并用真实数据验证过（Linux + Chrome）。
 开发已迁到 Windows 11，`docs/windows.md` 第 4 节的实测全部通过（Edge 扫码 → 采集 → 建库 → 问答）。
-下一步是 Phase 5 剩下的项目，清单见 `docs/windows.md` 第 5 节。
+Phase 5 进行中，清单见 `docs/windows.md` 第 5 节：会话名带逗号、限速与中文报错提示、语音补全、Cookie 导入已完成（假数据测试），
+采集提速和以上几项**待真实账号验证**；方案 B（查视频详情）需要先用真实账号摸清接口。
 
 ## 常用命令
 
@@ -33,8 +34,10 @@ uv run ruff check .                       # lint（--fix 自动修复）
 uv run python scripts/check_env.py        # 环境自检；加 --api 测试 data/config.yaml 里的模型接口
 uv run douyin-agent import <文件或目录>    # 导入 ChatLab JSONL/JSON；info 查看统计；set-owner <ID> 指定「我」
 uv run douyin-agent login                  # 弹出浏览器扫码登录抖音（登录态存 data/collector/）
+uv run douyin-agent cookie-login <文件>     # 备用登录：导入浏览器里复制的 Cookie
 uv run douyin-agent conversations          # 列出私信会话
-uv run douyin-agent export --names "A,B"   # 采集 → 导出 JSONL → 自动导入（--incremental 只拉新消息）
+uv run douyin-agent export --names "A,B"   # 采集 → 导出 JSONL → 自动导入（--incremental 只拉新消息；名字带逗号用 --name，可多次）
+uv run douyin-agent voices                  # 补全历史语音的转写（抖音自带转写），有新的才重新导入
 uv run douyin-agent build                  # 建库：视频主题归类 → 切块 → 关键词索引 → 本地向量化（增量）
 uv run douyin-agent search "问题"          # 只检索不调用大模型（不花钱，调试用）
 uv run douyin-agent ask "问题" -c 联系人    # 问答，附出处
@@ -50,7 +53,9 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 **采集与分析解耦，唯一接口是 ChatLab v0.0.2 JSONL。** 采集层（`core/collector/`）把抖音私信写成 JSONL 放进 `data/raw_jsonl/`；之后的导入、清洗、切块、检索、画像只读 JSONL，不依赖采集器。抖音改版只影响采集层；用户也可以直接导入别的工具导出的 ChatLab 文件。
 
-**采集层借用上游 douyin-chat-export（MIT）。** 它靠 Playwright 持久化浏览器在页面里调用抖音 IM 接口，借用页面签名，所以采集必须有浏览器（Cookie 导入也只是写进浏览器 profile）。以最小改动放在 `core/collector/upstream/`（ruff 已排除该目录），改动记录在 `UPSTREAM.md`。Playwright 一律在子进程里跑（Windows 上和 Streamlit 的事件循环会冲突）：`core/collector/runner.py` 启动 `core/collector/worker.py`，worker 把 `upstream/` 加进 sys.path，输出里 `@@` 开头的行是 JSON 事件。worker 的 `export` 是本项目自己的导出适配（不嵌图片、私聊写 `meta.convId`、分享卡片规范化并附 `douyinShare` 字段），改上游代码前先看 `upstream/UPSTREAM.md`。浏览器通道由 `core/collector/browser.py` 选择：Windows 优先系统 Edge（`msedge`），其它平台优先 Chrome，最后回退自带 Chromium。
+**采集层借用上游 douyin-chat-export（MIT）。** 它靠 Playwright 持久化浏览器在页面里调用抖音 IM 接口，借用页面签名，所以采集必须有浏览器（Cookie 导入也只是写进浏览器 profile）。以最小改动放在 `core/collector/upstream/`（ruff 已排除该目录），改动记录在 `UPSTREAM.md`。Playwright 一律在子进程里跑（Windows 上和 Streamlit 的事件循环会冲突）：`core/collector/runner.py` 启动 `core/collector/worker.py`，worker 把 `upstream/` 加进 sys.path，输出里 `@@` 开头的行是 JSON 事件。worker 的 `export` 是本项目自己的导出适配（不嵌图片、私聊写 `meta.convId`、分享卡片规范化并附 `douyinShare` 字段），改上游代码前先看 `upstream/UPSTREAM.md`，补丁的测试在 `tests/test_upstream_patches.py`（假页面，不联网）。
+会话名一律逐个传 `--name=昵称`（群聊名常带逗号）。runner 逐行用 `core/collector/errors.py` 把采集器的技术报错翻译成
+「💡 」开头的中文提示，界面从任务日志里挑出来显示；`fatal` 只给「正常退出但什么也没采到」的最终结果。浏览器通道由 `core/collector/browser.py` 选择：Windows 优先系统 Edge（`msedge`），其它平台优先 Chrome，最后回退自带 Chromium。
 
 **所有私人数据都在 `data/` 下**（已 gitignore）：`config.yaml`（含 API Key）、`app.db`、`raw_jsonl/`、`collector/`（浏览器登录态等同账号密码）、`my_profile.md`、`logs/`。路径统一从 `core.config.get_paths()` 取；环境变量 `DOUYIN_AGENT_DATA_DIR` 可改位置，测试里的 `paths` fixture（`tests/conftest.py`）就是这样把每个测试隔离到临时目录的。
 

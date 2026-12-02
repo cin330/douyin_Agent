@@ -1,4 +1,4 @@
-"""采集子进程：python -m core.collector.worker <login|status|list|extract|export> ...
+"""采集子进程：python -m core.collector.worker <login|cookie-login|status|list|extract|export|voices> ...
 
 只由 runner.py 启动（它负责设置环境变量），不要在 Streamlit 进程里直接 import：
 Playwright 在 Windows 上和 Streamlit 的事件循环会冲突。
@@ -70,6 +70,34 @@ async def login(timeout: int) -> int:
     return 2
 
 
+async def cookie_login(file: Path) -> int:
+    """Cookie 导入（备用登录）：把 runner 写好的 cookie 写进采集用的浏览器 profile。
+
+    file 是 runner.import_cookies 写在 data/collector/ 下的临时 JSON，读完马上删掉（等同于账号密码）。
+    """
+    from common import paths
+    from playwright.async_api import async_playwright
+
+    try:
+        cookies = json.loads(file.read_text(encoding="utf-8"))
+    finally:
+        file.unlink(missing_ok=True)
+    os.makedirs(paths.BROWSER_PROFILE, exist_ok=True)
+    async with async_playwright() as pw:
+        ctx = await pw.chromium.launch_persistent_context(paths.BROWSER_PROFILE, **_launch_kwargs(True))
+        await ctx.clear_cookies()  # 这个 profile 只给采集用；清掉旧的失效登录，免得新旧混在一起
+        await ctx.add_cookies(cookies)
+        ok = _has_session(await ctx.cookies("https://www.douyin.com"))
+        await asyncio.sleep(1)  # 让浏览器把 cookie 写进 profile
+        await ctx.close()
+    if not ok:
+        event("error", message="Cookie 没能写进浏览器，请换一种格式再试，或者用扫码登录")
+        return 2
+    print(f"[+] 已导入 {len(cookies)} 个 Cookie")
+    event("login_ok")
+    return 0
+
+
 async def status() -> int:
     from common import paths
     from playwright.async_api import async_playwright
@@ -114,11 +142,24 @@ async def list_conversations(out: Path) -> int:
     return await _with_scraper(run)
 
 
-async def extract(names: str, incremental: bool) -> int:
+async def extract(names: list[str], incremental: bool) -> int:
     async def run(scraper):
         await scraper.extract_all()
 
+    # 传列表而不是逗号拼接的字符串：群聊名常带逗号（「成员A, 成员B」）
     return await _with_scraper(run, name_filter=names, incremental=incremental)
+
+
+async def voices(names: list[str]) -> int:
+    """补全已采集语音里还没有转写文字的（用抖音自带的语音转文字，不重新拉聊天记录）。
+
+    新采集的语音在采集时就会转写；这里处理的是当时失败、或者转写功能上线前采集的历史语音。
+    """
+    async def run(scraper):
+        total = await scraper.backfill_voice_transcriptions(names or None)
+        event("voices", **total)
+
+    return await _with_scraper(run)
 
 
 def _share_meta(cj: dict | None) -> dict | None:
@@ -244,27 +285,33 @@ def export(out_dir: Path, names: set[str] | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 先统一成 UTF-8 再输出任何东西：runner 按 UTF-8 读，中文 Windows 默认是 GBK
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     if not os.environ.get("DOUYIN_COLLECTOR_DATA_DIR"):
         print("请通过 core.collector.runner 启动（需要设置 DOUYIN_COLLECTOR_DATA_DIR）", file=sys.stderr)
         return 64
     sys.path.insert(0, str(UPSTREAM_DIR))
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
     parser = argparse.ArgumentParser(prog="worker")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("login")
     p.add_argument("--timeout", type=int, default=300)
     sub.add_parser("status")
+    p = sub.add_parser("cookie-login")
+    p.add_argument("--file", type=Path, required=True)
     p = sub.add_parser("list")
     p.add_argument("--out", type=Path, required=True)
+    # 会话昵称一个一个传（--name=昵称，可多次指定）：昵称里可能有逗号，也可能以「-」开头
     p = sub.add_parser("extract")
-    p.add_argument("--names", required=True, help="逗号分隔的会话昵称")
+    p.add_argument("--name", dest="names", action="append", required=True, help="会话昵称")
     p.add_argument("--incremental", action="store_true")
     p = sub.add_parser("export")
     p.add_argument("--out-dir", type=Path, required=True)
-    p.add_argument("--names", default="")
+    p.add_argument("--name", dest="names", action="append", default=[], help="会话昵称，不指定则导出全部")
+    p = sub.add_parser("voices")
+    p.add_argument("--name", dest="names", action="append", default=[], help="会话昵称，不指定则处理全部")
     args = parser.parse_args(argv)
 
     try:
@@ -272,20 +319,25 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(login(args.timeout))
         if args.cmd == "status":
             return asyncio.run(status())
+        if args.cmd == "cookie-login":
+            return asyncio.run(cookie_login(args.file))
         if args.cmd == "list":
             return asyncio.run(list_conversations(args.out))
         if args.cmd == "extract":
             return asyncio.run(extract(args.names, args.incremental))
-        names = {n.strip() for n in args.names.split(",") if n.strip()} or None
-        return export(args.out_dir, names)
+        if args.cmd == "voices":
+            return asyncio.run(voices(args.names))
+        return export(args.out_dir, set(args.names) or None)
     except KeyboardInterrupt:
         event("error", message="已取消")
         return 130
     except Exception as e:  # noqa: BLE001 - 子进程兜底：把错误变成调用方能看懂的事件
         import traceback
 
+        from core.collector.errors import friendly
+
         traceback.print_exc()
-        event("error", message=f"{type(e).__name__}: {e}")
+        event("error", message=friendly(e))
         return 1
 
 

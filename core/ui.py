@@ -99,7 +99,9 @@ def _render_task(task: tasks.Task) -> None:
     elif task.status == "done":
         st.success(f"✅ 已完成：{task.title}")
     else:
-        st.error(f"❌ 没有成功：{task.title}。可以看下面的日志找原因，修正后再试一次。")
+        st.error(f"❌ 没有成功：{task.title}。可以看下面的提示和日志找原因，修正后再试一次。")
+    for hint in tasks.hints(task.id, paths()):  # 采集器报错翻译成的中文提示，比日志醒目
+        st.warning(hint, icon="💡")
     if lines:
         with st.expander("运行日志", expanded=task.running):
             st.code("\n".join(lines), language=None)

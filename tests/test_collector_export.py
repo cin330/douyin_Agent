@@ -110,3 +110,51 @@ def test_worker_refuses_without_env(tmp_path):
         capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT_DIR, timeout=60,
     )
     assert proc.returncode == 64
+
+
+def test_worker_export_by_name_with_comma(paths):
+    """会话名带逗号（群聊名常见）：--name 整个匹配，不会被拆开。"""
+    _make_upstream_db(paths.collector)
+    conn = sqlite3.connect(paths.collector / "chat.db")
+    conn.execute("INSERT INTO conversations (conv_id, conv_type, name, last_message_time) "
+                 "VALUES ('7300000000000000001', 2, '成员A, 成员B', 1709299000)")
+    conn.execute("INSERT INTO messages (msg_id, conv_id, sender_uid, content, msg_type, timestamp, seq) "
+                 "VALUES ('srv_g1', '7300000000000000001', '2002', '周末聚餐', 1, 1709299000, 0)")
+    conn.commit()
+    conn.close()
+    env = {**os.environ, "DOUYIN_COLLECTOR_DATA_DIR": str(paths.collector), "PYTHONUTF8": "1"}
+
+    def run(*names):
+        out = paths.raw_jsonl / str(len(names))
+        proc = subprocess.run(
+            [sys.executable, "-m", "core.collector.worker", "export", "--out-dir", str(out),
+             *[f"--name={n}" for n in names]],
+            capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT_DIR, timeout=60,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        headers = [json.loads(f.read_text(encoding="utf-8").splitlines()[0]) for f in out.glob("*.jsonl")]
+        return sorted(h["meta"]["convId"] for h in headers)
+
+    assert run("成员A, 成员B") == ["7300000000000000001"]
+    assert run("成员A, 成员B", "小王") == ["0:1:1001:2002", "7300000000000000001"]
+
+
+def test_resolve_names():
+    from core.cli import resolve_names
+
+    known = ["小王", "成员A, 成员B", "成员A"]
+    assert resolve_names("小王,成员A", None, known) == ["小王", "成员A"]
+    # 整个 --names 恰好是一个带逗号的会话名：不拆开
+    assert resolve_names("成员A, 成员B", None, known) == ["成员A, 成员B"]
+    assert resolve_names(None, ["成员A, 成员B"], known) == ["成员A, 成员B"]
+    assert resolve_names("小王", ["小王", "成员A"], []) == ["小王", "成员A"]
+    assert resolve_names(" , ", None, known) == []
+
+
+def test_export_without_names_fails_fast(paths):
+    from typer.testing import CliRunner
+
+    from core.cli import app
+
+    out = CliRunner().invoke(app, ["export"])
+    assert out.exit_code == 2 and "请指定会话" in out.output

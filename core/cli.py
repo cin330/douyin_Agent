@@ -104,8 +104,12 @@ def set_owner(owner_id: Annotated[str, typer.Argument(help="你自己的账号 I
 
 
 def _print_event(evt: dict) -> None:
+    from core.collector.errors import HINT_PREFIX
+
     if evt.get("event") == "error":
         typer.echo(f"❌ {evt.get('message')}", err=True)
+    elif evt.get("event") == "hint":  # 界面靠这个前缀从任务日志里挑出提示
+        typer.echo(f"{HINT_PREFIX}{evt.get('message')}")
 
 
 @app.command()
@@ -114,6 +118,29 @@ def login(timeout: Annotated[int, typer.Option(help="最多等待扫码的秒数
     from core.collector.runner import run_worker
 
     raise typer.Exit(run_worker(["login", "--timeout", str(timeout)], on_line=typer.echo, on_event=_print_event))
+
+
+@app.command("cookie-login")
+def cookie_login(
+    file: Annotated[Path, typer.Argument(help="存着 Cookie 的文本文件（Cookie 字符串、扩展导出的 JSON 或 cookies.txt）")],
+) -> None:
+    """备用登录：扫码登录不了时，导入从自己浏览器里复制的抖音 Cookie。"""
+    from core.collector.cookies import CookieError
+    from core.collector.runner import import_cookies
+
+    try:
+        text = file.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        typer.echo(f"读不了这个文件：{e}", err=True)
+        raise typer.Exit(2) from None
+    try:
+        code = import_cookies(text, on_line=typer.echo, on_event=_print_event)
+    except CookieError as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(2) from None
+    if code == 0:
+        typer.echo("✅ 登录信息已导入。用完可以删掉那个 Cookie 文件，它等同于账号密码。")
+    raise typer.Exit(code)
 
 
 @app.command()
@@ -134,25 +161,62 @@ def conversations() -> None:
         typer.echo(f"\n共 {len(items)} 个会话：")
         for i, c in enumerate(items, 1):
             typer.echo(f"  {i:>3}. {c['nickname']}  （{c['time']}）")
-        typer.echo('\n导出示例：douyin-agent export --names "昵称1,昵称2"')
+        typer.echo('\n导出示例：douyin-agent export --names "昵称1,昵称2"（昵称里有逗号时用 --name "昵称"，可多次指定）')
     raise typer.Exit(code)
+
+
+def resolve_names(names: str | None, name: list[str] | None, known: list[str]) -> list[str]:
+    """合并 --names（逗号分隔）和 --name（可多次指定）。
+
+    整个 --names 恰好是某个会话的昵称时不拆开：群聊名常是「成员A, 成员B」这种带逗号的形式。
+    """
+    result = list(name or [])
+    if names and names.strip():
+        if names in known or names.strip() in known:
+            result.append(names if names in known else names.strip())
+        else:
+            result += [p.strip() for p in names.split(",") if p.strip()]
+    return list(dict.fromkeys(result))
 
 
 @app.command()
 def export(
-    names: Annotated[str, typer.Option(help="要导出的会话昵称，逗号分隔（用 conversations 查看）")],
+    names: Annotated[str | None, typer.Option(help="要导出的会话昵称，逗号分隔（用 conversations 查看）")] = None,
+    name: Annotated[list[str] | None, typer.Option("--name", "-n", help="会话昵称，可多次指定；昵称里有逗号时用这个")] = None,
     incremental: Annotated[bool, typer.Option(help="只拉取新消息")] = False,
     auto_import: Annotated[bool, typer.Option("--import/--no-import", help="导出后自动导入知识库")] = True,
 ) -> None:
     """采集指定会话 → 导出 ChatLab JSONL 到 data/raw_jsonl/ → 自动导入。"""
+    from core.collector.runner import known_nicknames, run_worker
+
+    paths = get_paths().ensure()
+    chosen = resolve_names(names, name, known_nicknames(paths))
+    if not chosen:
+        typer.echo('请指定会话，例如 --names "昵称1,昵称2" 或 --name "昵称"（用 conversations 查看会话列表）', err=True)
+        raise typer.Exit(2)
+    name_args = [f"--name={n}" for n in chosen]  # 用 = 连写：昵称可能以「-」开头
+    args = ["extract", *name_args] + (["--incremental"] if incremental else [])
+    fatal: list[str] = []
+
+    def on_extract_event(evt: dict) -> None:
+        if evt.get("event") == "hint" and evt.get("fatal"):
+            fatal.append(evt["message"])
+        _print_event(evt)
+
+    code = run_worker(args, on_line=typer.echo, on_event=on_extract_event, paths=paths)
+    if code:
+        raise typer.Exit(code)
+    if fatal:  # 采集器正常退出、但其实什么也没采到：不再导出和导入旧数据，免得看起来像成功了
+        typer.echo("❌ 采集没有完成，已停止（原因见上面 💡 开头的提示）", err=True)
+        raise typer.Exit(3)
+    _export_and_import(paths, name_args, auto_import)
+
+
+def _export_and_import(paths, name_args: list[str], auto_import: bool = True) -> None:
+    """采集器的 chat.db → ChatLab JSONL（data/raw_jsonl/）→ 导入知识库。name_args 为空表示全部会话。"""
     from core.collector.runner import run_worker
     from core.loader import import_paths
 
-    paths = get_paths().ensure()
-    args = ["extract", "--names", names] + (["--incremental"] if incremental else [])
-    code = run_worker(args, on_line=typer.echo, on_event=_print_event, paths=paths)
-    if code:
-        raise typer.Exit(code)
     files: list[Path] = []
 
     def on_event(evt: dict) -> None:
@@ -160,7 +224,7 @@ def export(
             files.append(Path(evt["file"]))
         _print_event(evt)
 
-    code = run_worker(["export", "--out-dir", str(paths.raw_jsonl), "--names", names], on_line=typer.echo,
+    code = run_worker(["export", "--out-dir", str(paths.raw_jsonl), *name_args], on_line=typer.echo,
                       on_event=on_event, paths=paths)
     if code or not auto_import:
         raise typer.Exit(code)
@@ -168,6 +232,32 @@ def export(
     reports, owner = import_paths(files, paths, copy=False)
     for r in reports:
         typer.echo(r.summary())
+
+
+@app.command()
+def voices(
+    name: Annotated[list[str] | None, typer.Option("--name", "-n", help="只处理这个会话（可多次指定），默认全部")] = None,
+) -> None:
+    """补全已采集语音的转写文字（抖音自带的语音转文字），然后重新导出、导入。不会重新拉聊天记录。"""
+    from core.collector.runner import run_worker
+
+    paths = get_paths().ensure()
+    name_args = [f"--name={n}" for n in name or []]
+    result: dict = {}
+
+    def on_event(evt: dict) -> None:
+        if evt.get("event") == "voices":
+            result.update(evt)
+        _print_event(evt)
+
+    code = run_worker(["voices", *name_args], on_line=typer.echo, on_event=on_event, paths=paths)
+    if code:
+        raise typer.Exit(code)
+    if not result.get("succeeded"):
+        typer.echo("这次没有新转写出的语音，不需要重新导入。" if result.get("voices") else "没有需要补全转写的语音。")
+        return
+    typer.echo(f"\n新转写了 {result['succeeded']} 条语音，重新导出并导入……")
+    _export_and_import(paths, name_args)
 
 
 def _parse_day(value: str | None, end: bool = False) -> int | None:

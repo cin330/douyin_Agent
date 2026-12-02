@@ -24,6 +24,25 @@
 1. `common/paths.py`：`DATA_DIR` 可由环境变量 `DOUYIN_COLLECTOR_DATA_DIR` 指定（本项目指向 `data/collector/`）。
 2. `extractor/web_scraper.py`：6 处写死的 `<repo>/data` 改为 `paths.DATA_DIR`。
 3. `extractor/web_scraper.py`：`launch_persistent_context` 增加 `channel` 参数，取环境变量 `DOUYIN_BROWSER_CHANNEL`（Windows 用系统 Edge）。
+4. `extractor/web_scraper.py` 提速（2026-11-27，测试见 `tests/test_upstream_patches.py`）：
+   - `wait_for_login`：先直接读 cookie，已登录就不打开抖音首页（首页有视频流，加载慢）。
+   - `_acquire_short_id`：私聊 short_id 缓存到 `short_ids.json`（新增 `_load_short_ids` / `_save_short_id` / `_probe_short_id`）。
+     有缓存时先拉一页验证，消息都属于该会话就直接用，省掉「清缓存 → 重载页面 → 重新点会话 → 等请求」；失效则删掉缓存走原流程。
+   - `_api_fetch_all_messages`：增量模式且已有消息时每批 2 页（原来 20 页），没有新消息时只拉 4 页就停（原来 40 页）。
+   - `extract_all` / `_extract_conversation`：打印 `[计时]` 分步耗时。
+5. `extractor/web_scraper.py`：`_filter_conversations` 的 `name_filter` 也接受昵称列表（原来只接受逗号分隔的字符串，
+   群聊名「成员A, 成员B」会被拆开）。本项目的 worker 一律传列表。
+6. `extractor/web_scraper.py` 限速和被拒处理（2026-12-02，PLAN 6.1）：
+   - `extract_all`：会话之间随机等 1～3 秒（原来 0.5～1.5 秒）；捕获 `CollectorBlocked` 后不再采后面的会话。
+   - 注入的 JS `fetchBatch`：一批结束时最后几页是 HTTP 错误，就带回 `error` / `httpStatus`（原来悄悄 break，
+     Python 端只看到「返回空结果」；增量模式每批 2 页，到不了原来「连续 3 次」的判断）。
+     `parseResponse` 没有 body 时带回响应头的 status_code(f3) / error_desc(f4)，`fetchBatch` 据此返回 `imStatus`。
+   - `_api_fetch_all_messages`：批与批之间稍等；出错停止时置 `self._fetch_aborted`；HTTP 401/403/429
+     （`BLOCKED_HTTP_STATUS`）时存好本批后抛 `CollectorBlocked`。
+   - `_restore_conv_messages_if_empty`：全量抓取中途停止（`_fetch_aborted`）时把旧消息合并回去
+     （原来只在一条都没拿到时还原，拿到一部分就会丢掉更早的历史）。
+   - 抖音被拒时到底返回什么（HTTP 状态码还是 IM status_code）还没用真实账号见过，日志里会打印出来。
+7. `extractor/web_scraper.py`：`backfill_voice_transcriptions` 的 `name_filter` 也接受昵称列表（本项目 `douyin-agent voices` 调用它补全历史语音的转写）。
 
 ## 同步上游更新
 
@@ -31,4 +50,4 @@
 git clone https://github.com/TeamBreakerr/douyin-chat-export /tmp/dce
 diff -r /tmp/dce/extractor core/collector/upstream/extractor
 ```
-对比后把上游改动合进来，再重新应用上面 3 处补丁。
+对比后把上游改动合进来，再重新应用上面的补丁，然后跑 `tests/test_upstream_patches.py`。

@@ -44,10 +44,48 @@ USER_DATA_DIR = os.path.join(paths.DATA_DIR, "browser_profile")
 USER_INFO_API = "https://www.douyin.com/aweme/v1/web/im/user/info/"
 BATCH_USER_INFO = 20
 
+# [douyin_Agent 补丁] 私聊 short_id 缓存：{conv_id: short_id}
+SHORT_ID_CACHE = os.path.join(paths.DATA_DIR, "short_ids.json")
+
+
+def _load_short_ids():
+    try:
+        with open(SHORT_ID_CACHE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_short_id(conv_id, short_id):
+    """short_id 为 None 表示删掉这条缓存。"""
+    data = _load_short_ids()
+    if short_id:
+        data[conv_id] = str(short_id)
+    else:
+        data.pop(conv_id, None)
+    tmp = SHORT_ID_CACHE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, SHORT_ID_CACHE)
+
+
+# [douyin_Agent 补丁] 抖音接口持续返回这些状态码时，多半是登录失效或触发了频率限制：
+# 停止整个采集（后面的会话也会被拒），而不是一个个会话重试下去
+BLOCKED_HTTP_STATUS = (401, 403, 429)
+
+
+class CollectorBlocked(Exception):
+    """[douyin_Agent 补丁] 抖音接口拒绝了请求，应停止本次采集。"""
+
 
 def _filter_conversations(conversations, name_filter):
     """Panel selections are exact nicknames, including short names like 'n'."""
-    names = {part.strip() for part in name_filter.split(",") if part.strip()}
+    # [douyin_Agent 补丁] 也接受昵称列表：群聊名常带逗号，按逗号拆开就选不中了
+    if isinstance(name_filter, str):
+        names = {part.strip() for part in name_filter.split(",") if part.strip()}
+    else:
+        names = {n for n in name_filter if n}
     return [c for c in conversations
             if c.get("nickname") in names or c.get("name") in names]
 
@@ -210,6 +248,7 @@ class WebChatScraper:
         self.page = None
         self._db_conn = None  # 持久数据库连接
         self._last_known_timestamp = 0  # 跨批次时间戳继承
+        self._fetch_aborted = False  # [douyin_Agent 补丁] 本会话的拉取是否中途出错停止
 
     async def launch(self):
         os.makedirs(USER_DATA_DIR, exist_ok=True)
@@ -233,6 +272,13 @@ class WebChatScraper:
         print("[+] 浏览器已启动")
 
     async def wait_for_login(self):
+        # [douyin_Agent 补丁] 登录态在浏览器 profile 里，启动后就能直接读 cookie。
+        # 已登录就不打开首页（首页有视频流，加载慢），后面直接去私信页
+        cookies = await self.context.cookies("https://www.douyin.com")
+        if any(c["name"] == "sessionid" and c["value"] for c in cookies):
+            print("[+] 已检测到登录状态")
+            return True
+
         await self.page.goto("https://www.douyin.com/", wait_until="domcontentloaded")
         print("[*] 正在检测登录状态...")
 
@@ -479,6 +525,7 @@ class WebChatScraper:
     # ── Extraction ─────────────────────────────────────────────────
 
     async def extract_all(self):
+        t_begin = time.time()  # [douyin_Agent 补丁] 分步计时
         await self.navigate_to_chat()
         await asyncio.sleep(2)
 
@@ -500,7 +547,8 @@ class WebChatScraper:
         if self.name_filter:
             # Support comma-separated multiple filters
             filtered = _filter_conversations(conversations, self.name_filter)
-            print(f"[*] 过滤后: {len(filtered)} 个会话匹配 \"{self.name_filter}\"")
+            label = self.name_filter if isinstance(self.name_filter, str) else "」「".join(self.name_filter)
+            print(f"[*] 过滤后: {len(filtered)} 个会话匹配「{label}」")
             if not filtered:
                 print(f"[-] 没有匹配的会话。全部会话名称:")
                 for c in conversations:
@@ -508,16 +556,21 @@ class WebChatScraper:
                 return
             conversations = filtered
 
+        print(f"[计时] 打开私信页并读取会话列表 {time.time() - t_begin:.1f}s")
         for i, conv in enumerate(conversations):
             display_name = conv.get("nickname") or conv["name"]
             print(f"\n[{i+1}/{len(conversations)}] {display_name} (最后活跃: {conv['time']})")
             try:
                 await self._extract_conversation(i, conv)
+            except CollectorBlocked as e:  # [douyin_Agent 补丁] 被拒就停，后面的会话也会被拒
+                print(f"  [!] 抖音接口拒绝了请求（{e}），后面的会话不再采集")
+                break
             except Exception as e:
                 print(f"  [!] 错误: {e}")
                 import traceback
                 traceback.print_exc()
-            await asyncio.sleep(0.5 + random.random())
+            # [douyin_Agent 补丁] 限速：会话之间随机等 1～3 秒（原来 0.5～1.5 秒，PLAN 6.1）
+            await asyncio.sleep(1 + 2 * random.random())
 
         conn = self._db_conn
         stats = {
@@ -531,6 +584,7 @@ class WebChatScraper:
         print(f"  会话: {stats['conversations']}")
         print(f"  消息: {stats['messages']}")
         print(f"  用户: {stats['users']}")
+        print(f"  耗时: {time.time() - t_begin:.1f}s")
         print(f"{'='*60}")
 
     async def list_conversations(self):
@@ -1071,6 +1125,7 @@ class WebChatScraper:
         clean_name = conv_info.get("nickname") or conv_name
         # Will try to get real conversation ID from fiber data after clicking
         conv_id = hashlib.md5(conv_name.encode()).hexdigest()[:16]
+        t_start = time.time()  # [douyin_Agent 补丁] 分步计时
 
         # 确保会话列表完整加载（处理上一个会话 reload 后的状态）
         await self._ensure_conv_list_loaded()
@@ -1106,6 +1161,7 @@ class WebChatScraper:
         # 内容、重新加载后找不到会话、中途抛异常）——那样一次失败的全量抓取就把历史记录
         # 清空了。所以先快照到临时表，结束时发现库里是空的就还原回去。
         backed_up = 0
+        self._fetch_aborted = False  # [douyin_Agent 补丁]
         if not self.incremental:
             backed_up = self._backup_conv_messages(conv_id)
             cur = self._db_conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
@@ -1128,7 +1184,9 @@ class WebChatScraper:
             # ── 纯 API 模式：拿到 short_id → API 直取全部消息 ──
             # short_id 是 imapi 分页请求的 field 3。代码历史上误称它 "cursor"，实际是
             # conversation_short_id（每会话固定）；真正翻页靠 field 5 的时间戳。
+            t_open = time.time()
             short_id = await self._acquire_short_id(conv_id, clean_name)
+            t_sid = time.time()
 
             if not short_id:
                 print(f"  [!] 未能获取 short_id，跳过该会话（其它会话不受影响；已有消息会保留）")
@@ -1138,6 +1196,8 @@ class WebChatScraper:
                 conv_id, short_id, incremental=self.incremental
             )
             print(f"  [+] 共保存 {total_saved} 条消息")
+            print(f"  [计时] 打开会话 {t_open - t_start:.1f}s | 获取 short_id {t_sid - t_open:.1f}s | "
+                  f"拉取消息 {time.time() - t_sid:.1f}s")
         finally:
             self._restore_conv_messages_if_empty(conv_id, backed_up)
 
@@ -1155,9 +1215,20 @@ class WebChatScraper:
             print(f"  [*] 群聊 short_id = conv_id ({conv_id})")
             return conv_id
 
+        # [douyin_Agent 补丁] short_id 每个会话固定，偷到一次就记下来；下次先拉一页验证，
+        # 有效就省掉下面「清缓存 → 重载页面 → 重新点会话 → 等请求」这一整轮
+        cached = _load_short_ids().get(conv_id)
+        if cached:
+            if await self._probe_short_id(conv_id, cached):
+                print("  [*] 使用缓存的 short_id，跳过重新加载页面")
+                return cached
+            print("  [!] 缓存的 short_id 已失效，重新获取")
+            _save_short_id(conv_id, None)
+
         for attempt in range(3):
             short_id = await self._steal_short_id_from_sdk(conv_id, clean_name)
             if short_id:
+                _save_short_id(conv_id, short_id)
                 return short_id
             # 陌生人会话只有一条系统提示、消息列表不可滚动 → 结构上没有可翻页的历史，
             # 再重试也偷不到。这类会话在"全量重抓"里成批出现，省掉多余的清缓存+重载。
@@ -1168,6 +1239,20 @@ class WebChatScraper:
             if attempt < 2:
                 print(f"  [!] 第 {attempt + 1}/3 次未捕获到 short_id，重试...")
         return None
+
+    async def _probe_short_id(self, conv_id, short_id):
+        """[douyin_Agent 补丁] 用缓存的 short_id 拉最新一页：拿到的消息都属于该会话才算有效。"""
+        try:
+            await self._inject_api_tools()
+            result = await self.page.evaluate("""async (args) => {
+                const [convId, cursor, ts, maxPages] = args;
+                return await window.__imApi.fetchBatch(convId, cursor, ts, maxPages);
+            }""", [conv_id, short_id, "9999999999999999", 1])
+        except Exception as e:
+            print(f"  [!] 验证缓存的 short_id 失败: {e}")
+            return False
+        msgs = (result or {}).get("msgs") or []
+        return bool(msgs) and all((m.get("conv_id") or conv_id) == conv_id for m in msgs)
 
     async def _steal_short_id_from_sdk(self, conv_id, clean_name):
         """清缓存 → 重载 → 点会话，逼 SDK 重新从 API 拉取，拦它发出的
@@ -1341,6 +1426,13 @@ class WebChatScraper:
             )
             update_conversation_stats(conn, conv_id)
             print(f"  [!] 本次全量抓取一条消息都没拿到，已还原原有的 {backed_up} 条旧消息")
+        elif self._fetch_aborted:
+            # [douyin_Agent 补丁] 全量抓取中途出错停止（网络断了、被抖音拒绝）：新拿到的只是最近的一部分，
+            # 把旧消息合并回去（msg_id 相同的以新的为准），不能让更早的历史就此丢掉
+            conn.execute("INSERT OR IGNORE INTO messages SELECT * FROM temp.msg_backup")
+            conn.execute("INSERT OR IGNORE INTO voice_transcriptions SELECT * FROM temp.voice_transcription_backup")
+            update_conversation_stats(conn, conv_id)
+            print(f"  [!] 本次全量抓取没有完成，已把原有的 {backed_up} 条旧消息合并回去")
         conn.execute("DROP TABLE IF EXISTS temp.msg_backup")
         conn.execute("DROP TABLE IF EXISTS temp.voice_transcription_backup")
         conn.commit()
@@ -1576,7 +1668,14 @@ class WebChatScraper:
 
             function parseResponse(data) {
                 const f6 = extractField(data, 6);
-                if (!f6) return { msgs: [], hasMore: 0, nextTs: null };
+                if (!f6) {
+                    // [douyin_Agent 补丁] 没有 body 时带回响应头里的 status_code(f3) / error_desc(f4)，
+                    // 方便判断是登录失效还是被限流（原来只是悄悄返回空结果）
+                    let top = {};
+                    try { top = parseProto(data, 3); } catch {}
+                    return { msgs: [], hasMore: 0, nextTs: null,
+                             statusCode: Number(top.f3 || 0), errorDesc: String(top.f4 || '') };
+                }
                 const f301 = extractField(f6, 301);
                 if (!f301) return { msgs: [], hasMore: 0, nextTs: null };
                 let pos = 0; const msgs = []; let nextTs = null, hasMore = 0;
@@ -1630,19 +1729,27 @@ class WebChatScraper:
                     let ts = timestamp;
                     let hasMore = 1;
                     let consecutiveErrors = 0;
+                    let lastHttpStatus = 0;  // [douyin_Agent 补丁]
                     for (let i = 0; i < maxPages && hasMore; i++) {
                         try {
                             const r = await this.call(convId, cursor, ts);
                             if (r.status !== 200) {
                                 console.log('[imApi] page ' + i + ': HTTP ' + r.status);
                                 consecutiveErrors++;
+                                lastHttpStatus = r.status;
                                 if (consecutiveErrors >= 3) break;
                                 await new Promise(r => setTimeout(r, 3000));
                                 continue;
                             }
                             consecutiveErrors = 0;
                             const p = this.parseResponse(r.data);
-                            if (!p.msgs || p.msgs.length === 0) break;
+                            if (!p.msgs || p.msgs.length === 0) {
+                                if (p.statusCode) {  // [douyin_Agent 补丁]
+                                    return { msgs: allMsgs, nextTs: ts, hasMore, imStatus: p.statusCode,
+                                             error: 'IM status_code=' + p.statusCode + ' ' + p.errorDesc };
+                                }
+                                break;
+                            }
                             for (const m of p.msgs) allMsgs.push(m);
                             hasMore = p.hasMore;
                             ts = p.nextTs;
@@ -1655,6 +1762,12 @@ class WebChatScraper:
                             }
                             await new Promise(r => setTimeout(r, 3000));
                         }
+                    }
+                    // [douyin_Agent 补丁] 最后几页一直是 HTTP 错误：带回状态码（原来 Python 端只看到「返回空结果」）。
+                    // 不能只在连续 3 次时报：增量模式每批只有 2 页，到不了 3 次
+                    if (consecutiveErrors > 0 && lastHttpStatus) {
+                        return { msgs: allMsgs, nextTs: ts, hasMore, error: 'HTTP ' + lastHttpStatus,
+                                 httpStatus: lastHttpStatus };
                     }
                     return { msgs: allMsgs, nextTs: ts, hasMore };
                 },
@@ -1761,8 +1874,13 @@ class WebChatScraper:
         zero_saved_streak = 0  # 连续 saved=0 的批次计数
         voice_message_ids = []  # 只转写本次实际新增的语音
         pages_per_batch = 20  # 每批获取 20 页 = 1000 条
+        # [douyin_Agent 补丁] 增量模式下新消息通常很少：每批只拉 2 页（100 条），
+        # 判断「连续 2 批没有新消息就停」只需要 4 页，原来要白拉 40 页（2000 条）
+        if incremental and existing_count > 0:
+            pages_per_batch = 2
         has_more = True
         start_time = time.time()
+        blocked = None  # [douyin_Agent 补丁] 被抖音拒绝时的 HTTP 状态码
 
         while has_more:
             batch_num += 1
@@ -1785,12 +1903,17 @@ class WebChatScraper:
                     else:
                         print(f"  [!] batch #{batch_num} 连续 3 次失败，停止")
                         has_more = False
+                        self._fetch_aborted = True  # [douyin_Agent 补丁]
 
             if batch_result and batch_result.get("error"):
                 print(f"  [!] batch #{batch_num} JS 端报错: {batch_result['error']}")
+                # [douyin_Agent 补丁] 出错停下的不算拉完；被拒（401/403/429）就停止整个采集
+                self._fetch_aborted = True
+                if batch_result.get("httpStatus") in BLOCKED_HTTP_STATUS:
+                    blocked = batch_result["httpStatus"]
 
             if not batch_result or not batch_result.get("msgs"):
-                if has_more:
+                if has_more and not blocked:
                     print(f"  [*] API 返回空结果，停止")
                 break
 
@@ -2016,9 +2139,18 @@ class WebChatScraper:
                 else:
                     zero_saved_streak = 0
 
+            if blocked:  # [douyin_Agent 补丁] 这一批拿到的已经存好，停下
+                break
+
             if not has_more:
                 print(f"  [*] 已到达聊天记录起点")
                 break
+
+            # [douyin_Agent 补丁] 限速：批与批之间稍等（20 页一批约 1～1.5 秒，增量的 2 页一批约 0.1～0.6 秒）
+            await asyncio.sleep(0.05 * pages_per_batch + 0.5 * random.random())
+
+        if blocked:  # [douyin_Agent 补丁]
+            raise CollectorBlocked(f"HTTP {blocked}")
 
         # 合并转发资源沿用当前网页登录态；失败不影响已保存的消息。
         try:
@@ -2105,9 +2237,13 @@ class WebChatScraper:
         only for authentication, UUID lookup, and short-id discovery when a
         one-to-one conversation needs it.
         """
+        # [douyin_Agent 补丁] 也接受昵称列表（群聊名带逗号）
         filter_parts = [
             part.strip()
-            for part in (name_filter or "").split(",")
+            for part in (
+                (name_filter or "").split(",") if isinstance(name_filter, str) or not name_filter
+                else name_filter
+            )
             if part.strip()
         ]
         rows = pending_voice_rows(self._db_conn, filter_parts or None)

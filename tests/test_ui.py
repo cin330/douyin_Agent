@@ -92,7 +92,7 @@ def test_sync_lists_conversations(with_data):
     at = _app("views/sync.py")
     assert _errors(at) == []
     picker = at.multiselect[0]
-    assert picker.options == ["小王（已导入）"]  # 名字带逗号的群聊暂不可选
+    assert picker.options == ["小王（已导入）", "甲, 乙, 丙"]  # 名字带逗号的群聊也能选
 
 
 def test_background_task_runs_cli(paths):
@@ -124,3 +124,12 @@ def test_memory_page_renders_svg_charts(with_data):
     at = _app("views/memory.py")
     svgs = sum(m.value.count("<svg") for m in at.markdown)
     assert svgs >= 3 and _errors(at) == []
+
+
+def test_sync_cookie_login_rejects_bad_input(paths, fakes):
+    at = _app("views/sync.py")
+    assert any(e.label.startswith("扫码登录不了") for e in at.expander)
+    at.text_area[0].input("ttwid=abc").run()
+    next(b for b in at.button if b.label == "导入 Cookie").click().run()
+    assert _errors(at) == []
+    assert any("sessionid" in e.value for e in at.error)
