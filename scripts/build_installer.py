@@ -67,10 +67,15 @@ def _rmtree(path: Path) -> None:
         shutil.rmtree(path, onexc=onerror)
 
 
+# -I（隔离模式）会忽略 PYTHONUTF8 环境变量，所以都加 -X utf8：英文 Windows（GitHub 的服务器）默认 cp1252，
+# 打印中文或含中文的路径会报 UnicodeEncodeError（中文 Windows 是 GBK，本机构建发现不了）
+ISOLATED = ["-I", "-X", "utf8"]
+
+
 def _prefix(python: Path) -> Path:
-    out = subprocess.run([str(python), "-I", "-c", "import sys; print(sys.prefix)"],
-                         capture_output=True, text=True, check=True).stdout.split("\n")
-    return Path(out[0].strip()).resolve()
+    out = subprocess.run([str(python), *ISOLATED, "-c", "import sys; print(sys.prefix)"],
+                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return Path(out.strip()).resolve()
 
 
 def prepare_python() -> Path:
@@ -81,8 +86,8 @@ def prepare_python() -> Path:
     found = run(["uv", "python", "find", PYTHON_VERSION, "--managed-python", "--no-project", "--system"],
                 capture_output=True, text=True, env=env).stdout.strip()
     # 以解释器自己报告的 base_prefix 为准：就算找到的是虚拟环境，也能定位到真正的安装目录
-    base = subprocess.run([found, "-I", "-c", "import sys; print(sys.base_prefix)"],
-                          capture_output=True, text=True, check=True).stdout.strip()
+    base = subprocess.run([found, *ISOLATED, "-c", "import sys; print(sys.base_prefix)"],
+                          capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
     src = Path(base).resolve()
     if not (src / "pythonw.exe").exists() or (src / "pyvenv.cfg").exists():
         raise SystemExit(f"找到的不是独立的 Windows Python：{src}")
@@ -161,7 +166,7 @@ def smoke_test(python: Path) -> None:
             "from core.embedder import BUNDLED_MODELS, model_cache_dir; from core.config import AppConfig, get_paths; "
             "assert model_cache_dir(AppConfig().embedding.local_model, get_paths()) == BUNDLED_MODELS; "
             "import importlib.util as u; assert u.find_spec('pyarrow') is None, '不该装 pyarrow'; print('  导入正常')")
-    run([python, "-I", "-c", f"import sys; sys.path.insert(0, '.'); {code}"], cwd=BUNDLE, env=env)
+    run([python, *ISOLATED, "-c", f"import sys; sys.path.insert(0, '.'); {code}"], cwd=BUNDLE, env=env)
     run([python, "-m", "core.cli", "--help"], cwd=BUNDLE, env=env, stdout=subprocess.DEVNULL)
     _rmtree(BUILD / "smoke-data")
 

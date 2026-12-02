@@ -17,8 +17,9 @@
 
 #define AppName "抖音记忆助手"
 #define Launcher "{app}\python\pythonw.exe"
-; Inno 参数里的双引号要写成两个；用预处理器的单引号字符串原样保留，展开后是 """{app}\launcher.pyw"""
-#define LauncherArgs '"""{app}\launcher.pyw"""'
+; -E -s：忽略 PYTHONHOME / PYTHONPATH 等环境变量和用户自己装的包，免得被电脑上别的 Python 干扰
+; Inno 参数值里的双引号写成两个；用预处理器的单引号字符串原样保留，展开后是 "-E -s ""{app}\launcher.pyw"""
+#define LauncherArgs '"-E -s ""{app}\launcher.pyw"""'
 
 [Setup]
 ; AppId 决定「升级」还是「另装一份」，以后不要改
@@ -74,7 +75,7 @@ Filename: "{#Launcher}"; Parameters: {#LauncherArgs}; WorkingDir: "{app}"; Descr
 
 [UninstallRun]
 ; 卸载前结束正在运行的界面和后台任务，否则文件删不掉
-Filename: "{app}\python\python.exe"; Parameters: "-m core.launcher stop"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "StopApp"
+Filename: "{app}\python\python.exe"; Parameters: "-E -s -m core.launcher stop"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "StopApp"
 
 [UninstallDelete]
 ; 运行时生成的缓存；data\ 由下面的 [Code] 询问后再决定
@@ -93,7 +94,7 @@ var
 begin
   { 升级：先结束旧版本正在运行的界面 }
   if FileExists(ExpandConstant('{app}\python\python.exe')) then
-    Exec(ExpandConstant('{app}\python\python.exe'), '-m core.launcher stop', ExpandConstant('{app}'),
+    Exec(ExpandConstant('{app}\python\python.exe'), '-E -s -m core.launcher stop', ExpandConstant('{app}'),
          SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

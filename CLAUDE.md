@@ -80,6 +80,7 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 `python\pythonw.exe launcher.pyw` → `core/launcher.py`：不弹命令行窗口，已在运行就复用（`data/ui.json`），
 界面侧边栏有「退出程序」。安装包自带的模型在 `<安装目录>/models`，`embedder.model_cache_dir` 优先用它。
 构建脚本装依赖前会确认目标 Python 是打包目录里那个——曾经误把依赖装进 uv 自己的 Python。
+安装版的 Python 不能受用户电脑环境影响：快捷方式和安装/卸载命令都带 `-E -s`，启动器用 `launcher.clean_env()` 清掉所有 `PYTHON*` 环境变量再启动界面服务（后台任务从它继承）。
 
 ## 必须遵守的约束
 

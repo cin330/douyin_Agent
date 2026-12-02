@@ -103,3 +103,21 @@ def test_bundled_model_preferred(paths, tmp_path, monkeypatch):
     # 自带的是别的模型（用户在设置里换了模型）：照常下载到 data/models
     marker.write_text(json.dumps({"model": "其它/模型"}), encoding="utf-8")
     assert embedder.model_cache_dir(name, paths) == paths.models
+
+
+def test_clean_env_drops_python_variables():
+    base = {"PATH": "C:/Windows", "PYTHONHOME": "C:/别的Python", "PYTHONPATH": "C:/别的包",
+            "pythonioencoding": "gbk", "HF_ENDPOINT": "https://example.com"}
+    env = launcher.clean_env(base)
+    assert env["PATH"] == "C:/Windows" and env["HF_ENDPOINT"] == "https://example.com"
+    assert not {"PYTHONHOME", "PYTHONPATH", "pythonioencoding"} & set(env)
+    assert env["PYTHONUTF8"] == "1" and env["PYTHONNOUSERSITE"] == "1" and env[launcher.LAUNCHER_ENV] == "1"
+
+
+def test_clean_env_survives_bad_pythonhome(tmp_path):
+    """电脑上全局设置了指向别处的 PYTHONHOME 时，不清理的话 Python 直接启动失败。"""
+    bad = {**os.environ, "PYTHONHOME": str(tmp_path / "不存在的Python"), "PYTHONPATH": str(tmp_path)}
+    broken = subprocess.run([sys.executable, "-c", "import json"], env=bad, capture_output=True)
+    assert broken.returncode != 0  # 隐患确实存在
+    fixed = subprocess.run([sys.executable, "-c", "import json"], env=launcher.clean_env(bad), capture_output=True)
+    assert fixed.returncode == 0, fixed.stderr

@@ -101,13 +101,25 @@ def clear_state(paths: Paths) -> None:
     state_file(paths).unlink(missing_ok=True)
 
 
+def clean_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """界面服务（以及它启动的后台任务、采集进程，都继承这份环境）用的环境变量。
+
+    去掉所有 PYTHON* 变量：有的电脑全局设置了 PYTHONHOME / PYTHONPATH（装过某些地理信息、科学计算软件），
+    会让安装包自带的 Python 找错标准库或混进别的包，直接启动失败。用户自己 pip --user 装的包也不加载。
+    桌面图标那一层由快捷方式的 -E -s 参数负责（见 installer/douyin-agent.iss）。
+    """
+    env = {k: v for k, v in (os.environ if base is None else base).items() if not k.upper().startswith("PYTHON")}
+    env.update({LAUNCHER_ENV: "1", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1"})
+    return env
+
+
 def start_server(paths: Paths, port: int) -> subprocess.Popen:
     """以后台进程启动 Streamlit；输出写进 data/logs/ui.log。"""
     paths.logs.mkdir(parents=True, exist_ok=True)
     log = log_file(paths)
     if log.exists() and log.stat().st_size > 5 * 1024 * 1024:
         log.unlink()
-    env = {**os.environ, LAUNCHER_ENV: "1", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    env = clean_env()
     kwargs: dict = {}
     if sys.platform == "win32":
         # 不弹命令行窗口；新进程组：启动器退出、或者收到 Ctrl+C 时不连带结束界面服务
