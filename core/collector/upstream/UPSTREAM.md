@@ -43,6 +43,9 @@
      （原来只在一条都没拿到时还原，拿到一部分就会丢掉更早的历史）。
    - 抖音被拒时到底返回什么（HTTP 状态码还是 IM status_code）还没用真实账号见过，日志里会打印出来。
 7. `extractor/web_scraper.py`：`backfill_voice_transcriptions` 的 `name_filter` 也接受昵称列表（本项目 `douyin-agent voices` 调用它补全历史语音的转写）。
+8. `extractor/web_scraper.py`：`_extract_and_save_user_info` 把 `curLoginUserInfo`（当前登录账号）的 uid 写进 `owner.json`，
+   worker 导出时据此确定「我」。上游的 `exporter._detect_owner` 在 `participant_uids` 为空时取「出现在最多会话里的发送者」，
+   只采一个私聊时两人一样多，会把对方当成「我」（2026-12-02 实际遇到）；worker 改用自己的 `resolve_owner`，见第 5 节说明。
 
 ## 同步上游更新
 

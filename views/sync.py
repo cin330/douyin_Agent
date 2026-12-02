@@ -109,10 +109,13 @@ if files and st.button("导入并建库", type="primary"):
 
 # ---------- ④ 维护 ----------
 st.subheader("④ 知识库维护")
-st.caption("清洗规则或设置改了以后，点「重新建库」只会重算有变化的部分；换了向量模型会自动全部重算。")
+st.caption("程序更新或设置改了以后，点「重新建库」会用新规则重新整理已采集的记录（不用重新采集），只重算有变化的部分；换了向量模型会自动全部重算。")
 c1, c2, c3, _ = st.columns([1, 1, 1, 2])
 if c1.button("重新建库", width="stretch", disabled=not info["messages"]):
-    ui.start_task("重新建库", [["import", str(paths.raw_jsonl), "--no-copy"], ["build"]])
+    steps = [["import", str(paths.raw_jsonl), "--no-copy"], ["build"]]
+    if (paths.collector / "chat.db").exists():  # 先用新的导出规则把已采集的记录重新导出一遍
+        steps.insert(0, ["export", "--no-collect"])
+    ui.start_task("重新建库", steps)
 if c2.button("清空后全部重建", width="stretch", disabled=not info["messages"]):
     ui.start_task("全部重建", [["build", "--rebuild"]])
 if c3.button("补全语音转写", width="stretch", disabled=not (paths.collector / "chat.db").exists(),

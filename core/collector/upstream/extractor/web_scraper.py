@@ -46,6 +46,8 @@ BATCH_USER_INFO = 20
 
 # [douyin_Agent 补丁] 私聊 short_id 缓存：{conv_id: short_id}
 SHORT_ID_CACHE = os.path.join(paths.DATA_DIR, "short_ids.json")
+# [douyin_Agent 补丁] 当前登录账号 {"uid": ...}，由 _extract_and_save_user_info 写入，worker 导出时读取
+OWNER_FILE = os.path.join(paths.DATA_DIR, "owner.json")
 
 
 def _load_short_ids():
@@ -931,6 +933,7 @@ class WebChatScraper:
                         nickname: me.nickname || '',
                         unique_id: me.uniqueId || '',
                         avatar_url: me.avatarUrl || me.avatar300Url || '',
+                        is_me: true,  // [douyin_Agent 补丁]
                     });
                 }
 
@@ -959,6 +962,15 @@ class WebChatScraper:
         if not users:
             print(f"  [*] 未能从 userInfoStore 获取用户信息")
             return
+
+        # [douyin_Agent 补丁] 记下当前登录账号：导出时据此确定「我」。上游靠「出现在最多会话里的人」推断，
+        # 只采一个私聊时两个人一样多，会把对方当成「我」
+        me = next((u for u in users if u.get("is_me") and u.get("uid")), None)
+        if me:
+            tmp = OWNER_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"uid": me["uid"], "saved_at": int(time.time())}, f)
+            os.replace(tmp, OWNER_FILE)
 
         saved = await self._save_users(users)
         print(f"  [*] 已保存 {saved} 个用户信息")

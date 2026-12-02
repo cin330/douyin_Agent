@@ -11,12 +11,15 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 UPSTREAM_DIR = Path(__file__).resolve().parent / "upstream"
 DOUYIN_URL = "https://www.douyin.com/"
+# 私聊会话 ID 形如 0:1:<uid>:<uid>，两个 uid 就是聊天双方
+_PRIVATE_CONV_RE = re.compile(r"^\d+:\d+:(\d+):(\d+)$")
 
 
 def event(kind: str, /, **data) -> None:
@@ -207,6 +210,54 @@ def _normalize_share(msg: dict, share: dict) -> None:
     msg["douyinShare"] = {k: v for k, v in share.items() if k != "label"}
 
 
+def private_pair(conv_id: str) -> tuple[str, str] | None:
+    m = _PRIVATE_CONV_RE.match(str(conv_id))
+    return (m.group(1), m.group(2)) if m else None
+
+
+def resolve_owner(conn, saved_uid: str | None) -> str | None:
+    """确定「我」的 uid；确定不了返回 None（调用方再退回上游的推断）。
+
+    1. 采集时记下的当前登录账号（owner.json），且出现在每个私聊的双方里；
+    2. 所有私聊双方的交集：采了多个私聊时只剩「我」；
+    3. 只有一个私聊对象时交集是两个人：私聊的会话名就是对方昵称，昵称和会话名相同的是对方。
+
+    上游的做法是「出现在最多会话里的发送者」，只采一个私聊时两人一样多，会随便挑一个，可能把对方当成「我」。
+    """
+    rows = conn.execute("SELECT conv_id, name FROM conversations").fetchall()
+    pairs = [(pair, name) for conv_id, name in rows if (pair := private_pair(conv_id))]
+    if saved_uid and all(saved_uid in pair for pair, _ in pairs):
+        return saved_uid
+    if not pairs:
+        return None
+    common = set.intersection(*(set(pair) for pair, _ in pairs))
+    if len(common) == 2:
+        nicknames = {r[0]: r[1] for r in conn.execute("SELECT uid, nickname FROM users")}
+        conv_names = {name for _, name in pairs}
+        common = {uid for uid in common if nicknames.get(uid) not in conv_names}
+    return common.pop() if len(common) == 1 else None
+
+
+def is_bot_message(cj: dict | None, sender: str, pair: tuple[str, str] | None) -> bool:
+    """抖音 AI 宠物等非真人发言（会出现在私聊里，以第三个「人」的身份说话）。
+
+    私聊里双方以外的发送者都不是真人参与者；群聊没有这个线索，只认 AI 宠物的标记（aweType 716、petai_style）。
+    """
+    if pair:
+        return bool(sender) and sender not in pair
+    if not isinstance(cj, dict):
+        return False
+    if cj.get("aweType") in (716, "716"):
+        return True
+    ext = cj.get("ai_business_ext")
+    if isinstance(ext, str):
+        try:
+            ext = json.loads(ext)
+        except ValueError:
+            return False
+    return isinstance(ext, dict) and "petai_style" in ext
+
+
 def export(out_dir: Path, names: set[str] | None) -> int:
     """上游 chat.db → 每个会话一个 ChatLab JSONL。
 
@@ -227,8 +278,17 @@ def export(out_dir: Path, names: set[str] | None) -> int:
 
     init_db()
     conn = get_db()
-    owner_uid, owner_name = _detect_owner(conn)
     users_map = {r["uid"]: r["nickname"] for r in conn.execute("SELECT uid, nickname FROM users") if r["nickname"]}
+    try:
+        saved_uid = json.loads(Path(paths.DATA_DIR, "owner.json").read_text(encoding="utf-8")).get("uid")
+    except (OSError, ValueError, AttributeError):
+        saved_uid = None
+    owner_uid = resolve_owner(conn, str(saved_uid) if saved_uid else None)
+    if owner_uid:
+        owner_name = users_map.get(owner_uid) or "我"
+    else:
+        owner_uid, owner_name = _detect_owner(conn)
+        print("[!] 没能确定哪个账号是「我」，按上游的方法推断；如果问答里「我」和对方说反了，请反馈")
     convs = conn.execute(
         "SELECT conv_id, name, conv_type FROM conversations ORDER BY last_message_time DESC"
     ).fetchall()
@@ -255,16 +315,28 @@ def export(out_dir: Path, names: set[str] | None) -> int:
         previous_shares: dict = {}
         common_kw = dict(users_map=users_map, owner_uid=owner_uid, owner_name=owner_name,
                          conv_type=conv_type, conv_name=name)
+        pair = private_pair(conv_id)
+        bots = 0
         for m in msgs:
             uid = m["sender_uid"] or ""
-            if uid and uid not in members:
-                members[uid] = sender_display_name(uid, m["sender_name"], **common_kw)
+            cj = _get_content_json(m)
             msg, _ = build_chatlab_message(m, conn, paths.MEDIA_DIR, previous_shares=previous_shares,
                                            embed_images=False, **common_kw)
-            share = _share_meta(_get_content_json(m))
+            if is_bot_message(cj, uid, pair):
+                # 标成系统消息（导入时丢弃）而不是直接删掉：之前导入过的旧数据要靠它在重新导入时清理
+                msg["type"] = 80
+                msg["douyinBot"] = True
+                lines.append({"_type": "message", **msg})
+                bots += 1
+                continue
+            if uid and uid not in members:
+                members[uid] = sender_display_name(uid, m["sender_name"], **common_kw)
+            share = _share_meta(cj)
             if share:
                 _normalize_share(msg, share)
             lines.append({"_type": "message", **msg})
+        if bots:
+            print(f"[*] {name}：{bots} 条抖音 AI 宠物等非真人发言，不计入聊天记录")
         digest = hashlib.md5(str(conv_id).encode()).hexdigest()[:8]
         target = out_dir / f"{_safe_filename_component(name, max_bytes=180)}_{digest}.jsonl"
         tmp = target.with_suffix(".jsonl.tmp")

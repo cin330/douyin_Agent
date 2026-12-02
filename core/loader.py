@@ -35,6 +35,7 @@ class ImportReport:
     updated: int = 0        # 之前导入过、这次内容有变化（比如清洗规则改进了）
     duplicates: int = 0     # 之前导入过、内容没变
     dropped: int = 0        # 清洗后丢弃：系统消息、撤回提示等
+    removed: int = 0        # 之前导入过、按现在的规则应该丢弃，已删除（比如抖音 AI 宠物的发言）
     bad_lines: int = 0      # 无法解析的行
     no_timestamp: int = 0
     kinds: Counter = field(default_factory=Counter)
@@ -54,6 +55,8 @@ class ImportReport:
             parts.append(f"已存在 {self.duplicates} 条")
         if self.dropped:
             parts.append(f"过滤系统消息 {self.dropped} 条")
+        if self.removed:
+            parts.append(f"删除以前导入的无效消息 {self.removed} 条")
         if self.bad_lines or self.no_timestamp:
             parts.append(f"跳过损坏 {self.bad_lines + self.no_timestamp} 条")
         line = "，".join(parts)
@@ -91,6 +94,7 @@ class _Parsed:
     header: dict = field(default_factory=dict)
     members: dict[str, str] = field(default_factory=dict)
     messages: list[_Msg] = field(default_factory=list)
+    dropped_ids: list[str] = field(default_factory=list)  # 被丢弃消息的 platformMessageId
 
 
 def _iter_records(path: Path, report: ImportReport) -> Iterator[dict]:
@@ -176,6 +180,9 @@ def _parse(path: Path, report: ImportReport) -> _Parsed:
             cleaned = clean_message(rec.get("type", 0), rec.get("content"))
             if cleaned is None:
                 report.dropped += 1
+                pmid = str(rec.get("platformMessageId") or rec.get("id") or "")
+                if pmid:
+                    parsed.dropped_ids.append(pmid)
                 continue
             structured = _structured_share(rec.get("douyinShare"))
             if structured:
@@ -289,6 +296,11 @@ def import_file(path: Path, conn, owner_hint: str | None = None) -> ImportReport
     report.added = conn.execute(count_sql, (conv_id,)).fetchone()[0] - existing
     report.updated = changes - report.added
     report.duplicates = len(parsed.messages) - changes
+    # 之前导入过、现在按规则应该丢弃的消息（规则改进了，或者采集器导出时新标成了系统消息）：删掉旧记录
+    if parsed.dropped_ids:
+        before = conn.total_changes
+        conn.executemany("DELETE FROM messages WHERE id = ?", [(f"{conv_id}#{p}",) for p in parsed.dropped_ids])
+        report.removed = conn.total_changes - before
     report.kinds = Counter(m.cleaned.kind for m in parsed.messages)
     report.voice_with_text = sum(1 for m in parsed.messages if m.cleaned.kind == "voice" and m.cleaned.text != "[语音]")
     report.videos = _save_shared_videos(conn, parsed.messages)

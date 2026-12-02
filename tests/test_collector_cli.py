@@ -89,3 +89,16 @@ def test_voices_reexports_only_when_something_new(paths, monkeypatch):
     assert out.exit_code == 0, out.output
     assert calls[0] == ["voices", "--name=成员A, 成员B"]
     assert calls[1][0] == "export" and calls[1][-1] == "--name=成员A, 成员B"
+
+
+def test_export_no_collect_reexports_without_browser(paths, monkeypatch):
+    calls = []
+    monkeypatch.setattr("core.collector.runner.run_worker",
+                        lambda args, on_line=None, on_event=None, paths=None: calls.append(args) or 0)
+    out = CliRunner().invoke(app, ["export", "--no-collect"])
+    assert out.exit_code == 2 and "还没有采集过" in out.output and calls == []
+
+    (paths.collector / "chat.db").write_bytes(b"")
+    out = CliRunner().invoke(app, ["export", "--no-collect"])
+    assert out.exit_code == 0, out.output
+    assert [c[0] for c in calls] == ["export"]  # 没有 extract：不打开浏览器

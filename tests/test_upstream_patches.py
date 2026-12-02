@@ -226,3 +226,17 @@ def test_voice_backfill_accepts_name_list(ws, monkeypatch):
     asyncio.run(s.backfill_voice_transcriptions("小王, 小李"))  # 上游原来的写法
     assert seen[1:] == [None, ["小王", "小李"]]
     s._db_conn.close()
+
+
+def test_user_info_saves_login_account(ws):
+    users = [{"uid": "1001", "nickname": "我自己", "unique_id": "", "avatar_url": "", "is_me": True},
+             {"uid": "2002", "nickname": "小王", "unique_id": "", "avatar_url": ""}]
+
+    class UserPage(FakePage):
+        async def evaluate(self, script, arg=None):
+            return users if "curLoginUserInfo" in script else await super().evaluate(script, arg)
+
+    s = _scraper(ws, UserPage([]))
+    asyncio.run(s._extract_and_save_user_info(CONV_ID))
+    assert json.loads(open(ws.OWNER_FILE, encoding="utf-8").read())["uid"] == "1001"
+    s._db_conn.close()

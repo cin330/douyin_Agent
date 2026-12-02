@@ -158,3 +158,106 @@ def test_export_without_names_fails_fast(paths):
 
     out = CliRunner().invoke(app, ["export"])
     assert out.exit_code == 2 and "请指定会话" in out.output
+
+
+def _run_export(paths, out_dir):
+    env = {**os.environ, "DOUYIN_COLLECTOR_DATA_DIR": str(paths.collector), "PYTHONUTF8": "1"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "core.collector.worker", "export", "--out-dir", str(out_dir)],
+        capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT_DIR, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    files = list(out_dir.glob("*.jsonl"))
+    assert len(files) == 1
+    return files[0], [json.loads(x) for x in files[0].read_text(encoding="utf-8").splitlines()]
+
+
+def _single_chat_with_ai_pet(paths):
+    """真实遇到的情况：只采了一个私聊，上游没记下参与者，对方消息更多；聊天里还有抖音 AI 宠物在说话。"""
+    _make_upstream_db(paths.collector)
+    conn = sqlite3.connect(paths.collector / "chat.db")
+    conn.execute("UPDATE conversations SET participant_uids = '[]'")
+    conn.execute("INSERT INTO users VALUES ('3003', '小火苗', NULL, NULL)")
+    pet = {"aweType": 716, "text": "你们俩今天聊得好开心呀", "ai_business_ext": json.dumps({"petai_style": "温柔体贴"})}
+    for i, (mid, uid, cj) in enumerate([("srv_p1", "3003", pet), ("srv_p2", "3003", {"aweType": 804, "text": "卡片"}),
+                                        ("srv_8", "2002", None), ("srv_9", "2002", None)]):
+        conn.execute(
+            "INSERT INTO messages (msg_id, conv_id, sender_uid, content, msg_type, timestamp, seq, raw_data)"
+            " VALUES (?, '0:1:1001:2002', ?, ?, 1, ?, ?, ?)",
+            (mid, uid, (cj or {}).get("text", "好呀"), 1709298400 + i, 100 + i, _raw(cj) if cj else None),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_owner_and_ai_pet_in_single_private_chat(paths):
+    _single_chat_with_ai_pet(paths)
+    path, lines = _run_export(paths, paths.raw_jsonl)
+    # 会话名「小王」就是对方昵称 → 1001 是「我」（上游的「出现在最多会话里」在只有一个会话时分不出来）
+    assert lines[0]["meta"]["ownerId"] == "1001"
+    members = {x["platformId"] for x in lines if x["_type"] == "member"}
+    assert members == {"1001", "2002"}  # AI 宠物不算聊天成员
+    pet = [x for x in lines if x.get("platformMessageId") in ("srv_p1", "srv_p2")]
+    assert len(pet) == 2 and all(x["type"] == 80 and x["douyinBot"] for x in pet)
+
+    import_paths([path], paths, copy=False)
+    with db.session(paths) as conn:
+        senders = dict(conn.execute("SELECT sender_id, MAX(is_me) FROM messages GROUP BY sender_id").fetchall())
+    assert senders == {"1001": 1, "2002": 0}
+
+
+def test_saved_login_account_wins(paths):
+    _single_chat_with_ai_pet(paths)
+    (paths.collector / "owner.json").write_text('{"uid": "1001"}', encoding="utf-8")
+    conn = sqlite3.connect(paths.collector / "chat.db")
+    conn.execute("UPDATE users SET nickname = '小王' WHERE uid = '1001'")  # 两人同名，昵称线索失效
+    conn.commit()
+    conn.close()
+    assert _run_export(paths, paths.raw_jsonl)[1][0]["meta"]["ownerId"] == "1001"
+
+
+def test_resolve_owner_rules():
+    from core.collector.worker import resolve_owner
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(UPSTREAM_SCHEMA)
+    conn.execute("INSERT INTO users VALUES ('1001', '我自己', NULL, NULL), ('2002', '小王', NULL, NULL), "
+                 "('4004', '小李', NULL, NULL)")
+    conn.execute("INSERT INTO conversations (conv_id, name) VALUES ('0:1:1001:2002', '小王')")
+    assert resolve_owner(conn, None) == "1001"            # 昵称等于会话名的是对方
+    assert resolve_owner(conn, "2002") == "2002"          # 记下的登录账号优先
+    assert resolve_owner(conn, "9999") == "1001"          # 登录账号不在私聊双方里：不可信，忽略
+    conn.execute("INSERT INTO conversations (conv_id, name) VALUES ('0:1:1001:4004', '小李')")
+    conn.execute("UPDATE users SET nickname = '小王' WHERE uid = '1001'")
+    assert resolve_owner(conn, None) == "1001"            # 多个私聊：双方的交集就是「我」
+    conn.execute("DELETE FROM conversations")
+    conn.execute("INSERT INTO conversations (conv_id, name) VALUES ('7300000000000000001', '群')")
+    assert resolve_owner(conn, None) is None              # 只有群聊：交给上游推断
+
+
+def test_reimport_fixes_owner_and_removes_ai_pet(paths, tmp_path):
+    """已经按旧规则导入（「我」认反、AI 宠物当成真人）的数据，重新导出导入后要被纠正。"""
+    def write(name, owner, pet_type):
+        rows = [
+            {"_type": "header", "chatlab": {"version": "0.0.2"},
+             "meta": {"name": "小王", "platform": "douyin", "type": "private", "ownerId": owner,
+                      "convId": "0:1:1001:2002"}},
+            {"_type": "member", "platformId": "1001", "accountName": "我自己"},
+            {"_type": "member", "platformId": "2002", "accountName": "小王"},
+            {"_type": "message", "platformMessageId": "m1", "sender": "2002", "accountName": "小王",
+             "timestamp": 1709298000, "type": 0, "content": "周末去爬山吗"},
+            {"_type": "message", "platformMessageId": "m2", "sender": "1001", "accountName": "我自己",
+             "timestamp": 1709298060, "type": 0, "content": "好呀"},
+            {"_type": "message", "platformMessageId": "m3", "sender": "3003", "accountName": "小火苗",
+             "timestamp": 1709298120, "type": pet_type, "content": "你们俩今天聊得好开心呀"},
+        ]
+        f = tmp_path / name
+        f.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+        return f
+
+    import_paths([write("old.jsonl", "2002", 0)], paths, copy=False)
+    reports, _ = import_paths([write("new.jsonl", "1001", 80)], paths, copy=False)
+    assert reports[0].removed == 1 and "删除以前导入的无效消息 1 条" in reports[0].summary()
+    with db.session(paths) as conn:
+        rows = dict(conn.execute("SELECT sender_id, is_me FROM messages").fetchall())
+    assert rows == {"1001": 1, "2002": 0}

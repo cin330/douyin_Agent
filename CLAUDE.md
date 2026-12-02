@@ -67,6 +67,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 **三层知识**：问答的 system prompt = 画像（`profiler.py` 生成的 `data/my_profile.md`）+ 统计卡片（`stats.py`，建库时存进 `meta.stats_card`）+ 检索片段。整体类问题靠统计卡片，具体事件靠片段。统计一律由代码计算，绝不让模型估算数字。`charts.py` 是不依赖图表库的 SVG 组件（配色按 dataviz 规范校验过），`report.py` 用它拼年度报告，界面也复用它。
 
+**「我」由 worker 导出时确定**（`core/collector/worker.py` 的 `resolve_owner`：采集时记下的登录账号 → 私聊会话 ID 里双方的交集 → 昵称等于会话名的是对方），不要用上游的 `_detect_owner`：只采一个私聊时它会把对方当成「我」。私聊里的抖音 AI 宠物等非真人发言导出成系统消息，导入时丢弃。
+
 **时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。
 
 ## 必须遵守的约束

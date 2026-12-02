@@ -185,12 +185,20 @@ def export(
     name: Annotated[list[str] | None, typer.Option("--name", "-n", help="会话昵称，可多次指定；昵称里有逗号时用这个")] = None,
     incremental: Annotated[bool, typer.Option(help="只拉取新消息")] = False,
     auto_import: Annotated[bool, typer.Option("--import/--no-import", help="导出后自动导入知识库")] = True,
+    collect: Annotated[bool, typer.Option("--collect/--no-collect",
+                                          help="--no-collect：不打开浏览器，只用已采集的记录重新导出（不指定会话则全部）")] = True,
 ) -> None:
     """采集指定会话 → 导出 ChatLab JSONL 到 data/raw_jsonl/ → 自动导入。"""
     from core.collector.runner import known_nicknames, run_worker
 
     paths = get_paths().ensure()
     chosen = resolve_names(names, name, known_nicknames(paths))
+    if not collect:  # 导出规则改进后（比如「我」的判断），让已采集的数据也用上新规则
+        if not (paths.collector / "chat.db").exists():
+            typer.echo("还没有采集过，没有可以重新导出的记录。", err=True)
+            raise typer.Exit(2)
+        _export_and_import(paths, [f"--name={n}" for n in chosen], auto_import)
+        return
     if not chosen:
         typer.echo('请指定会话，例如 --names "昵称1,昵称2" 或 --name "昵称"（用 conversations 查看会话列表）', err=True)
         raise typer.Exit(2)
