@@ -93,11 +93,21 @@ def _render_task(task: tasks.Task) -> None:
     lines = tasks.log_tail(task.id, 10, paths())
     if task.running:
         pct = tasks.progress(task.id, paths())
-        st.info(f"⏳ 正在进行：{task.title}（第 {task.step + 1}/{len(task.steps)} 步，已用 {time.time() - task.started_at:.0f} 秒）")
+        elapsed = f"已用 {time.time() - task.started_at:.0f} 秒"
+        if tasks.cancelling(task.id, paths()):
+            st.info(f"⏹ 正在取消：{task.title}（会在安全的地方停下，采集最多等 1 分钟左右，{elapsed}）")
+        else:
+            st.info(f"⏳ 正在进行：{task.title}（第 {task.step + 1}/{len(task.steps)} 步，{elapsed}）")
+            # 用回调：点击后先请求取消，这次刷新就直接显示「正在取消」
+            st.button("取消", key=f"cancel-{task.id}", icon=":material/stop_circle:",
+                      on_click=tasks.cancel, args=(task.id, paths()))
         if pct is not None:
             st.progress(pct)
     elif task.status == "done":
         st.success(f"✅ 已完成：{task.title}")
+    elif task.status == "cancelled":
+        note = "已经采完的会话保存在本机，下次采集或点「重新建库」时会导入。" if task.title.startswith("采集") else ""
+        st.warning(f"⏹ 已取消：{task.title}。{note}")
     else:
         st.error(f"❌ 没有成功：{task.title}。可以看下面的提示和日志找原因，修正后再试一次。")
     for hint in tasks.hints(task.id, paths()):  # 采集器报错翻译成的中文提示，比日志醒目

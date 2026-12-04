@@ -46,6 +46,11 @@
 8. `extractor/web_scraper.py`：`_extract_and_save_user_info` 把 `curLoginUserInfo`（当前登录账号）的 uid 写进 `owner.json`，
    worker 导出时据此确定「我」。上游的 `exporter._detect_owner` 在 `participant_uids` 为空时取「出现在最多会话里的发送者」，
    只采一个私聊时两人一样多，会把对方当成「我」（2026-12-02 实际遇到）；worker 改用自己的 `resolve_owner`，见第 5 节说明。
+9. `extractor/web_scraper.py` 再提速（2026-12-02，测试见 `tests/test_upstream_patches.py`）：
+   - `WebChatScraper` 新增 `download_voices`（默认 False），`_download_voice_files` 据此跳过。本项目只用抖音自带的转写文字，
+     转写走接口、不读本地音频，导出也不引用语音文件；原来每条语音同步下载一次（约 0.3 秒）。
+   - `_load_all_conversations(wanted=...)`：`extract_all` 传入要采的昵称（新增 `_wanted_names` / `_all_wanted_seen`，
+     `_filter_conversations` 复用前者），都出现在列表里就不再往下滚；有一个没找到时照旧读完整个列表。
 
 ## 同步上游更新
 

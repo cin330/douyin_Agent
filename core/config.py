@@ -76,7 +76,8 @@ class LLMConfig(BaseModel):
     # DeepSeek 默认开启思考模式；建库归类和问答用不着，关掉更快更省
     thinking: bool = False
     temperature: float = 0.3
-    max_concurrency: int = 4
+    # 同时发几个请求（建库归类视频、生成画像）。DeepSeek 不限并发；换成有频率限制的服务报「请求太频繁」时调小
+    max_concurrency: int = 8
 
 
 class EmbeddingConfig(BaseModel):

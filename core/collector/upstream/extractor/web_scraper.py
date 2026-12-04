@@ -83,13 +83,27 @@ class CollectorBlocked(Exception):
 
 def _filter_conversations(conversations, name_filter):
     """Panel selections are exact nicknames, including short names like 'n'."""
-    # [douyin_Agent 补丁] 也接受昵称列表：群聊名常带逗号，按逗号拆开就选不中了
-    if isinstance(name_filter, str):
-        names = {part.strip() for part in name_filter.split(",") if part.strip()}
-    else:
-        names = {n for n in name_filter if n}
+    names = _wanted_names(name_filter)
     return [c for c in conversations
             if c.get("nickname") in names or c.get("name") in names]
+
+
+def _wanted_names(name_filter):
+    """[douyin_Agent 补丁] 也接受昵称列表：群聊名常带逗号，按逗号拆开就选不中了"""
+    if not name_filter:
+        return set()
+    if isinstance(name_filter, str):
+        return {part.strip() for part in name_filter.split(",") if part.strip()}
+    return {n for n in name_filter if n}
+
+
+def _all_wanted_seen(seen, wanted):
+    """[douyin_Agent 补丁] 要采的会话是不是都已经出现在列表里（名字按读完列表后的规则清理再比）。"""
+    got = set()
+    for c in seen:
+        for key in ("nickname", "name"):
+            got.add((c.get(key) or "").replace('\xa0', ' ').strip())
+    return wanted <= got
 
 # ── DOM Selectors (from discovery) ──────────────────────────────
 # Conversation list
@@ -240,11 +254,15 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
 
 
 class WebChatScraper:
-    def __init__(self, discovery_mode=False, name_filter=None, incremental=False, download_images=False):
+    def __init__(self, discovery_mode=False, name_filter=None, incremental=False, download_images=False,
+                 download_voices=False):
         self.discovery_mode = discovery_mode
         self.name_filter = name_filter
         self.incremental = incremental
         self.download_images = download_images
+        # [douyin_Agent 补丁] 默认不下载语音音频：本项目只用抖音自带的转写文字（转写走接口，不用本地文件），
+        # 原来每条语音同步下载一次，语音多的会话要多花几分钟
+        self.download_voices = download_voices
         self.pw = None
         self.context = None
         self.page = None
@@ -532,7 +550,8 @@ class WebChatScraper:
         await asyncio.sleep(2)
 
         print("[*] 正在加载会话列表...")
-        conversations = await self._load_all_conversations()
+        # [douyin_Agent 补丁] 只采指定会话时，找齐了就不用把列表滚到底
+        conversations = await self._load_all_conversations(wanted=_wanted_names(self.name_filter))
         print(f"[+] 共发现 {len(conversations)} 个会话")
 
         if not conversations:
@@ -603,8 +622,10 @@ class WebChatScraper:
         print(f"[+] 共发现 {len(conversations)} 个会话")
         return conversations
 
-    async def _load_all_conversations(self):
+    async def _load_all_conversations(self, wanted=None):
         """Scroll the conversation list and accumulate all items with dedup.
+
+        [douyin_Agent 补丁] wanted（昵称集合）不为空时，这些会话都出现了就停，不再往下滚。
 
         The list uses virtual scrolling: items that leave the viewport are
         removed from the DOM, so a single querySelectorAll snapshot misses
@@ -653,6 +674,10 @@ class WebChatScraper:
                 if key and key not in seen:
                     seen[key] = c
                     added += 1
+
+            if wanted and _all_wanted_seen(seen.values(), wanted):  # [douyin_Agent 补丁]
+                print(f"  已找到要采集的会话（读到第 {len(seen)} 个）")
+                break
 
             reached_bottom = await self.page.evaluate(f"""() => {{
                 const list = document.querySelector('{SEL_CONV_LIST}');
@@ -808,6 +833,8 @@ class WebChatScraper:
 
     async def _download_voice_files(self, messages):
         """下载语音消息的音频文件到本地"""
+        if not self.download_voices:  # [douyin_Agent 补丁]
+            return
         voice_dir = os.path.join(paths.DATA_DIR, "media", "voice")
         os.makedirs(voice_dir, exist_ok=True)
 

@@ -2,7 +2,10 @@
 
 - 每个任务 = 依次执行的若干条 `douyin-agent` 命令，输出写进 data/logs/tasks/<id>.log；
 - 状态写在 <id>.json，任务结束时由子进程自己写入结果，所以刷新页面、甚至重启界面都不影响任务；
-- 同一时间只允许一个任务（采集和建库都要独占数据库和浏览器登录态）。
+- 同一时间只允许一个任务（采集和建库都要独占数据库和浏览器登录态）；
+- 可以取消（界面上的「取消」按钮 → cancel()）：创建 <id>.cancel 文件，执行器看到后结束当前这一步、不再跑后面的步骤。
+  采集类的步骤先请它自己在安全的地方停下（见 core/collector/worker.py 的 Cancelled），超时再强制结束；
+  建库、生成画像等本来就能中断后续跑，直接结束。
 
 子进程入口：python -m core.tasks <id>
 """
@@ -11,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -22,6 +26,10 @@ from core.config import ROOT_DIR, Paths, get_paths
 
 _PROGRESS_RE = re.compile(r"(\d+)/(\d+)")
 STALE_SECONDS = 30 * 60  # 日志超过 30 分钟没动静，就当任务已经中断
+CANCEL_ENV = "DOUYIN_AGENT_CANCEL_FILE"  # 和 core/collector/worker.py 的同名常量一致（worker 不 import 本模块）
+# 取消时先等它自己收尾的秒数：采集要把拉到一半的会话的旧消息合并回去、关掉浏览器（拉完一批最多十几秒）。
+# 不在表里的步骤（建库、画像、报告、导入……）可以中断后续跑，直接结束
+CANCEL_GRACE = {"export": 90, "voices": 60, "conversations": 30, "login": 15}
 
 
 @dataclass
@@ -29,7 +37,7 @@ class Task:
     id: str
     title: str
     steps: list[list[str]]
-    status: str = "running"          # running / done / failed
+    status: str = "running"          # running / done / failed / cancelled
     step: int = 0
     started_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -111,6 +119,24 @@ class TaskBusy(RuntimeError):
     pass
 
 
+def cancel_file(task_id: str, paths: Paths | None = None) -> Path:
+    return _dir(paths or get_paths()) / f"{task_id}.cancel"
+
+
+def cancel(task_id: str, paths: Paths | None = None) -> bool:
+    """请求取消正在运行的任务；任务已经结束（或不存在）返回 False。真正停下由执行器负责。"""
+    task = load(task_id, paths)
+    if task is None or not task.running:
+        return False
+    cancel_file(task_id, paths).write_text(str(int(time.time())), encoding="utf-8")
+    return True
+
+
+def cancelling(task_id: str, paths: Paths | None = None) -> bool:
+    """已经点了取消、任务还没停下。"""
+    return cancel_file(task_id, paths).exists()
+
+
 def start(title: str, steps: list[list[str]], paths: Paths | None = None) -> Task:
     paths = (paths or get_paths()).ensure()
     running = current(paths)
@@ -132,28 +158,81 @@ def start(title: str, steps: list[list[str]], paths: Paths | None = None) -> Tas
     return task
 
 
+def _step_cmd(step: list[str]) -> list[str]:
+    return [sys.executable, "-m", "core.cli", *step]
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """结束这一步和它启动的所有进程（采集子进程、Playwright、弹出的 Edge）。"""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # 每一步都在自己的进程组里（start_new_session）
+        except ProcessLookupError:
+            pass
+
+
+def _wait(proc: subprocess.Popen, step: list[str], flag: Path, log) -> int:
+    """等这一步结束；中途收到取消：先给它 CANCEL_GRACE 秒自己收尾，还没结束就强制结束。"""
+    grace = CANCEL_GRACE.get(step[0], 0) if step else 0
+    asked_at = None
+    while True:
+        try:
+            return proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        if not flag.exists():
+            continue
+        if asked_at is None:
+            asked_at = time.time()
+            log.write(f"⏹ 收到取消，正在安全地停下（最多等 {grace} 秒）……\n" if grace else "⏹ 收到取消，正在结束……\n")
+            log.flush()
+        if time.time() - asked_at >= grace:
+            if grace:
+                log.write("⏹ 等太久了，强制结束\n")
+                log.flush()
+            _kill_tree(proc)
+            return proc.wait()
+
+
 def _run(task_id: str) -> int:
     paths = get_paths()
     task = load(task_id, paths)
     if task is None:
         return 2
     code = 0
+    flag = cancel_file(task_id, paths)
+    cancelled = False
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", CANCEL_ENV: str(flag)}
+    kwargs: dict = {}
+    if sys.platform != "win32":
+        kwargs["start_new_session"] = True  # 取消时能整组结束
     with open(_dir(paths) / f"{task_id}.log", "a", encoding="utf-8") as log:
         for i, step in enumerate(task.steps):
+            if flag.exists():
+                cancelled = True
+                break
             task.step = i
             _save(task, paths)
             log.write(f"▶ 第 {i + 1}/{len(task.steps)} 步：douyin-agent {' '.join(step)}\n")
             log.flush()
-            proc = subprocess.run(
-                [sys.executable, "-m", "core.cli", *step], cwd=ROOT_DIR, stdout=log, stderr=subprocess.STDOUT,
-                env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
-            )
-            code = proc.returncode
+            proc = subprocess.Popen(_step_cmd(step), cwd=ROOT_DIR, stdout=log, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env, **kwargs)
+            code = _wait(proc, step, flag, log)
+            if flag.exists():
+                cancelled = True
+                break
             if code != 0:
                 log.write(f"✖ 这一步失败（退出码 {code}）\n")
                 break
-    task.status, task.exit_code, task.finished_at = ("done" if code == 0 else "failed"), code, time.time()
+        if cancelled:
+            log.write("⏹ 已取消，后面的步骤不再执行\n")
+    task.status = "cancelled" if cancelled else ("done" if code == 0 else "failed")
+    task.exit_code, task.finished_at = code, time.time()
     _save(task, paths)
+    flag.unlink(missing_ok=True)
     return code
 
 

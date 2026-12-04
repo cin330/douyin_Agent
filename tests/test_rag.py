@@ -210,3 +210,49 @@ def test_overview_question_adds_recent_chunks(chat):
     "".join(ans.stream)
     assert any("考试" in h.text for h in ans.sources)  # 最新的一段一定在里面
     assert len(ans.sources) >= 2
+
+
+def test_local_embedder_sorts_by_length_and_keeps_order(paths):
+    """本地模型按长度排序分批（少算补齐的空位），返回的向量要和输入顺序一一对应。"""
+    from core.embedder import LocalEmbedder
+
+    class _Model:  # 假模型：向量第一维是文本长度，记下每次收到的文本
+        def __init__(self):
+            self.seen: list[str] = []
+
+        def embed(self, texts, batch_size):
+            self.seen.extend(texts)
+            return [[float(len(t)), 1.0] for t in texts]
+
+    emb = LocalEmbedder(AppConfig(), paths)
+    emb.batch_size = 2  # 每 8 条调一次模型，跨越多次调用
+    emb._model = _Model()
+    texts = ["x" * n for n in (9, 3, 15, 1, 12, 7, 2, 20, 5, 11, 4)]
+    progress = []
+    vecs = emb.embed_documents(texts, on_progress=lambda d, t: progress.append((d, t)))
+    assert [v[0] for v in vecs] == [len(t) for t in texts]
+    assert [len(t) for t in emb._model.seen] == sorted(len(t) for t in texts)
+    assert progress[-1] == (len(texts), len(texts))
+    assert emb.embed_documents([]).shape == (0, 0)
+
+
+def test_video_batch_size_balances_rounds():
+    from core.video_topics import MAX_BATCH, batch_size
+
+    # 377 个、并发 8：两轮发完，每批平均 24 个（原来固定 40 个一批也要两轮，但每批回复更长）
+    assert batch_size(377, 8) == 24
+    # 少量新视频：一轮发完，每批不少于 10 个，不会拆成一堆很小的请求
+    assert batch_size(30, 8) == 10
+    # 很多视频：每批封顶 40 个
+    assert batch_size(10_000, 8) == MAX_BATCH
+    # 并发 1（或配错成 0）：50 个分两批，每批 25 个，不是 40 + 10
+    assert batch_size(50, 0) == batch_size(50, 1) == 25
+    assert batch_size(0, 8) >= 1
+
+
+def test_build_summary_shows_slow_stages():
+    from core.build import BuildReport
+
+    slow = BuildReport(seconds=40, seconds_videos=25, seconds_embed=12).summary()
+    assert "其中视频主题归类 25 秒，向量化 12 秒" in slow
+    assert "其中" not in BuildReport(seconds=3).summary()

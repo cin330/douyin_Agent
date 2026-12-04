@@ -143,3 +143,29 @@ def test_quit_button_only_in_installed_app(paths, fakes, monkeypatch):
     at = _app()
     next(b for b in at.sidebar.button if b.label == "退出程序").click().run()
     assert calls == [1] and any("已退出" in s.value for s in at.success)
+
+
+def _fake_task(paths, status="running", title="采集并建库（1 个会话）"):
+    task = tasks.Task(id="20990101-000000-ui0001", title=title, steps=[["export", "--name=小王"], ["build"]],
+                      status=status, finished_at=None if status == "running" else time.time())
+    tasks._save(task, paths)
+    (tasks._dir(paths) / f"{task.id}.log").write_text("▶ 第 1/2 步：douyin-agent export\n", encoding="utf-8")
+    return task
+
+
+def test_running_task_can_be_cancelled(paths, fakes):
+    task = _fake_task(paths)
+    at = _app("views/sync.py")
+    assert any("正在进行" in i.value for i in at.info)
+    next(b for b in at.button if b.label == "取消").click().run()
+    assert _errors(at) == []
+    assert tasks.cancelling(task.id, paths)  # 执行器看到这个文件就会停下
+    assert any("正在取消" in i.value for i in at.info)
+    assert not any(b.label == "取消" for b in at.button)  # 不用再点第二次
+
+
+def test_cancelled_task_is_not_shown_as_failure(paths, fakes):
+    _fake_task(paths, status="cancelled")
+    at = _app("views/sync.py")
+    assert _errors(at) == [] and not at.error
+    assert any("已取消" in w.value and "重新建库" in w.value for w in at.warning)

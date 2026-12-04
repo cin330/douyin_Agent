@@ -26,6 +26,44 @@ def event(kind: str, /, **data) -> None:
     print("@@" + json.dumps({"event": kind, **data}, ensure_ascii=False), flush=True)
 
 
+# ── 取消 ─────────────────────────────────────────────────────────
+# 界面上点「取消」时，后台任务（core/tasks.py）创建这个环境变量指向的文件，采集在安全的地方停下：
+# 不能直接杀进程——全量采集会先删掉会话的旧消息再重新拉，结束时才把旧消息合并回去，硬杀会丢历史。
+CANCEL_ENV = "DOUYIN_AGENT_CANCEL_FILE"
+
+
+class Cancelled(BaseException):
+    """用户取消了采集。
+
+    继承 BaseException 而不是 Exception：上游代码到处是 except Exception（重试、跳过出错的会话），
+    会把取消当成普通错误吞掉、接着采下一个会话；BaseException 会一路传出去，途中照常执行所有 finally
+    （把旧消息合并回去、关闭浏览器）。
+    """
+
+
+def cancel_requested() -> bool:
+    flag = os.environ.get(CANCEL_ENV)
+    return bool(flag) and os.path.exists(flag)
+
+
+def guard_page(scraper) -> None:
+    """给采集用的页面装上取消检查：上游每拉一批消息、每做一次页面操作都要调用 page.evaluate，在这里检查。
+
+    不改上游代码（core/collector/upstream），以后同步上游更新时不用再合这部分补丁。
+    """
+    page = scraper.page
+    original = page.evaluate
+
+    async def evaluate(*args, **kwargs):
+        if cancel_requested():
+            # 全量采集拉到一半：标成「中途停止」，结束时上游会把这个会话的旧消息合并回去（见 UPSTREAM.md 第 6 条）
+            scraper._fetch_aborted = True
+            raise Cancelled
+        return await original(*args, **kwargs)
+
+    page.evaluate = evaluate
+
+
 def _launch_kwargs(headless: bool) -> dict:
     return {
         "headless": headless,
@@ -58,6 +96,9 @@ async def login(timeout: int) -> int:
         print(f"[*] 请在弹出的浏览器里用抖音 App 扫码登录（最多等 {timeout // 60} 分钟）")
         event("waiting_scan")
         for _ in range(timeout):
+            if cancel_requested():
+                await ctx.close()
+                raise Cancelled
             try:
                 if _has_session(await ctx.cookies()):
                     print("[+] 登录成功")
@@ -119,9 +160,12 @@ async def status() -> int:
 async def _with_scraper(fn, **kwargs) -> int:
     from extractor.web_scraper import WebChatScraper
 
+    if cancel_requested():
+        raise Cancelled
     scraper = WebChatScraper(**kwargs)
     try:
         await scraper.launch()
+        guard_page(scraper)
         if not await scraper.wait_for_login():
             event("error", message="没有登录，请先运行登录（扫码）")
             return 2
@@ -400,8 +444,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "voices":
             return asyncio.run(voices(args.names))
         return export(args.out_dir, set(args.names) or None)
-    except KeyboardInterrupt:
-        event("error", message="已取消")
+    except (Cancelled, KeyboardInterrupt):
+        print("[!] 已取消。已经采完的会话保存在本机，下次采集或「重新建库」时会导入")
+        event("cancelled")
         return 130
     except Exception as e:  # noqa: BLE001 - 子进程兜底：把错误变成调用方能看懂的事件
         import traceback

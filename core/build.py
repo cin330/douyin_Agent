@@ -31,12 +31,16 @@ class BuildReport:
     videos_no_title: int = 0
     videos_skipped_reason: str | None = None
     seconds: float = 0.0
+    seconds_videos: float = 0.0  # 其中视频主题归类（调大模型）
+    seconds_embed: float = 0.0   # 其中向量化
 
     def summary(self) -> str:
         lines = [
             f"✅ 建库完成（{self.seconds:.0f} 秒）：共 {self.chunks_total} 个聊天块，"
             f"新增 {self.chunks_added}，删除 {self.chunks_removed}，向量化 {self.embedded}"
         ]
+        if self.seconds >= 10:  # 慢的时候说清楚时间花在哪
+            lines.append(f"   其中视频主题归类 {self.seconds_videos:.0f} 秒，向量化 {self.seconds_embed:.0f} 秒")
         if self.videos_skipped_reason:
             lines.append(f"⚠️ 分享视频主题没有归类：{self.videos_skipped_reason}")
         elif self.videos_classified or self.videos_no_title:
@@ -72,6 +76,7 @@ def build(
             conn.commit()
 
         # 1. 分享视频主题（方案 A）：要在切块之前，块文本里要带上主题
+        t = time.time()
         if classify_videos:
             if not cfg.llm_ready:
                 report.videos_skipped_reason = "还没配置大模型 API Key（data/config.yaml 的 llm.api_key）"
@@ -85,6 +90,7 @@ def build(
                     )
                 except LLMError as e:
                     report.videos_skipped_reason = str(e)
+        report.seconds_videos = time.time() - t
 
         # 2. 切块，和库里对比
         add_words(r[0] for r in conn.execute("SELECT name FROM conversations"))
@@ -103,10 +109,13 @@ def build(
         conn.commit()
         report.chunks_total, report.chunks_added, report.chunks_removed = len(new), len(added), len(removed)
 
-        # 3. 向量化：所有还没有向量的块（包括上次中断没算完的）
+        # 3. 向量化：所有还没有向量的块（包括上次中断没算完的）。
+        # 按长度排序，每批长短相近，本地模型少算补齐的空位（见 LocalEmbedder.embed_documents）
         todo = conn.execute(
-            "SELECT id, text FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_vectors) ORDER BY start_ts"
+            "SELECT id, text FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_vectors) "
+            "ORDER BY length(text), id"
         ).fetchall()
+        t = time.time()
         masker = None
         if embedder.remote and cfg.privacy.masking:
             from core.masking import Masker
@@ -124,6 +133,7 @@ def build(
             progress("向量化", report.embedded, len(todo))
         if not todo:
             db.set_meta(conn, "embedding_model", embedder.model_id)
+        report.seconds_embed = time.time() - t
 
         # 4. 统计卡片：问答时给模型的「整体」数字
         from core.stats import compute, stats_card

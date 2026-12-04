@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -236,7 +237,10 @@ def build_profile(
 
     header = (f"# AI 眼中的你\n\n> 生成于 {datetime.now():%Y-%m-%d %H:%M}，依据 {len(plan.contacts)} 个聊天对象的记录。"
               "可以直接修改这个文件；问答时 AI 会参考它。\n\n")
-    paths.profile.write_text(header + body + "\n\n" + _manual_section(paths), encoding="utf-8")
+    # 先写临时文件再替换：任务被取消（直接结束进程）时，不会留下只写了一半、丢了「手动补充」的画像
+    tmp = paths.profile.with_suffix(".md.tmp")
+    tmp.write_text(header + body + "\n\n" + _manual_section(paths), encoding="utf-8")
+    os.replace(tmp, paths.profile)
     return {"windows_new": done, "windows_failed": len(todo) - done, "contacts": len(contact_texts),
             "path": str(paths.profile), "errors": errors[:3]}
 

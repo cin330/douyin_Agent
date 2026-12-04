@@ -4,6 +4,7 @@
 - 私聊 short_id 缓存：有效就跳过「清缓存 → 重载页面」，失效自动重新获取
 - 增量采集：没有新消息时只拉 4 页就停
 - 会话过滤接受昵称列表（群聊名带逗号）
+- 默认不下载语音音频；要采的会话找齐了就不再滚动会话列表
 """
 import asyncio
 import importlib
@@ -240,3 +241,74 @@ def test_user_info_saves_login_account(ws):
     asyncio.run(s._extract_and_save_user_info(CONV_ID))
     assert json.loads(open(ws.OWNER_FILE, encoding="utf-8").read())["uid"] == "1001"
     s._db_conn.close()
+
+
+def test_voice_files_not_downloaded_by_default(ws, monkeypatch):
+    """本项目只用抖音自带的转写文字，语音音频默认不下载（原来每条语音同步下载一次）。"""
+    import urllib.request
+
+    calls = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"x" * 200
+
+    def fake_urlopen(req, **kwargs):
+        calls.append(req.full_url)
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    voice = {"msg_type": "other", "server_id": "7300000000000000001",
+             "content_json": json.dumps({"resource_url": {"url_list": ["https://example.com/v.mpeg"]},
+                                         "duration": 3000})}
+    asyncio.run(ws.WebChatScraper()._download_voice_files([dict(voice)]))
+    assert calls == []
+    # 显式打开时照旧下载（证明上面没下载不是因为假消息格式不对）
+    asyncio.run(ws.WebChatScraper(download_voices=True)._download_voice_files([dict(voice)]))
+    assert calls == ["https://example.com/v.mpeg"]
+
+
+class FakeListPage:
+    """虚拟滚动的会话列表：每次只渲染 10 个，往下滚一次露出后面 5 个。"""
+
+    def __init__(self, names: list[str]):
+        self.names, self.top, self.scrolls = names, 0, 0
+
+    async def evaluate(self, script, arg=None):
+        if "scrollTop += 400" in script:
+            if self.top + 10 >= len(self.names):
+                return True  # 到底了
+            self.top += 5
+            self.scrolls += 1
+            return False
+        if "scrollTop = 0" in script:
+            self.top = 0
+            return None
+        if "querySelectorAll" in script and "nickname" in script:
+            return [{"name": n, "nickname": n, "time": "", "preview": ""} for n in self.names[self.top:self.top + 10]]
+        return None
+
+
+def test_conv_list_stops_when_wanted_found(ws, no_sleep):
+    names = [f"小王{i}" for i in range(30)] + ["\xa0小李\xa0"]
+    s = ws.WebChatScraper()
+    s.page = FakeListPage(names)
+    # 要采的会话在第一屏：不用往下滚
+    convs = asyncio.run(s._load_all_conversations(wanted={"小王3"}))
+    assert s.page.scrolls == 0 and "小王3" in [c["nickname"] for c in convs]
+    # 在列表最后（名字带不间断空格，清理后再比）：照样滚到找着为止
+    s.page = FakeListPage(names)
+    convs = asyncio.run(s._load_all_conversations(wanted={"小王3", "小李"}))
+    assert [c["nickname"] for c in ws._filter_conversations(convs, ["小王3", "小李"])] == ["小王3", "小李"]
+    # 不指定会话（刷新会话列表）：读完整个列表
+    s.page = FakeListPage(names)
+    assert len(asyncio.run(s._load_all_conversations())) == len(names)
+    # 有一个找不到：也读完整个列表，不会提前停
+    s.page = FakeListPage(names)
+    assert len(asyncio.run(s._load_all_conversations(wanted={"小王3", "不存在"}))) == len(names)
