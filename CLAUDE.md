@@ -87,7 +87,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 程序文件 + 向量模型放进 `build/bundle`，再用 `installer/douyin-agent.iss`（Inno Setup，带 BOM 的 UTF-8）编译。
 装到 `%LOCALAPPDATA%\Programs\DouyinAgent`（不要管理员），数据在安装目录的 `data\`。桌面图标运行
 `python\pythonw.exe launcher.pyw` → `core/launcher.py`：不弹命令行窗口，已在运行就复用（`data/ui.json`），
-界面侧边栏有「退出程序」。安装包自带的模型在 `<安装目录>/models`，`embedder.model_cache_dir` 优先用它。
+界面侧边栏有「退出程序」。打开界面和年度报告一律用 `launcher.open_in_browser`（Windows 固定用 Edge，
+不用 `webbrowser.open`）：有人的默认浏览器画不出图表的柱子和格子，换 Edge 正常。安装包自带的模型在 `<安装目录>/models`，`embedder.model_cache_dir` 优先用它。
 构建脚本装依赖前会确认目标 Python 是打包目录里那个——曾经误把依赖装进 uv 自己的 Python。
 onnxruntime 依赖 `msvcp140*.dll`，Python 只带了 `vcruntime140*.dll`：构建脚本从本机 System32 复制 VC++ 运行库到
 `python\` 目录，扫描所有 dll/pyd 的导入表确认运行库齐全，冒烟测试再确认进程加载的是打包目录里那份。

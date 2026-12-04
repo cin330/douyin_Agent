@@ -1,7 +1,6 @@
 """我的记忆库：统计图表、个人画像（查看 / 编辑 / 生成）、年度报告、清空数据。"""
 import html
 import shutil
-import webbrowser
 from datetime import datetime
 
 import streamlit as st
@@ -126,7 +125,9 @@ with tab_report:
         c1.download_button("下载报告", report_file.read_bytes(), file_name=report_file.name, mime="text/html",
                            width="stretch")
         if c2.button("在浏览器中打开", width="stretch"):
-            webbrowser.open(report_file.as_uri())
+            from core.launcher import open_in_browser
+
+            open_in_browser(report_file.as_uri())
 
 # ---------- 清空数据 ----------
 st.divider()
