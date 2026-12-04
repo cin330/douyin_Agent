@@ -83,6 +83,37 @@ def test_chat_answers_with_sources(with_data):
     assert any(e.label.startswith("出处") for e in at.expander)
 
 
+def test_chat_shows_triggered_skills(with_data):
+    at = _app("views/chat.py")
+    at.chat_input[0].set_value("最近心情不好，我们约过去哪里爬山").run()
+    assert _errors(at) == []
+    assert any("用到的回答技能：先接住情绪" in c.value for c in at.caption)
+
+
+def test_chat_follow_up_gets_last_sources(with_data, monkeypatch):
+    import core.agent
+
+    seen = []
+    real_ask = core.agent.ask
+    monkeypatch.setattr(core.agent, "ask", lambda *a, **k: seen.append(k.get("last_sources")) or real_ask(*a, **k))
+    at = _app("views/chat.py")
+    at.chat_input[0].set_value("我们约过去哪里爬山").run()
+    at.chat_input[0].set_value("然后呢").run()
+    assert _errors(at) == []
+    first_ids = at.session_state["chat"][1]["ids"]
+    assert first_ids and seen == [None, first_ids]
+
+
+def test_chat_skill_switch_saves_config(with_data):
+    at = _app("views/chat.py")
+    assert at.checkbox(key="skill_empathy").value
+    at.checkbox(key="skill_empathy").uncheck().run()
+    assert _errors(at) == []
+    assert load_config(with_data).answer.disabled_skills == ["empathy"]
+    at.checkbox(key="skill_empathy").check().run()
+    assert load_config(with_data).answer.disabled_skills == []
+
+
 def test_sync_lists_conversations(with_data):
     conv = with_data.collector / "conversations.json"
     conv.write_text(json.dumps({"discovered_at": int(time.time()), "items": [

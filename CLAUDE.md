@@ -70,6 +70,15 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 **三层知识**：问答的 system prompt = 画像（`profiler.py` 生成的 `data/my_profile.md`）+ 统计卡片（`stats.py`，建库时存进 `meta.stats_card`）+ 检索片段。整体类问题靠统计卡片，具体事件靠片段。统计一律由代码计算，绝不让模型估算数字。`charts.py` 是不依赖图表库的 SVG 组件（配色按 dataviz 规范校验过），`report.py` 用它拼年度报告，界面也复用它。
 
+**回答技能与对话记忆**（2026-12-04，用户嫌回答太依赖检索、没人味、记不住上下文）：`answer_system.md` 只写底线——
+用户生活里的具体事实只能来自片段和画像，数字只用统计卡片；常识、建议、推测可以由模型补，但要让人听出是猜的。
+怎么说话由 `{skills}` 决定：`core/skills.py` 按问题挑 `prompts/skills/*.md`（YAML 头 `always` / `triggers` 正则 /
+`search` / `order`）拼进去；`data/skills/` 里的同名文件覆盖内置、`enabled: false` 关掉，界面「回答技能」可逐个关
+（`answer.disabled_skills`）；闲聊技能 `search: false`，命中时不检索。对话记忆：带最近 `answer.history_turns` 轮、
+总字数 `history_chars` 以内（`agent.trim_history`，会去掉历史回答里的 `[n]`，免得和这一轮的编号混淆）；追问时检索
+额外用「上一问 + 这一问」以 0.5 权重参与 RRF，并把上一轮回答引用过的片段（`cited_chunks`，最多 4 段）带上——
+真实数据上「她当时怎么回的」光靠检索和上一轮片段重合是 0/8。
+
 **「我」由 worker 导出时确定**（`core/collector/worker.py` 的 `resolve_owner`：采集时记下的登录账号 → 私聊会话 ID 里双方的交集 → 昵称等于会话名的是对方），不要用上游的 `_detect_owner`：只采一个私聊时它会把对方当成「我」。私聊里的抖音 AI 宠物等非真人发言导出成系统消息，导入时丢弃。
 
 **时间戳统一为秒**（`core.etl.normalize_ts` 兼容毫秒/微秒，Phase 1 创建）。私聊的 ChatLab 头部没有会话 ID，本项目自己的导出会额外写 `meta.convId`。

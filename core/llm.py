@@ -95,10 +95,11 @@ class LLMClient:
     def chat_json(self, messages: list[dict], **kw) -> dict:
         return parse_json(self.chat(messages, json_mode=True, **kw))
 
-    def stream(self, messages: list[dict], *, max_tokens: int | None = None) -> Iterator[str]:
+    def stream(self, messages: list[dict], *, max_tokens: int | None = None,
+               temperature: float | None = None) -> Iterator[str]:
         try:
             resp = self.client.chat.completions.create(
-                messages=messages, stream=True, **self._kwargs(max_tokens, False, None)
+                messages=messages, stream=True, **self._kwargs(max_tokens, False, temperature)
             )
             for chunk in resp:
                 if chunk.choices and chunk.choices[0].delta.content:

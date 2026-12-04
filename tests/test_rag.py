@@ -256,3 +256,69 @@ def test_build_summary_shows_slow_stages():
     slow = BuildReport(seconds=40, seconds_videos=25, seconds_embed=12).summary()
     assert "其中视频主题归类 25 秒，向量化 12 秒" in slow
     assert "其中" not in BuildReport(seconds=3).summary()
+
+
+# ---------- 对话记忆 ----------
+
+def test_trim_history_keeps_recent_turns_within_budget():
+    from core.agent import trim_history
+
+    hist = [(f"问题{i}", f"回答{i} [1][2]，电话 [手机号1]") for i in range(10)]
+    kept = trim_history(hist, turns=8, max_chars=10_000)
+    assert [q for q, _ in kept] == [f"问题{i}" for i in range(2, 10)]
+    assert kept[-1][1] == "回答9 ，电话 [手机号1]"  # 去掉旧片段编号，占位符保留
+    assert len(trim_history(hist, turns=8, max_chars=40)) == 2  # 超字数从最早的丢起
+    long = trim_history([("问", "答" * 500)], turns=8, max_chars=100)  # 只有一轮也太长：截断而不是丢掉
+    assert len(long) == 1 and len(long[0][1]) <= 100
+    assert trim_history(hist, turns=0, max_chars=10_000) == [] and trim_history(None, 8, 100) == []
+
+
+def test_ask_remembers_more_than_two_turns(chat):
+    emb = FakeEmbedder()
+    build(chat, _cfg(), llm=FakeLLM(), embedder=emb)
+    llm = FakeLLM()
+    hist = [(f"第{i}个问题", f"第{i}个回答 [3]") for i in range(1, 6)]
+    "".join(ask("那后来呢", paths=chat, cfg=_cfg(), llm=llm, embedder=emb, history=hist).stream)
+    msgs = llm.calls[-1]
+    assert len(msgs) == 1 + 5 * 2 + 1
+    assert msgs[1]["content"] == "第1个问题" and msgs[-2]["content"] == "第5个回答 "
+
+
+def test_follow_up_search_uses_previous_question(chat):
+    from core.retriever import rrf, search
+
+    assert rrf([["a", "b"], ["b"]], 60) == {"a": 1 / 61, "b": 1 / 62 + 1 / 61}
+    assert rrf([["a"], ["b"]], 60, [1.0, 0.5]) == {"a": 1 / 61, "b": 0.5 / 61}
+    emb = FakeEmbedder()
+    cfg = _cfg()
+    build(chat, cfg, llm=FakeLLM(), embedder=emb)
+    with db.session(chat) as conn:
+        hits = search(conn, emb, "她当时怎么说的", cfg.retrieval, k=1, context="周末去哪爬山")
+        assert hits and "香山" in hits[0].text
+        # 换了话题：这一句本身的结果排在前面，不会被上一个问题带跑
+        hits = search(conn, emb, "考试复习了吗", cfg.retrieval, k=1, context="周末去哪爬山")
+        assert hits and "考试" in hits[0].text
+
+
+def test_follow_up_carries_cited_chunks(chat):
+    from core.agent import cited_chunks
+
+    assert cited_chunks("见 [2][1]，还有 [2] 和 [9]、[手机号1]", ["a", "b", "c"]) == ["b", "a"]
+    assert cited_chunks("[1][2][3]", ["a", "b", "c"], limit=2) == ["a", "b"]
+    emb = FakeEmbedder()
+    cfg = _cfg()
+    cfg.retrieval.final_k = 1
+    build(chat, cfg, llm=FakeLLM(), embedder=emb)
+    with db.session(chat) as conn:
+        cat = next(r[0] for r in conn.execute("SELECT id, text FROM chunks") if "猫" in r[1])
+    hist = [("那只猫怎么样", "她说那只猫太胖了 [2]")]
+    ans = ask("下周三考试复习了吗", paths=chat, cfg=cfg, llm=FakeLLM(), embedder=emb, history=hist,
+              last_sources=["旧块", cat])
+    "".join(ans.stream)
+    ids = [h.chunk_id for h in ans.sources]
+    assert len(ids) == 2 and cat in ids  # 检索到的 1 段 + 上一轮引用的那段
+    # 换了联系人范围，上一轮的片段不在范围里就不带
+    ans = ask("下周三考试", contacts=["小王"], since=2_000_000_000, paths=chat, cfg=cfg, llm=FakeLLM(),
+              embedder=emb, history=hist, last_sources=["旧块", cat])
+    "".join(ans.stream)
+    assert ans.sources == []

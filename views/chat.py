@@ -1,9 +1,10 @@
-"""智能对话：带出处的问答、一键分析卡片、按我的语气回复。"""
+"""智能对话：带出处的问答、一键分析卡片、按我的语气回复、回答技能开关。"""
 from datetime import datetime, timedelta
 
 import streamlit as st
 
 from core import ui
+from core.config import save_config
 
 cfg = ui.config()
 info = ui.overview()
@@ -20,10 +21,35 @@ if not info["vectors"]:
     st.stop()
 
 # ---------- 筛选（作用于下面所有提问） ----------
-c1, c2, c3 = st.columns([3, 2, 1])
+c1, c2, c3, c4 = st.columns([3, 2, 1, 1], vertical_alignment="bottom")
 contacts = c1.multiselect("只看这些聊天对象（不选 = 全部）", info["contacts"], placeholder="全部聊天对象")
 period = c2.selectbox("时间范围", ["全部时间", "最近 7 天", "最近 30 天", "最近 90 天", "今年"])
 show_sources = c3.toggle("显示出处", value=True)
+
+
+def _toggle_skill(key: str) -> None:
+    c = ui.config()
+    off = [k for k in c.answer.disabled_skills if k != key]
+    if not st.session_state[f"skill_{key}"]:
+        off.append(key)
+    c.answer.disabled_skills = off
+    save_config(c, ui.paths())
+
+
+with c4.popover("回答技能", icon=":material/psychology:", width="stretch"):
+    from core.skills import load_skills
+
+    st.caption("回答技能决定 AI 怎么说话、怎么用聊天记录。标着「每次回答」的始终生效，其它的在问题里出现对应的词时才用。")
+    skill_errors: list[str] = []
+    for sk in load_skills(ui.paths(), skill_errors):
+        label = f"{sk.name}{'（自定义）' if sk.custom else ''}"
+        st.checkbox(label, value=sk.enabled and sk.key not in cfg.answer.disabled_skills, key=f"skill_{sk.key}",
+                    disabled=not sk.enabled, on_change=_toggle_skill, args=(sk.key,))
+        st.caption(f"{sk.description}（{sk.when if sk.enabled else '技能文件里写了 enabled: false'}）")
+    for err in skill_errors:
+        st.warning(f"这个技能文件没读进来：{err}")
+    st.caption(f"想自己加技能：在 `{ui.paths().skills}` 里放一个 .md 文件，格式照着内置技能（安装目录下的 "
+               "`prompts/skills/`）写；文件名和内置技能相同就会替换它。")
 now = datetime.now()
 since = {
     "最近 7 天": now - timedelta(days=7), "最近 30 天": now - timedelta(days=30),
@@ -52,6 +78,11 @@ st.session_state.setdefault("chat", [])
 history = st.session_state["chat"]
 
 
+def render_skills(names) -> None:
+    if names:
+        st.caption(f"用到的回答技能：{'、'.join(names)}")
+
+
 def render_sources(sources) -> None:
     if not (show_sources and sources):
         return
@@ -64,6 +95,7 @@ def render_sources(sources) -> None:
 for msg in history:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
+        render_skills(msg.get("skills"))
         render_sources(msg.get("sources"))
 if not history:
     st.caption("试试问：「我和某某最近在聊什么？」「我们聊过去哪里玩吗？」「我平时喜欢分享什么视频？」")
@@ -81,8 +113,10 @@ def answer(question: str, label: str | None = None) -> None:
         placeholder = st.empty()
         pairs = [(a["content"], b["content"]) for a, b in zip(history[:-1:2], history[1::2], strict=False)
                  if a["role"] == "user" and b["role"] == "assistant"]
+        last = history[-2] if len(history) >= 2 and history[-2]["role"] == "assistant" else {}
         try:
-            ans = ask(question, contacts=contacts or None, since=since_ts, history=pairs)
+            ans = ask(question, contacts=contacts or None, since=since_ts, history=pairs,
+                      last_sources=last.get("ids"))
             if ans.note:
                 st.caption(f"⚠️ {ans.note}")
             text = ui.stream_markdown(placeholder, ans.stream)
@@ -91,8 +125,11 @@ def answer(question: str, label: str | None = None) -> None:
             history.pop()
             return
         sources = [{"head": h.text.split("\n", 1)[0], "body": h.text.split("\n", 1)[-1]} for h in ans.sources]
+        skills = [s.name for s in ans.skills if not s.always]  # 每次都用的技能就不提了
+        render_skills(skills)
         render_sources(sources)
-    history.append({"role": "assistant", "content": text, "sources": sources})
+    history.append({"role": "assistant", "content": text, "sources": sources, "skills": skills,
+                    "ids": [h.chunk_id for h in ans.sources]})
 
 
 if style_mode:
@@ -126,4 +163,5 @@ if history:
     if c1.button("清空对话", width="stretch"):
         st.session_state["chat"] = []
         st.rerun()
-    st.caption(f"提问范围：{'、'.join(contacts) if contacts else '全部聊天对象'} · {period}")
+    st.caption(f"提问范围：{'、'.join(contacts) if contacts else '全部聊天对象'} · {period}"
+               f" · AI 记得最近 {cfg.answer.history_turns} 轮对话")

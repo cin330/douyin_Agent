@@ -58,6 +58,11 @@ class Paths:
     def eval(self) -> Path:
         return self.data / "eval"
 
+    @property
+    def skills(self) -> Path:
+        """用户自己写的回答技能（core/skills.py），同名覆盖内置技能。"""
+        return self.data / "skills"
+
     def ensure(self) -> Paths:
         for p in (self.data, self.raw_jsonl, self.logs, self.collector):
             p.mkdir(parents=True, exist_ok=True)
@@ -107,6 +112,16 @@ class RetrievalConfig(BaseModel):
     rrf_k: int = 60
 
 
+class AnswerConfig(BaseModel):
+    # 问答和「按我的语气回复」的随机程度：高一点说话更自然、更有变化，太高容易说胡话
+    temperature: float = 0.7
+    # 关掉的回答技能（技能文件名，不带 .md），在「智能对话」页的「回答技能」里勾选
+    disabled_skills: list[str] = Field(default_factory=list)
+    # 对话记忆：最多带上最近几轮问答，总字数不超过 history_chars（太长的先丢最早的）
+    history_turns: int = 8
+    history_chars: int = 8000
+
+
 class ProfileConfig(BaseModel):
     top_contacts: int = 20
     window_chars: int = 12000
@@ -128,6 +143,7 @@ class AppConfig(BaseModel):
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     chunk: ChunkConfig = Field(default_factory=ChunkConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
+    answer: AnswerConfig = Field(default_factory=AnswerConfig)
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     collector: CollectorConfig = Field(default_factory=CollectorConfig)
