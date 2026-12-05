@@ -121,3 +121,38 @@ def test_clean_env_survives_bad_pythonhome(tmp_path):
     assert broken.returncode != 0  # 隐患确实存在
     fixed = subprocess.run([sys.executable, "-c", "import json"], env=launcher.clean_env(bad), capture_output=True)
     assert fixed.returncode == 0, fixed.stderr
+
+
+def test_open_in_browser_prefers_edge(monkeypatch):
+    """界面和报告固定用 Edge 打开：有的电脑的默认浏览器画不出图表里的柱子和格子。"""
+    started, fallback = [], []
+    monkeypatch.setattr(launcher.webbrowser, "open", fallback.append)
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+
+    monkeypatch.setattr(launcher, "edge_exe", lambda: r"C:\Edge\msedge.exe")
+    launcher.open_in_browser("http://localhost:8501")
+    assert started == [[r"C:\Edge\msedge.exe", "http://localhost:8501"]] and fallback == []
+
+    # 没有 Edge（或不是 Windows）：用默认浏览器
+    monkeypatch.setattr(launcher, "edge_exe", lambda: None)
+    launcher.open_in_browser("http://localhost:8502")
+    assert fallback == ["http://localhost:8502"]
+
+
+def test_open_in_browser_falls_back_when_edge_fails(monkeypatch):
+    fallback = []
+    monkeypatch.setattr(launcher.webbrowser, "open", fallback.append)
+    monkeypatch.setattr(launcher, "edge_exe", lambda: r"C:\不存在\msedge.exe")
+
+    def broken(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", broken)
+    launcher.open_in_browser("http://localhost:8501")
+    assert fallback == ["http://localhost:8501"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 找 Edge")
+def test_edge_exe_found_on_windows():
+    path = launcher.edge_exe()
+    assert path and path.lower().endswith("msedge.exe") and os.path.isfile(path)

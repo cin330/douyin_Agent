@@ -414,9 +414,9 @@ def report(
     out = write(s, paths, story)
     typer.echo(f"✅ 报告已生成：{out}")
     if open_browser:
-        import webbrowser
+        from core.launcher import open_in_browser
 
-        webbrowser.open(out.as_uri())
+        open_in_browser(out.as_uri())
 
 
 @app.command()

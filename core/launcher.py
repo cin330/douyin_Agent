@@ -3,6 +3,7 @@
 由安装目录里的 `python\\pythonw.exe launcher.pyw` 运行（见 installer/douyin-agent.iss）：
 
 - 已经在运行（或正在启动）就直接打开那个，不会再起第二个；
+- Windows 上用 Edge 打开界面，不用默认浏览器（见 open_in_browser）；
 - 启动期间显示一个小窗口「正在启动……」，就绪后自动打开浏览器、关掉小窗口；
 - 界面服务是独立的后台进程，启动器退出后继续运行；在界面侧边栏点「退出程序」结束；
 - 启动失败时弹窗说明原因，日志在 data/logs/ui.log。
@@ -140,6 +141,45 @@ def start_server(paths: Paths, port: int) -> subprocess.Popen:
         )
 
 
+def edge_exe() -> str | None:
+    """系统里的 Edge（Windows 10/11 自带）；不是 Windows 或找不到时返回 None。"""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe") as key:
+                path = str(winreg.QueryValue(key, None)).strip().strip('"')
+        except OSError:
+            continue
+        if path and Path(path).is_file():
+            return path
+    for var in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(var)
+        if base and (path := Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe").is_file():
+            return str(path)
+    return None
+
+
+def open_in_browser(target: str) -> None:
+    """打开界面或年度报告：Windows 上固定用 Edge，找不到 Edge 或不是 Windows 才用默认浏览器。
+
+    不用默认浏览器：有的电脑的默认浏览器显示不出图表里的柱子和格子（坐标轴和文字都在），
+    同一个页面在 Edge 里正常（2026-12 实际遇到）。Windows 10/11 都自带 Edge，采集本来也用它，
+    固定用它，所有人看到的界面都一样。
+    """
+    edge = edge_exe()
+    if edge:
+        try:
+            subprocess.Popen([edge, target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True)
+            return
+        except OSError:
+            pass
+    webbrowser.open(target)
+
+
 def log_tail(paths: Paths, lines: int = 12) -> str:
     try:
         text = log_file(paths).read_text(encoding="utf-8", errors="replace")
@@ -245,7 +285,7 @@ def main() -> int:
         _message_box(f"启动失败：{e}")
         return 1
     if status == "ready":
-        webbrowser.open(url(startup.port))
+        open_in_browser(url(startup.port))
         return 0
     if status == "failed":
         _message_box(startup.error)
