@@ -85,38 +85,77 @@ def current(paths: Paths | None = None) -> Task | None:
     return task if task and task.running else None
 
 
-def log_tail(task_id: str, lines: int = 12, paths: Paths | None = None) -> list[str]:
+def _read_log(task_id: str, paths: Paths | None) -> list[str]:
     try:
         text = (_dir(paths or get_paths()) / f"{task_id}.log").read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
-    out = [ln for ln in text.splitlines() if ln.strip() and "warning" not in ln.lower()]
+    return text.splitlines()
+
+
+def _tail(all_lines: list[str], lines: int) -> list[str]:
+    out = [ln for ln in all_lines if ln.strip() and "warning" not in ln.lower()]
     return out[-lines:]
 
 
-def hints(task_id: str, paths: Paths | None = None) -> list[str]:
-    """任务日志里所有「💡 」开头的中文提示（见 core/collector/errors.py），去重、保持顺序。"""
+def _hints(all_lines: list[str]) -> list[str]:
     from core.collector.errors import HINT_PREFIX
 
-    try:
-        text = (_dir(paths or get_paths()) / f"{task_id}.log").read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return []
-    found = [ln[len(HINT_PREFIX):].strip() for ln in text.splitlines() if ln.startswith(HINT_PREFIX)]
+    found = [ln[len(HINT_PREFIX):].strip() for ln in all_lines if ln.startswith(HINT_PREFIX)]
     return list(dict.fromkeys(found))
 
 
-def progress(task_id: str, paths: Paths | None = None) -> float | None:
-    """从日志最后一个「已完成/总数」估算进度。"""
-    for line in reversed(log_tail(task_id, 40, paths)):
+def _progress(all_lines: list[str]) -> float | None:
+    for line in reversed(_tail(all_lines, 40)):
         m = _PROGRESS_RE.search(line)
         if m and int(m.group(2)) > 0:
             return min(int(m.group(1)) / int(m.group(2)), 1.0)
     return None
 
 
+def log_tail(task_id: str, lines: int = 12, paths: Paths | None = None) -> list[str]:
+    return _tail(_read_log(task_id, paths), lines)
+
+
+def hints(task_id: str, paths: Paths | None = None) -> list[str]:
+    """任务日志里所有「💡 」开头的中文提示（见 core/collector/errors.py），去重、保持顺序。"""
+    return _hints(_read_log(task_id, paths))
+
+
+def progress(task_id: str, paths: Paths | None = None) -> float | None:
+    """从日志最后一个「已完成/总数」估算进度。"""
+    return _progress(_read_log(task_id, paths))
+
+
+@dataclass
+class LogView:
+    tail: list[str]
+    progress: float | None
+    hints: list[str]
+
+
+def log_view(task_id: str, lines: int = 12, paths: Paths | None = None) -> LogView:
+    """界面每秒刷新一次任务面板：日志只读一遍，同时算出末尾几行、进度和中文提示。"""
+    all_lines = _read_log(task_id, paths)
+    return LogView(_tail(all_lines, lines), _progress(all_lines), _hints(all_lines))
+
+
 class TaskBusy(RuntimeError):
     pass
+
+
+KEEP_TASKS = 50  # 界面每次刷新都要扫一遍任务目录，旧任务的记录只留最近这么多个
+
+
+def _prune(paths: Paths, keep: int = KEEP_TASKS) -> None:
+    """删掉较早任务的状态、日志和取消标记（只在没有任务运行时调用，见 start()）。"""
+    files = sorted(_dir(paths).glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in files[keep:]:
+        for f in (old, old.with_suffix(".log"), old.with_suffix(".cancel")):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:  # Windows 上文件被占用就下次再删
+                pass
 
 
 def cancel_file(task_id: str, paths: Paths | None = None) -> Path:
@@ -142,6 +181,7 @@ def start(title: str, steps: list[list[str]], paths: Paths | None = None) -> Tas
     running = current(paths)
     if running:
         raise TaskBusy(f"「{running.title}」还在进行中，请等它完成")
+    _prune(paths)
     task = Task(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6], title=title, steps=steps)
     _save(task, paths)
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}

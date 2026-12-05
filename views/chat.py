@@ -36,7 +36,8 @@ def _toggle_skill(key: str) -> None:
     save_config(c, ui.paths())
 
 
-with c4.popover("回答技能", icon=":material/psychology:", width="stretch"):
+@st.fragment  # 开关技能只重跑弹出框，不用把整段对话重画一遍
+def skills_panel() -> None:
     from core.skills import load_skills
 
     st.caption("回答技能决定 AI 怎么说话、怎么用聊天记录。标着「每次回答」的始终生效，其它的在问题里出现对应的词时才用。")
@@ -50,6 +51,10 @@ with c4.popover("回答技能", icon=":material/psychology:", width="stretch"):
         st.warning(f"这个技能文件没读进来：{err}")
     st.caption(f"想自己加技能：在 `{ui.paths().skills}` 里放一个 .md 文件，格式照着内置技能（安装目录下的 "
                "`prompts/skills/`）写；文件名和内置技能相同就会替换它。")
+
+
+with c4.popover("回答技能", icon=":material/psychology:", width="stretch"):
+    skills_panel()
 now = datetime.now()
 since = {
     "最近 7 天": now - timedelta(days=7), "最近 30 天": now - timedelta(days=30),
@@ -134,7 +139,8 @@ def answer(question: str, label: str | None = None) -> None:
     chatlog.save(history, ui.paths())
 
 
-if style_mode:
+@st.fragment  # 选人、输入、生成都只重跑这一块，不用把整段对话重画一遍
+def style_reply() -> None:
     with st.container(border=True):
         st.markdown("**按我的语气回复**：参考你平时发给这个人的消息，给出 3 条候选回复。")
         c1, c2 = st.columns([1, 3])
@@ -154,6 +160,15 @@ if style_mode:
             except LLMError as e:
                 placeholder.error(str(e))
 
+
+def _clear_chat() -> None:
+    st.session_state["chat"] = []  # 回调在页面重跑之前执行：点一次只刷新一次
+    chatlog.clear(ui.paths())
+
+
+if style_mode:
+    style_reply()
+
 question = st.chat_input("问问你的聊天记录……")
 if card_question:
     answer(card_question)
@@ -162,9 +177,6 @@ elif question:
 
 if history:
     c1, _ = st.columns([1, 5])
-    if c1.button("清空对话", width="stretch"):
-        st.session_state["chat"] = []
-        chatlog.clear(ui.paths())
-        st.rerun()
+    c1.button("清空对话", width="stretch", on_click=_clear_chat)
     st.caption(f"提问范围：{'、'.join(contacts) if contacts else '全部聊天对象'} · {period}"
                f" · AI 记得最近 {cfg.answer.history_turns} 轮对话 · 对话保存在本机，刷新后还在")

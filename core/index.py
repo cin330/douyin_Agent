@@ -86,6 +86,10 @@ class VectorStore:
             _cache[key] = (version, ids, mat)
             return ids, mat
 
+    def preload(self) -> int:
+        """提前把整库向量读进内存（界面启动时在后台调用），第一次提问就不用等。返回向量个数。"""
+        return len(self._matrix()[0])
+
     def search(self, query_vec, k: int, allowed: set[str] | None = None) -> list[tuple[str, float]]:
         """余弦相似度 Top-K；allowed 不为 None 时只在这些 chunk_id 里找（联系人、时间过滤）。"""
         ids, mat = self._matrix()

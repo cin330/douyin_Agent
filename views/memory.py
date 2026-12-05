@@ -86,7 +86,11 @@ with tab_expr:
         ui.chart(f"<style>{CHIP_CSS}</style><figure class='viz-card'><h3>你的高频词</h3>"
                  "<p class='viz-sub'>只统计你自己发的文字</p>" + chips(s["words_top"]) + "</figure>")
 
-with tab_profile:
+# 下面三块里的开关、输入框、按钮只影响自己那一块：放进 fragment，点了不用把整页图表重新发一遍
+
+
+@st.fragment
+def profile_section() -> None:
     st.caption("AI 根据你的聊天记录总结的画像，问答时会参考它。可以直接修改；「手动补充」一节在重新生成时会保留。")
     if paths.profile.exists():
         text = paths.profile.read_text(encoding="utf-8")
@@ -94,23 +98,23 @@ with tab_profile:
             edited = st.text_area("my_profile.md", text, height=500, label_visibility="collapsed")
             if st.button("保存修改", type="primary"):
                 paths.profile.write_text(edited, encoding="utf-8")
-                st.toast("已保存")
-                st.rerun()
+                st.toast("已保存")  # 不用重跑：输入框里就是刚保存的内容
         else:
             with st.container(border=True):
                 st.markdown(text)
     else:
         st.info("还没有生成画像。")
-    from core.profiler import estimate
 
     with st.expander("生成 / 更新画像", expanded=not paths.profile.exists()):
-        st.text(estimate(paths, cfg).summary())
+        st.text(ui.profile_estimate())
         if not cfg.llm_ready:
             st.warning("需要先在「初始配置」填写大模型 API Key。")
         elif st.button("开始生成", type="primary"):
             ui.start_task("生成个人画像", [["profile"]])
 
-with tab_report:
+
+@st.fragment
+def report_section() -> None:
     st.caption("年度报告是一个独立的网页文件，包含上面所有图表和一段 AI 年度寄语（只把统计数字发给 AI）。")
     years = info["years"] or [datetime.now().year]
     c1, c2 = st.columns([1, 2])
@@ -122,16 +126,17 @@ with tab_report:
     if report_file.exists():
         st.caption(f"上次生成：{datetime.fromtimestamp(report_file.stat().st_mtime):%Y-%m-%d %H:%M}")
         c1, c2, _ = st.columns([1, 1, 3])
-        c1.download_button("下载报告", report_file.read_bytes(), file_name=report_file.name, mime="text/html",
-                           width="stretch")
+        # 点下载时才读文件；下载不需要刷新页面
+        c1.download_button("下载报告", report_file.read_bytes, file_name=report_file.name, mime="text/html",
+                           width="stretch", on_click="ignore")
         if c2.button("在浏览器中打开", width="stretch"):
             from core.launcher import open_in_browser
 
             open_in_browser(report_file.as_uri())
 
-# ---------- 清空数据 ----------
-st.divider()
-with st.expander("⚠️ 清空数据"):
+
+@st.fragment
+def clear_section() -> None:
     st.write("删除本机上导入的聊天记录、知识库、画像和报告。API Key 等设置和已下载的模型会保留。")
     logout = st.checkbox("同时退出抖音登录（删除浏览器登录状态）")
     confirm = st.text_input("输入「删除」两个字确认")
@@ -153,4 +158,16 @@ with st.expander("⚠️ 清空数据"):
             st.cache_data.clear()
             st.session_state.pop("chat", None)  # 「智能对话」里还显示着的对话也清掉
             st.success("已删除。")
-            st.rerun()
+            st.rerun()  # 整页刷新：图表、侧边栏的数字都要清掉
+
+
+with tab_profile:
+    profile_section()
+
+with tab_report:
+    report_section()
+
+# ---------- 清空数据 ----------
+st.divider()
+with st.expander("⚠️ 清空数据"):
+    clear_section()

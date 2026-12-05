@@ -30,10 +30,6 @@ for col, (i, (label, done, hint)) in zip(cols, enumerate(steps, 1), strict=True)
         st.markdown(f"{'✅' if done else '⬜'} **{i}. {label}**")
         st.caption("已完成" if done else hint)
 
-# ---------- 大模型 ----------
-st.subheader("大模型")
-st.caption("用来回答问题、归类视频主题、生成画像。聊天内容发出前会把手机号、链接等隐私信息替换成占位符。")
-
 
 def _preset():
     return next((p for p in PRESETS if p.name == st.session_state["preset"]), None)
@@ -55,86 +51,6 @@ def _llm_cfg():
     new.llm.base_url = normalize_base_url(st.session_state["base_url"])
     new.llm.model = st.session_state["model"].strip()
     new.llm.api_key = st.session_state["api_key"].strip()
-    return new
-
-
-# 获取模型列表、测试连接时自动纠正过的地址：输入框画出来之前才能改它的值，所以存下来、刷新一次再填
-if (fixed_url := st.session_state.pop("fixed_base_url", None)) is not None:
-    st.session_state["base_url"] = fixed_url
-current = preset_for(cfg.llm.base_url)
-st.session_state.setdefault("preset", current.name if current else CUSTOM)
-st.session_state.setdefault("base_url", cfg.llm.base_url)
-st.session_state.setdefault("model", cfg.llm.model)
-st.session_state.setdefault("api_key", cfg.llm.api_key)
-st.selectbox("服务商", NAMES, key="preset", on_change=_apply_preset)
-if p := _preset():
-    st.caption((f"{p.note}。" if p.note else "") + f"Key 在 [{p.site}]({p.site}) 申请。")
-else:
-    st.caption(CUSTOM_NOTE)
-c1, c2 = st.columns(2)
-c1.text_input("接口地址（base_url）", key="base_url", placeholder="https://example.com/v1")
-c2.text_input("模型名", key="model", placeholder="可以点「获取模型列表」挑一个")
-st.text_input("API Key", key="api_key", type="password", help="只保存在本机 data/config.yaml，不会上传到任何地方")
-
-if st.button("获取模型列表", disabled=not st.session_state["base_url"].strip()):
-    from core.llm import LLMError
-    from core.providers import find_models
-
-    with st.spinner("正在获取……"):
-        try:
-            url, models = find_models(st.session_state["base_url"], st.session_state["api_key"].strip())
-        except LLMError as e:
-            st.session_state.pop("models", None)
-            st.error(str(e))
-        else:
-            st.session_state["models"] = models
-            note = f"找到 {len(models)} 个模型，在下面选一个"
-            if url != normalize_base_url(st.session_state["base_url"]):
-                st.session_state["fixed_base_url"] = url
-                note += f"；接口地址已自动改成 {url}"
-            st.session_state["models_note"] = note
-            st.rerun()
-if note := st.session_state.pop("models_note", None):
-    st.success(note)
-if models := st.session_state.get("models"):
-    st.selectbox(f"从列表里选模型（共 {len(models)} 个，可以输入文字搜索）", models, index=None, key="model_pick",
-                 on_change=_pick_model, placeholder="选好会自动填进上面的「模型名」")
-with st.expander("高级"):
-    concurrency = st.number_input(
-        "同时请求数", min_value=1, max_value=16, value=cfg.llm.max_concurrency,
-        help="建库归类视频、生成画像时同时发几个请求。用中转站或免费额度时如果报「请求太频繁」，就调小")
-
-# ---------- 向量模型 ----------
-st.subheader("向量模型")
-local = st.radio(
-    "把聊天内容转成向量（用于按意思检索）",
-    ["本地模型（推荐：免费，聊天内容不出电脑）", "在线 API（OpenAI 兼容的 embeddings 接口）"],
-    index=0 if cfg.embedding.provider == "local" else 1,
-)
-if local.startswith("本地"):
-    downloaded = paths.models.exists() and any(paths.models.iterdir())
-    st.caption(f"模型 {cfg.embedding.local_model}，约 90MB，" + ("已下载。" if downloaded else "第一次建库时自动下载。"))
-    emb_url, emb_model, emb_key = cfg.embedding.base_url, cfg.embedding.model, cfg.embedding.api_key
-else:
-    c1, c2 = st.columns(2)
-    emb_url = c1.text_input("Embedding 接口地址", value=cfg.embedding.base_url)
-    emb_model = c2.text_input("Embedding 模型名", value=cfg.embedding.model)
-    emb_key = st.text_input("Embedding API Key", value=cfg.embedding.api_key, type="password")
-    st.caption("⚠️ 换向量模型后需要重建知识库。")
-
-# ---------- 隐私 ----------
-st.subheader("隐私")
-masking = st.toggle("发给大模型前脱敏（手机号、身份证、银行卡、邮箱、链接、微信号）", value=cfg.privacy.masking)
-groups = st.toggle("把群聊也纳入知识库和画像", value=cfg.privacy.include_groups,
-                   help="群聊噪音多，也涉及群里其他人的隐私，默认不纳入")
-
-
-def _collect():
-    new = _llm_cfg()
-    new.llm.max_concurrency = int(concurrency)
-    new.embedding.provider = "local" if local.startswith("本地") else "api"
-    new.embedding.base_url, new.embedding.model, new.embedding.api_key = emb_url.strip(), emb_model.strip(), emb_key.strip()
-    new.privacy.masking, new.privacy.include_groups = masking, groups
     return new
 
 
@@ -167,24 +83,110 @@ def _test_connection(new) -> str:
     return note + "。记得点「保存」"
 
 
-c1, c2, _ = st.columns([1, 1, 4])
-if c1.button("保存", type="primary", width="stretch"):
-    save_config(_collect(), paths)
-    st.toast("已保存")
-    st.rerun()
-if c2.button("测试连接", width="stretch"):
-    from core.llm import LLMError
-
-    new = _collect()
-    if not new.llm.model:
-        st.error("请先填写模型名，或点「获取模型列表」挑一个")
+@st.fragment  # 填表、切换选项、获取模型列表、测试连接都只重跑表单这一块；保存后再整页刷新（进度清单、侧边栏要更新）
+def config_form() -> None:
+    # ---------- 大模型 ----------
+    st.subheader("大模型")
+    st.caption("用来回答问题、归类视频主题、生成画像。聊天内容发出前会把手机号、链接等隐私信息替换成占位符。")
+    # 获取模型列表、测试连接时自动纠正过的地址：输入框画出来之前才能改它的值，所以存下来、刷新一次再填
+    if (fixed_url := st.session_state.pop("fixed_base_url", None)) is not None:
+        st.session_state["base_url"] = fixed_url
+    current = preset_for(cfg.llm.base_url)
+    st.session_state.setdefault("preset", current.name if current else CUSTOM)
+    st.session_state.setdefault("base_url", cfg.llm.base_url)
+    st.session_state.setdefault("model", cfg.llm.model)
+    st.session_state.setdefault("api_key", cfg.llm.api_key)
+    st.selectbox("服务商", NAMES, key="preset", on_change=_apply_preset)
+    if p := _preset():
+        st.caption((f"{p.note}。" if p.note else "") + f"Key 在 [{p.site}]({p.site}) 申请。")
     else:
-        with st.spinner("正在连接……"):
+        st.caption(CUSTOM_NOTE)
+    c1, c2 = st.columns(2)
+    c1.text_input("接口地址（base_url）", key="base_url", placeholder="https://example.com/v1")
+    c2.text_input("模型名", key="model", placeholder="可以点「获取模型列表」挑一个")
+    st.text_input("API Key", key="api_key", type="password", help="只保存在本机 data/config.yaml，不会上传到任何地方")
+
+    if st.button("获取模型列表", disabled=not st.session_state["base_url"].strip()):
+        from core.llm import LLMError
+        from core.providers import find_models
+
+        with st.spinner("正在获取……"):
             try:
-                st.session_state["test_note"] = _test_connection(new)
+                url, models = find_models(st.session_state["base_url"], st.session_state["api_key"].strip())
             except LLMError as e:
+                st.session_state.pop("models", None)
                 st.error(str(e))
             else:
+                st.session_state["models"] = models
+                note = f"找到 {len(models)} 个模型，在下面选一个"
+                if url != normalize_base_url(st.session_state["base_url"]):
+                    st.session_state["fixed_base_url"] = url
+                    note += f"；接口地址已自动改成 {url}"
+                st.session_state["models_note"] = note
                 st.rerun()
-if note := st.session_state.pop("test_note", None):
-    st.success(note)
+    if note := st.session_state.pop("models_note", None):
+        st.success(note)
+    if models := st.session_state.get("models"):
+        st.selectbox(f"从列表里选模型（共 {len(models)} 个，可以输入文字搜索）", models, index=None, key="model_pick",
+                     on_change=_pick_model, placeholder="选好会自动填进上面的「模型名」")
+    with st.expander("高级"):
+        concurrency = st.number_input(
+            "同时请求数", min_value=1, max_value=16, value=cfg.llm.max_concurrency,
+            help="建库归类视频、生成画像时同时发几个请求。用中转站或免费额度时如果报「请求太频繁」，就调小")
+
+    # ---------- 向量模型 ----------
+    st.subheader("向量模型")
+    local = st.radio(
+        "把聊天内容转成向量（用于按意思检索）",
+        ["本地模型（推荐：免费，聊天内容不出电脑）", "在线 API（OpenAI 兼容的 embeddings 接口）"],
+        index=0 if cfg.embedding.provider == "local" else 1,
+    )
+    if local.startswith("本地"):
+        downloaded = paths.models.exists() and any(paths.models.iterdir())
+        st.caption(f"模型 {cfg.embedding.local_model}，约 90MB，" + ("已下载。" if downloaded else "第一次建库时自动下载。"))
+        emb_url, emb_model, emb_key = cfg.embedding.base_url, cfg.embedding.model, cfg.embedding.api_key
+    else:
+        c1, c2 = st.columns(2)
+        emb_url = c1.text_input("Embedding 接口地址", value=cfg.embedding.base_url)
+        emb_model = c2.text_input("Embedding 模型名", value=cfg.embedding.model)
+        emb_key = st.text_input("Embedding API Key", value=cfg.embedding.api_key, type="password")
+        st.caption("⚠️ 换向量模型后需要重建知识库。")
+
+    # ---------- 隐私 ----------
+    st.subheader("隐私")
+    masking = st.toggle("发给大模型前脱敏（手机号、身份证、银行卡、邮箱、链接、微信号）", value=cfg.privacy.masking)
+    groups = st.toggle("把群聊也纳入知识库和画像", value=cfg.privacy.include_groups,
+                       help="群聊噪音多，也涉及群里其他人的隐私，默认不纳入")
+
+    def _collect():
+        new = _llm_cfg()
+        new.llm.max_concurrency = int(concurrency)
+        new.embedding.provider = "local" if local.startswith("本地") else "api"
+        new.embedding.base_url, new.embedding.model, new.embedding.api_key = emb_url.strip(), emb_model.strip(), emb_key.strip()
+        new.privacy.masking, new.privacy.include_groups = masking, groups
+        return new
+
+    c1, c2, _ = st.columns([1, 1, 4])
+    if c1.button("保存", type="primary", width="stretch"):
+        save_config(_collect(), paths)
+        st.toast("已保存")
+        st.rerun()
+    if c2.button("测试连接", width="stretch"):
+        from core.llm import LLMError
+
+        new = _collect()
+        if not new.llm.model:
+            st.error("请先填写模型名，或点「获取模型列表」挑一个")
+        else:
+            with st.spinner("正在连接……"):
+                try:
+                    st.session_state["test_note"] = _test_connection(new)
+                except LLMError as e:
+                    st.error(str(e))
+                else:
+                    st.rerun()
+    if note := st.session_state.pop("test_note", None):
+        st.success(note)
+
+
+config_form()

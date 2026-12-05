@@ -8,10 +8,12 @@ from core import tasks, ui
 from core.launcher import LAUNCHER_ENV
 
 st.set_page_config(page_title="抖音记忆助手", page_icon="💬", layout="wide")
+ui.global_style()
 
 cfg = ui.config()
 info = ui.overview()
 ready = cfg.llm_ready and info["vectors"] > 0
+ui.warm_up(info["vectors"] > 0)
 
 pages = [
     st.Page("views/setup.py", title="初始配置", icon=":material/settings:", default=not ready),

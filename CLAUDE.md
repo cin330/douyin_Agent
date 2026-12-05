@@ -101,6 +101,11 @@ onnxruntime 依赖 `msvcp140*.dll`，Python 只带了 `vcruntime140*.dll`：构�
 
 - **Streamlit 界面不能触发 pyarrow / pandas。** 这几个包（加 pydeck、altair）被 `pyproject.toml` 的 `override-dependencies` 去掉了（省约 270MB）。因此：不用 `st.write_stream`（流式输出用 `core.ui.stream_markdown`），`st.write` 只传字符串；不用 `st.dataframe` / `st.table` / `st.*_chart` / `st.map` 等（图表用 `core.ui` 的 HTML 组件）；`st.fragment(run_every=...)` 写数字不写 `"5s"`。`tests/test_streamlit_rules.py` 会扫描 `app.py`、`core/ui.py`、`views/*.py` 并检查这些包没被装回来。
 - **图表用 `core.ui.chart()` 嵌入**（内部是 `st.markdown(unsafe_allow_html=True)`），不能用 `st.html`：它会把 SVG 过滤掉。页面目录必须叫 `views/` 而不是 `pages/`，否则会触发 Streamlit 旧式多页面、和 `st.navigation` 冲突。界面里的耗时操作一律通过 `core.tasks.start()` 放进子进程。
+- **界面流畅度**（2026-12-04）：只影响页面一小块的控件（开关、输入框、多选、单独的按钮）放进 `@st.fragment`，点了只重跑那一块；
+  fragment 里启动任务照常用 `ui.start_task`（它的 `st.rerun()` 是整页刷新，顶部任务面板才会出现），不要用 `st.rerun(scope="fragment")`
+  （碰上整页重跑时会报错）。点完只改 session_state 的按钮用 `on_click` 回调，不要「改完再 `st.rerun()`」跑两遍；下载按钮用 `on_click="ignore"`。
+  `app.py` 每次运行调用 `ui.global_style()`（重跑 0.8 秒后才变淡，快操作不闪灰）和 `ui.warm_up()`（后台线程预加载分词词典、openai、
+  向量模型和向量矩阵，服务进程多占约 170MB）；测试里由 `tests/conftest.py` 设置 `DOUYIN_AGENT_NO_WARMUP` 关掉预热。
 - **任务可以取消**（`tasks.cancel()` 创建 `<id>.cancel`，执行器把路径放进环境变量 `DOUYIN_AGENT_CANCEL_FILE`）：采集类步骤（`tasks.CANCEL_GRACE`）先等它自己停——worker 的 `guard_page` 在每次 `page.evaluate` 时检查，抛出继承 BaseException 的 `Cancelled`（上游到处 `except Exception`，普通异常会被吞掉），途中的 finally 会把全量采集拉到一半的会话的旧消息合并回去；超时或其它步骤直接结束整个进程树。**不要硬杀正在全量采集的 worker**，会丢历史。
 - **不要引入 chromadb 等重依赖**；新增依赖前考虑体积（PLAN 3.1）。
 - **Windows 兼容**：所有 `open()` / `read_text()` / `write_text()` 显式写 `encoding="utf-8"`（Windows CI 故意不设 `PYTHONUTF8`，漏写会挂）；路径用 `pathlib`；Windows 上删不掉打开中的 SQLite 文件，清空数据前先关连接（用 `core.db.session()`）。
