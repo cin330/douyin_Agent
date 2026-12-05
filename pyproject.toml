@@ -1,6 +1,6 @@
 [project]
 name = "douyin-agent"
-version = "0.1.3"
+version = "0.1.4"
 description = "把抖音私信聊天记录变成你的私人记忆助手（RAG + 个人画像）"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

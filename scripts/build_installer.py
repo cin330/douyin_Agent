@@ -259,6 +259,11 @@ print("  VC++ 运行库用的是打包目录里的")
 """
 
 
+def _builtin_skills() -> set[str]:
+    return {p.stem for p in (ROOT / "prompts" / "skills").glob("*.md")
+            if not p.name.startswith("_") and p.name.lower() != "readme.md"}
+
+
 def smoke_test(python: Path) -> None:
     step("冒烟测试")
     env = {**os.environ, "PYTHONUTF8": "1", "DOUYIN_AGENT_DATA_DIR": str(BUILD / "smoke-data")}
@@ -270,7 +275,11 @@ def smoke_test(python: Path) -> None:
             "assert core.launcher.ROOT_DIR.samefile('.'), core.launcher.ROOT_DIR; "
             "from core.embedder import BUNDLED_MODELS, model_cache_dir; from core.config import AppConfig, get_paths; "
             "assert model_cache_dir(AppConfig().embedding.local_model, get_paths()) == BUNDLED_MODELS; "
-            "import importlib.util as u; assert u.find_spec('pyarrow') is None, '不该装 pyarrow'; print('  导入正常')")
+            "import importlib.util as u; assert u.find_spec('pyarrow') is None, '不该装 pyarrow'; print('  导入正常'); "
+            # 回答技能是按目录读的 .md：漏打包了不会报错，只会让回答悄悄没了技能，所以和源码目录逐个对一遍
+            "import core.agent, core.chatlog, core.providers; from core.skills import load_skills; errs = []; "
+            f"keys = {{s.key for s in load_skills(get_paths(), errs)}}; expected = {_builtin_skills()!r}; "
+            "assert not errs and keys == expected, (errs, keys ^ expected); print(f'  回答技能 {len(keys)} 个')")
     run([python, *ISOLATED, "-c", f"import sys; sys.path.insert(0, '.'); {code}"], cwd=BUNDLE, env=env)
     run([python, *ISOLATED, "-c", DLL_ORIGIN_CHECK, *VC_RUNTIME], cwd=BUNDLE, env=env)
     run([python, "-m", "core.cli", "--help"], cwd=BUNDLE, env=env, stdout=subprocess.DEVNULL)
