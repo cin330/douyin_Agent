@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 import streamlit as st
 
-from core import ui
+from core import chatlog, ui
 from core.config import save_config
 
 cfg = ui.config()
@@ -74,7 +74,8 @@ for col, (name, tpl) in zip(cols, CARDS.items(), strict=False):
             since_ts = int((now - timedelta(days=30)).timestamp())
 style_mode = cols[-1].toggle("按我的语气回复")
 
-st.session_state.setdefault("chat", [])
+if "chat" not in st.session_state:  # 打开页面时接上次的对话（刷新网页、重启程序都不丢）
+    st.session_state["chat"] = chatlog.load(ui.paths())
 history = st.session_state["chat"]
 
 
@@ -130,6 +131,7 @@ def answer(question: str, label: str | None = None) -> None:
         render_sources(sources)
     history.append({"role": "assistant", "content": text, "sources": sources, "skills": skills,
                     "ids": [h.chunk_id for h in ans.sources]})
+    chatlog.save(history, ui.paths())
 
 
 if style_mode:
@@ -162,6 +164,7 @@ if history:
     c1, _ = st.columns([1, 5])
     if c1.button("清空对话", width="stretch"):
         st.session_state["chat"] = []
+        chatlog.clear(ui.paths())
         st.rerun()
     st.caption(f"提问范围：{'、'.join(contacts) if contacts else '全部聊天对象'} · {period}"
-               f" · AI 记得最近 {cfg.answer.history_turns} 轮对话")
+               f" · AI 记得最近 {cfg.answer.history_turns} 轮对话 · 对话保存在本机，刷新后还在")

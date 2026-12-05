@@ -59,6 +59,11 @@ class Paths:
         return self.data / "eval"
 
     @property
+    def chat_history(self) -> Path:
+        """「智能对话」的聊天记录（core/chatlog.py），刷新、重启后接着聊。"""
+        return self.data / "chat_history.json"
+
+    @property
     def skills(self) -> Path:
         """用户自己写的回答技能（core/skills.py），同名覆盖内置技能。"""
         return self.data / "skills"

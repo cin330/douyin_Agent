@@ -139,7 +139,7 @@ with st.expander("⚠️ 清空数据"):
             st.error("有任务正在进行，请等它完成后再删除。")
         else:
             targets = [paths.db, paths.db.with_name("app.db-wal"), paths.db.with_name("app.db-shm"),
-                       paths.raw_jsonl, paths.profile, paths.data / "reports",
+                       paths.raw_jsonl, paths.profile, paths.data / "reports", paths.chat_history,
                        paths.collector / "chat.db", paths.collector / "chat.db-wal", paths.collector / "chat.db-shm",
                        paths.collector / "media", paths.collector / "conversations.json"]
             if logout:
@@ -150,5 +150,6 @@ with st.expander("⚠️ 清空数据"):
                 elif target.exists():
                     target.unlink()
             st.cache_data.clear()
+            st.session_state.pop("chat", None)  # 「智能对话」里还显示着的对话也清掉
             st.success("已删除。")
             st.rerun()

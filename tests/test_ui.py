@@ -104,6 +104,33 @@ def test_chat_follow_up_gets_last_sources(with_data, monkeypatch):
     assert first_ids and seen == [None, first_ids]
 
 
+def test_chat_history_survives_refresh(with_data):
+    from core import chatlog
+
+    at = _app("views/chat.py")
+    at.chat_input[0].set_value("我们约过去哪里爬山").run()
+    saved = chatlog.load(with_data)
+    assert [m["role"] for m in saved] == ["user", "assistant"] and saved[1]["ids"]
+    at = _app("views/chat.py")  # 新会话 = 刷新网页 / 重启程序
+    assert _errors(at) == []
+    assert any("你们约了周六去香山" in m.value for m in at.markdown)
+    assert at.session_state["chat"] == saved  # 片段 ID 也读回来了，追问能接上
+    next(b for b in at.button if b.label == "清空对话").click().run()
+    assert not with_data.chat_history.exists()
+    assert not any("你们约了周六去香山" in m.value for m in _app("views/chat.py").markdown)
+
+
+def test_clear_data_removes_chat_history(with_data):
+    from core import chatlog
+
+    chatlog.save([{"role": "user", "content": "我们约过去哪里爬山"}], with_data)
+    at = _app("views/memory.py")
+    at.text_input[0].input("删除").run()
+    next(b for b in at.button if b.label == "永久删除").click().run()
+    assert _errors(at) == []
+    assert not with_data.chat_history.exists()  # 刷新后会重新建出空的 app.db，所以不查它
+
+
 def test_chat_skill_switch_saves_config(with_data):
     at = _app("views/chat.py")
     assert at.checkbox(key="skill_empathy").value

@@ -78,6 +78,8 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 总字数 `history_chars` 以内（`agent.trim_history`，会去掉历史回答里的 `[n]`，免得和这一轮的编号混淆）；追问时检索
 额外用「上一问 + 这一问」以 0.5 权重参与 RRF，并把上一轮回答引用过的片段（`cited_chunks`，最多 4 段）带上——
 真实数据上「她当时怎么回的」光靠检索和上一轮片段重合是 0/8。
+对话本身存在 `data/chat_history.json`（`core/chatlog.py`，最多 200 条，连 `ids` 一起存），刷新、重启后接着聊；
+「清空对话」「清空数据」都会删它。不放进 app.db：`ui.data_version()` 用 app.db 的修改时间做缓存键，每问一次就写库会让统计缓存全部失效。
 
 **「我」由 worker 导出时确定**（`core/collector/worker.py` 的 `resolve_owner`：采集时记下的登录账号 → 私聊会话 ID 里双方的交集 → 昵称等于会话名的是对方），不要用上游的 `_detect_owner`：只采一个私聊时它会把对方当成「我」。私聊里的抖音 AI 宠物等非真人发言导出成系统消息，导入时丢弃。
 
