@@ -66,7 +66,7 @@ uv 装在 `~/.local/bin/uv`。默认包索引是清华源（`pyproject.toml` 的
 
 **清洗以内容为主、类型为辅**（`core/etl.py`）：上游把语音、视频、系统消息都标成 TEXT 类型，所以靠 `[语音 3秒] …` 这类内容特征识别；结果是 `Cleaned(kind, text)`，`kind` 存进 `messages.kind` 供统计和画像使用。用例在 `tests/test_etl.py`，改规则时先加用例。
 
-**RAG 链路**：`build.py` 串起 `video_topics.py`（方案 A，标题归类）→ `chunker.py`（块 ID 由内容哈希得出，内容变了就是新块）→ `index.py`（向量 + FTS5）；`agent.py` 调 `retriever.py` 混合检索后交给 `llm.py`。脱敏（`masking.py`）只在数据离开本机时做：发给大模型的片段和问题、以及 `embedding.provider: api` 时的建库文本；本地存储和本地向量化用原文。DeepSeek 默认开思考模式，`llm.py` 通过 `extra_body={"thinking": {"type": "disabled"}}` 关掉。测试用 `tests/fakes.py` 里的 FakeEmbedder / FakeLLM，不联网。
+**RAG 链路**：`build.py` 串起 `video_topics.py`（方案 A，标题归类）→ `chunker.py`（块 ID 由内容哈希得出，内容变了就是新块）→ `index.py`（向量 + FTS5）；`agent.py` 调 `retriever.py` 混合检索后交给 `llm.py`。脱敏（`masking.py`）只在数据离开本机时做：发给大模型的片段和问题、以及 `embedding.provider: api` 时的建库文本；本地存储和本地向量化用原文。大模型服务商见 `core/providers.py`：几家主流厂商做预设（只写接口地址，模型名各家变得快，界面「获取模型列表」从 `/models` 拉），其它服务和中转站按 OpenAI 兼容接口直接接。思考模式按接口域名传关闭参数（DeepSeek / 智谱 / 豆包用 `thinking`，通义 / 硅基流动用 `enable_thinking`），中转站不传；`LLMClient._create` 在可选参数（JSON 模式、思考开关、temperature、max_tokens）被对方 400 拒绝时去掉重试并记住，测试用 `tests/test_providers.py` 里的假中转站。测试用 `tests/fakes.py` 里的 FakeEmbedder / FakeLLM，不联网。
 
 **三层知识**：问答的 system prompt = 画像（`profiler.py` 生成的 `data/my_profile.md`）+ 统计卡片（`stats.py`，建库时存进 `meta.stats_card`）+ 检索片段。整体类问题靠统计卡片，具体事件靠片段。统计一律由代码计算，绝不让模型估算数字。`charts.py` 是不依赖图表库的 SVG 组件（配色按 dataviz 规范校验过），`report.py` 用它拼年度报告，界面也复用它。
 
