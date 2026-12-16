@@ -463,7 +463,7 @@ where
     let tid = task_id.clone();
     let emit_fn: EmitFn = Arc::new(Mutex::new(Box::new(emit)));
 
-    tokio::spawn(async move {
+    crate::commands::spawn_bg(async move {
         let is_indexing = !matches!(req, TaskStartRequestDto::Profile);
         let result = execute_task(
             req,
@@ -548,7 +548,7 @@ pub async fn choose_files(app: tauri::AppHandle) -> Result<Vec<String>, String> 
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn start_task(
+pub async fn start_task(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     req: TaskStartRequestDto,

@@ -7,6 +7,22 @@ pub mod sync;
 
 use serde::{Deserialize, Serialize};
 
+/// 安全派发后台异步任务：桌面模式下始终提交到 Tauri 管理的 Tokio 运行时，
+/// 防止同步线程调用 `tokio::spawn` 触发 `no reactor running` panic 导致闪退。
+pub(crate) fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    #[cfg(feature = "desktop")]
+    {
+        let _ = tauri::async_runtime::spawn(fut);
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        tokio::spawn(fut);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmConfigDto {

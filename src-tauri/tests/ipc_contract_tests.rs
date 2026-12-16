@@ -186,3 +186,55 @@ async fn ipc_ask_stream_emits_exactly_one_error_when_db_fails() {
         .count();
     assert_eq!((dones, errs), (0, 1));
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_spawn_task_and_ask_stream_do_not_panic_outside_tokio_context() {
+    use douyin_agent_desktop_lib::commands::TaskStartRequestDto;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    fs::create_dir_all(paths.db()).unwrap();
+    let state = AppState::new(paths);
+
+    let (task_tx, task_rx) = mpsc::channel();
+    let task_id = sync::spawn_task(&state, TaskStartRequestDto::Build, move |ev| {
+        if ev.status == "error" || ev.status == "done" {
+            let _ = task_tx.send(ev.status);
+        }
+    })
+    .unwrap();
+    assert!(!task_id.is_empty());
+    assert_eq!(
+        task_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "error"
+    );
+
+    let (ask_tx, ask_rx) = mpsc::channel();
+    let ask_id = chat::spawn_ask_stream(
+        &state,
+        AskRequestDto {
+            session_id: "sync-thread-check".into(),
+            question: "测试同步线程派发不闪退".into(),
+            contacts: None,
+            since_ts: None,
+            until_ts: None,
+            skills: vec![],
+            reply_in_style: false,
+        },
+        move |ev| {
+            if matches!(ev, StreamEvent::Error { .. } | StreamEvent::Done { .. }) {
+                let _ = ask_tx.send(ev);
+            }
+        },
+    )
+    .unwrap();
+    assert!(!ask_id.is_empty());
+    assert!(matches!(
+        ask_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        StreamEvent::Error { .. }
+    ));
+}

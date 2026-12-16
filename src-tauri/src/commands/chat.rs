@@ -70,7 +70,7 @@ where
         reply_in_style: req.reply_in_style,
     };
 
-    tokio::spawn(async move {
+    crate::commands::spawn_bg(async move {
         let mut terminated = false;
         let mut safe_emit = |ev: StreamEvent| {
             if terminated {
@@ -131,7 +131,7 @@ pub fn get_chunk_context(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn ask_stream(
+pub async fn ask_stream(
     state: tauri::State<'_, AppState>,
     req: AskRequestDto,
     on_event: tauri::ipc::Channel<StreamEvent>,
