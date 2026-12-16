@@ -42,9 +42,9 @@
       "icons/icon.png"
     ],
     "resources": {
-      "../prompts/**/*": "prompts/",
-      "resources/models/**/*": "models/",
-      "resources/collector-sidecar/**/*": "collector-sidecar/"
+      "../prompts/": "prompts/",
+      "resources/models/": "models/",
+      "resources/collector-sidecar/": "collector-sidecar/"
     },
     "windows": {
       "webviewInstallMode": {
