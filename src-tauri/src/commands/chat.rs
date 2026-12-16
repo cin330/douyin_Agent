@@ -93,11 +93,9 @@ where
         )
         .await;
         if let Err(e) = res {
-            if !terminated {
-                safe_emit(StreamEvent::Error {
-                    message: e.to_user_message(),
-                });
-            }
+            safe_emit(StreamEvent::Error {
+                message: e.to_user_message(),
+            });
         }
         tasks.finish(&tid);
     });

@@ -225,19 +225,15 @@ where
     let res = ask_stream_inner(paths, cfg, params, embedder, llm, cancel, &mut safe_emit).await;
     match res {
         Ok(text) => {
-            if !terminated {
-                safe_emit(StreamEvent::Done {
-                    message_id: uuid::Uuid::new_v4().to_string(),
-                });
-            }
+            safe_emit(StreamEvent::Done {
+                message_id: uuid::Uuid::new_v4().to_string(),
+            });
             Ok(text)
         }
         Err(e) => {
-            if !terminated {
-                safe_emit(StreamEvent::Error {
-                    message: e.to_user_message(),
-                });
-            }
+            safe_emit(StreamEvent::Error {
+                message: e.to_user_message(),
+            });
             Err(e)
         }
     }

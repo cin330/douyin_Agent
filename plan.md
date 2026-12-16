@@ -26,9 +26,9 @@
 - **Rust 后端（`src-tauri/`）**：已完成 `douyin-core`（22 个核心模块 + `keyring` 密钥托管 + `FastCandleBert` CPU 优化）、`douyin-cli`（含 `parity-prep`、压测协议 `embed --bench` 与 `search --bench-runs`）及 Tauri v2 桌面壳（20 个 IPC 命令、单实例、系统通知、托盘、图标与 NSIS 打包配置）；`--no-default-features` 20/20 测试通过、0 警告。
 - **跨端测试、评测与发布（泳道 C）**：已完成 Python↔Rust 100% 黄金对拍、Candle `64 / 512 / 3900` 块 × `uniform / mixed` 共 6 组多规模压测（3,900 块 `mixed` 达 **194.86 块/s**，反超 Python ONNX）、25 题 Recall@8/MRR 质量回归（0% 下降）、1 万/3 万条消息与 3,906 块混合检索压测、精简 Sidecar 实装冒烟、CI/Release/Benchmark 工作流升级以及 [docs/performance-report.md](docs/performance-report.md) 留档。
 
-### 待人工拍板事项
-- [ ] **Vue UI 样式与组件库策略**：当前 [frontend/package.json](frontend/package.json) 未引入 Tailwind 或第三方 UI 组件库（仅装了 `@lucide/vue`、`echarts`、`marked`、`dompurify`）。需确认保持纯 CSS 自写，还是指定 Tailwind + shadcn-vue / Naive UI 等。
-- [ ] **Rust CLI（`douyin-cli`）发布形式**：确认是否随 `douyin-core` 同步提供命令行二进制（替代 Python Typer CLI，并作为自动化对拍测试入口）。
+### 已拍板与待拍板事项
+- [x] **Vue UI 样式与组件库策略**：已锁定为 **Tailwind CSS + shadcn-vue（Reka UI）**（按需轻量引入，保留现有浅粉/深黑设计语言与产物体积优势）。
+- [x] **Rust CLI（`douyin-cli`）发布形式**：已锁定为 **不打进桌面安装包，仅在 GitHub Releases 单独附带 CLI 二进制（`douyin-agent-rs-windows-x86_64.exe`）并作为 CI 对拍入口**。
 - [ ] **Stage 4 采集器最终选型**：待 Stage 4 WebView2 Spike 验证结果出来后再确认是否移除 Python / Playwright。
 
 ---
