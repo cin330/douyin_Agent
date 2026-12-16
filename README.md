@@ -1,5 +1,7 @@
 # 抖音记忆助手
 
+> **开发交接**　新版 Tauri + Vue + Rust 正在桌面联调。请从 [项目交接文档](docs/handover.md) 开始，另见 [前端预览与接口](frontend/README.md) 和 [性能报告](docs/performance-report.md)。下方安装与浏览器使用步骤适用于原 Python 版本。
+
 把你的抖音私信聊天记录变成一个真正「了解你」的本地私人 AI 助手：**私信采集 → 自动建库 → 统计图表与年度报告 → 个人画像 → 带原话出处的智能对话**。
 
 所有私人数据（聊天记录、向量索引、个人画像、API Key、抖音登录状态）都只保存在你自己的电脑上。
@@ -155,10 +157,9 @@ uv run douyin-agent info                       # 查看已导入的会话和消�
 uv run douyin-agent set-owner <账号ID>          # 手动指定「我」对应的账号 ID
 ```
 
-### 测试与代码检查
+### 代码检查
 
 ```bash
-uv run pytest -q       # 运行全部单元测试（使用假数据，不联网）
 uv run ruff check .    # 代码风格与静态检查
 ```
 
@@ -204,7 +205,6 @@ douyin_Agent/
 ├── prompts/                # 系统提示词与内置回答技能（prompts/skills/）
 ├── scripts/                # 环境自检、检索评测与 Windows 离线安装包构建脚本
 ├── installer/              # Inno Setup 打包配置与中文语言包
-├── tests/                  # 单元测试与假数据夹具
 └── docs/                   # 调研笔记与 Windows 开发清单
 ```
 

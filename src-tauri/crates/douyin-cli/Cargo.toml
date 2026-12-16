@@ -1,0 +1,15 @@
+[package]
+name = "douyin-cli"
+version.workspace = true
+edition.workspace = true
+description = "抖音记忆助手 Rust CLI 工具（复用 douyin-core）"
+
+[[bin]]
+name = "douyin-agent-rs"
+path = "src/main.rs"
+
+[dependencies]
+douyin-core = { path = "../douyin-core" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

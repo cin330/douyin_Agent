@@ -1,0 +1,28 @@
+//! 抖音记忆助手 Rust 核心引擎（`douyin-core`）。
+//!
+//! 业务逻辑独立于桌面窗口框架与 CLI，可独立编译与单元测试。
+
+pub mod agent;
+pub mod build;
+pub mod charts;
+pub mod chatlog;
+pub mod chunker;
+pub mod collector;
+pub mod config;
+pub mod db;
+pub mod embedder;
+pub mod error;
+pub mod etl;
+pub mod index;
+pub mod llm;
+pub mod loader;
+pub mod masking;
+pub mod profiler;
+pub mod providers;
+pub mod report;
+pub mod retriever;
+pub mod skills;
+pub mod stats;
+pub mod tasks;
+pub mod textutil;
+pub mod video_topics;

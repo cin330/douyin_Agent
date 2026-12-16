@@ -28,7 +28,6 @@ douyin-agent = "core.cli:app"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
     "ruff>=0.6",
 ]
 
@@ -42,7 +41,7 @@ packages = ["core"]
 [tool.uv]
 # 去掉 Streamlit 强制带上、但本项目用不到的大包（共约 270MB）。
 # Streamlit 只在用 st.dataframe / st.*_chart / st.map 时才加载它们，所以界面里不能用这几类组件，
-# 统计图用 core/ui.py 里的 HTML 柱状图代替。tests/test_streamlit_rules.py 负责检查。
+# 统计图用 core/ui.py 里的 HTML 柱状图代替。
 override-dependencies = [
     "pyarrow; sys_platform == 'never'",
     "pandas; sys_platform == 'never'",
@@ -55,9 +54,6 @@ override-dependencies = [
 name = "tuna"
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 110

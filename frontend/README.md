@@ -9,8 +9,9 @@
 在仓库根目录运行以下命令。本次使用 Node 24 和 pnpm 10，未全局安装 pnpm 时可用 Corepack。
 
 ```sh
-corepack pnpm --dir frontend install --frozen-lockfile
-corepack pnpm --dir frontend dev:demo
+cd frontend
+corepack pnpm install --frozen-lockfile
+corepack pnpm dev:demo
 ```
 
 打开 <http://localhost:1420/>。浏览器以虚构数据演示四个页面，刷新后重置，仅保留主题偏好。演示模式使用固定回答和模拟进度，文件选择只读取文件名。请勿填入真实密钥、Cookie 或聊天数据。报告导出会下载一份示例 HTML。
@@ -48,10 +49,12 @@ corepack pnpm --dir frontend dev:demo
 
 ## 验证范围
 
+在 `frontend/` 目录执行，Corepack 会使用该目录中声明的 pnpm 版本。
+
 ```sh
-corepack pnpm --dir frontend type-check
-corepack pnpm --dir frontend test:unit
-corepack pnpm --dir frontend build
+corepack pnpm type-check
+corepack pnpm test:unit
+corepack pnpm build
 ```
 
 2026-12-16 的独立前端快照通过类型检查、28 项测试和生产构建。测试覆盖 Tauri 模拟 IPC、空库、服务地址切换与后台任务进度。Chrome 预览覆盖主题、四个页面、六个统计标签、任务取消、流式问答、引用展开与报告下载。真实 Tauri 通信、数据库只读性、Windows 安装、模型推理、真实采集、历史迁移与持久化仍待桌面端联调。

@@ -1,0 +1,586 @@
+//! 个人画像 Map-Reduce 生成器（与原 `core/profiler.py` 一致）。
+//!
+//! 1. 按联系人切时间窗口（上限 24 段均匀抽样），缓存至 `conv_summaries`；
+//! 2. 合并单个联系人的所有窗口为关系描述（同样按哈希缓存）；
+//! 3. 汇总统计卡片 + 各联系人描述 + 本人发言分层抽样 → `data/my_profile.md`；
+//! 4. 原样保留用户手写的 `## 手动补充` 节，原子写入避免损坏。
+
+use crate::chunker::fmt_dt;
+use crate::config::{load_config, AppConfig, Paths};
+use crate::db;
+use crate::error::{CoreError, Result};
+use crate::etl::{is_low_value, take_chars};
+use crate::llm::{ChatMessage, ChatOptions, LlmClient};
+use crate::masking::Masker;
+use crate::stats::{compute as compute_stats, stats_card, StatsFilter};
+use chrono::Local;
+use futures::stream::{self, StreamExt};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio_util::sync::CancellationToken;
+
+pub const MANUAL_HEADER: &str = "## 手动补充";
+pub const MANUAL_DEFAULT: &str =
+    "## 手动补充\n\n（在这里写 AI 不知道或者说错的事，重新生成画像时这一节会原样保留）\n";
+pub const MAX_WINDOWS_PER_CONTACT: usize = 24;
+
+fn hash_parts(parts: &[&str]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(parts.join("\x1f").as_bytes());
+    hex::encode(hasher.finalize())[..20].to_string()
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanContact {
+    pub conv_id: String,
+    pub name: String,
+    pub messages: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Window {
+    pub conv_id: String,
+    pub contact: String,
+    pub text: String,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProfilePlan {
+    pub contacts: Vec<PlanContact>,
+    pub windows: Vec<Window>,
+    pub cached: HashSet<String>,
+    pub sampled_out: usize,
+}
+
+impl ProfilePlan {
+    pub fn todo(&self) -> Vec<&Window> {
+        self.windows
+            .iter()
+            .filter(|w| !self.cached.contains(&w.key))
+            .collect()
+    }
+
+    pub fn summary(&self) -> String {
+        let todo = self.todo();
+        let chars: usize = todo.iter().map(|w| w.text.chars().count()).sum();
+        let names = self
+            .contacts
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        let mut lines = vec![
+            format!("画像会覆盖 {} 个聊天对象：{}", self.contacts.len(), names),
+            format!(
+                "共 {} 段聊天窗口，其中 {} 段已有缓存，这次需要提炼 {} 段，约 {:.1} 万字",
+                self.windows.len(),
+                self.cached.len(),
+                todo.len(),
+                chars as f64 / 10000.0
+            ),
+            format!(
+                "预计调用大模型约 {} 次",
+                todo.len() + self.contacts.len() + 1
+            ),
+        ];
+        if self.sampled_out > 0 {
+            lines.push(format!(
+                "（聊天特别多的会话按时间均匀抽样，跳过了 {} 段）",
+                self.sampled_out
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+fn load_lines(conn: &Connection, conv_id: &str, contact: &str) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.ts, m.is_me, m.sender_name, m.kind, m.content, v.topic
+         FROM messages m LEFT JOIN shared_videos v ON v.item_id = m.item_id
+         WHERE m.conv_id = ?1 ORDER BY m.ts, m.id",
+    )?;
+    let rows = stmt.query_map(params![conv_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (ts, is_me, sender_name, kind, content, topic) = row?;
+        let text = if kind == "share" {
+            if let Some(t) = topic.filter(|s| !s.is_empty()) {
+                let first = content.split('\n').next().unwrap_or("");
+                format!("{}（主题：{}）", first, t)
+            } else {
+                content
+            }
+        } else {
+            content
+        };
+        let speaker = if is_me != 0 {
+            "我".to_string()
+        } else {
+            sender_name
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| contact.to_string())
+        };
+        out.push((ts, format!("{} {}: {}", fmt_dt(ts, "%Y-%m-%d %H:%M"), speaker, text)));
+    }
+    Ok(out)
+}
+
+fn build_windows(
+    lines: &[(i64, String)],
+    conv_id: &str,
+    contact: &str,
+    window_chars: usize,
+) -> Vec<Window> {
+    let mut windows = Vec::new();
+    let mut cur: Vec<(i64, String)> = Vec::new();
+    let mut size = 0usize;
+    let max_single = (window_chars / 2).max(1);
+
+    for (ts, line) in lines {
+        let len = line.chars().count();
+        if !cur.is_empty() && size + len > window_chars {
+            let text = cur
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let key = hash_parts(&[conv_id, &text]);
+            windows.push(Window {
+                conv_id: conv_id.to_string(),
+                contact: contact.to_string(),
+                start_ts: cur[0].0,
+                end_ts: cur[cur.len() - 1].0,
+                text,
+                key,
+            });
+            cur.clear();
+            size = 0;
+        }
+        cur.push((*ts, take_chars(line, max_single)));
+        size += len + 1;
+    }
+    if !cur.is_empty() {
+        let text = cur
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let key = hash_parts(&[conv_id, &text]);
+        windows.push(Window {
+            conv_id: conv_id.to_string(),
+            contact: contact.to_string(),
+            start_ts: cur[0].0,
+            end_ts: cur[cur.len() - 1].0,
+            text,
+            key,
+        });
+    }
+    windows
+}
+
+pub fn make_plan(conn: &Connection, cfg: &AppConfig) -> Result<ProfilePlan> {
+    let mut plan = ProfilePlan::default();
+    let filter = if cfg.privacy.include_groups {
+        ""
+    } else {
+        "WHERE type != 'group'"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, name, msg_count FROM conversations {} ORDER BY msg_count DESC LIMIT ?1",
+        filter
+    ))?;
+    let rows: Vec<PlanContact> = stmt
+        .query_map(params![cfg.profile.top_contacts as i64], |r| {
+            Ok(PlanContact {
+                conv_id: r.get(0)?,
+                name: r.get(1)?,
+                messages: r.get(2)?,
+            })
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+
+    for c in rows {
+        let lines = load_lines(conn, &c.conv_id, &c.name)?;
+        let mut ws = build_windows(&lines, &c.conv_id, &c.name, cfg.profile.window_chars);
+        if ws.len() > MAX_WINDOWS_PER_CONTACT {
+            let total = ws.len();
+            let mut idx_set = BTreeSet::new();
+            for i in 0..MAX_WINDOWS_PER_CONTACT {
+                let pos = ((i as f64) * ((total - 1) as f64) / ((MAX_WINDOWS_PER_CONTACT - 1) as f64))
+                    .round() as usize;
+                idx_set.insert(pos.min(total - 1));
+            }
+            plan.sampled_out += total - idx_set.len();
+            ws = idx_set.into_iter().map(|i| ws[i].clone()).collect();
+        }
+        plan.contacts.push(c);
+        plan.windows.extend(ws);
+    }
+
+    let mut cstmt = conn.prepare("SELECT window_hash FROM conv_summaries")?;
+    let cached = cstmt.query_map([], |r| r.get::<_, String>(0))?;
+    for row in cached {
+        plan.cached.insert(row?);
+    }
+    Ok(plan)
+}
+
+pub fn estimate(paths: &Paths, cfg: Option<&AppConfig>) -> Result<ProfilePlan> {
+    let owned_cfg;
+    let cfg = match cfg {
+        Some(c) => c,
+        None => {
+            owned_cfg = load_config(paths)?;
+            &owned_cfg
+        }
+    };
+    let Some(conn) = db::open_readonly(paths)? else {
+        return Ok(ProfilePlan::default());
+    };
+    if !db::table_exists(&conn, "conversations")? {
+        return Ok(ProfilePlan::default());
+    }
+    make_plan(&conn, cfg)
+}
+
+fn owner_samples(conn: &Connection, cfg: &AppConfig, mut masker: Option<&mut Masker>) -> Result<String> {
+    let mut stmt = conn.prepare(
+        "SELECT ts, content FROM messages WHERE is_me = 1 AND kind IN ('text', 'voice') ORDER BY ts",
+    )?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<Vec<(i64, String)>, _>>()?
+        .into_iter()
+        .filter(|(_, c)| !is_low_value(c))
+        .collect();
+
+    if rows.is_empty() {
+        return Ok("（无）".to_string());
+    }
+    let n = cfg.profile.owner_samples.max(1);
+    let selected: Vec<&(i64, String)> = if rows.len() > n {
+        (0..n)
+            .map(|i| {
+                let pos = if n == 1 {
+                    0
+                } else {
+                    ((i as f64) * ((rows.len() - 1) as f64) / ((n - 1) as f64)).round() as usize
+                };
+                &rows[pos.min(rows.len() - 1)]
+            })
+            .collect()
+    } else {
+        rows.iter().collect()
+    };
+
+    let lines = selected
+        .into_iter()
+        .map(|(ts, c)| {
+            let short = take_chars(c, 60);
+            let masked = match masker.as_deref_mut() {
+                Some(m) => m.mask(&short),
+                None => short,
+            };
+            format!("- {} {}", fmt_dt(*ts, "%Y-%m"), masked)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(lines)
+}
+
+fn save_summary(conn: &Connection, conv_id: &str, key: &str, summary: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO conv_summaries (conv_id, window_hash, summary, created_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![conv_id, key, summary, now_secs()],
+    )?;
+    Ok(())
+}
+
+fn manual_section(paths: &Paths) -> String {
+    let Ok(text) = fs::read_to_string(paths.profile()) else {
+        return MANUAL_DEFAULT.to_string();
+    };
+    if let Some(idx) = text.find(MANUAL_HEADER) {
+        format!("{}\n", text[idx..].trim_end())
+    } else {
+        MANUAL_DEFAULT.to_string()
+    }
+}
+
+fn read_prompt(paths: &Paths, name: &str) -> String {
+    fs::read_to_string(paths.prompts_dir().join(format!("{}.md", name))).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileBuildResult {
+    pub windows_new: usize,
+    pub windows_failed: usize,
+    pub contacts: usize,
+    pub path: String,
+    pub errors: Vec<String>,
+}
+
+pub async fn build_profile(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    llm: Option<Arc<LlmClient>>,
+    cancel: Option<CancellationToken>,
+    on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
+) -> Result<ProfileBuildResult> {
+    let paths = paths.clone();
+    let cfg = match cfg {
+        Some(c) => c.clone(),
+        None => load_config(&paths)?,
+    };
+    paths.ensure()?;
+    let llm = llm.unwrap_or_else(|| Arc::new(LlmClient::new(cfg.llm.clone())));
+    let conn = db::connect(&paths)?;
+    let plan = make_plan(&conn, &cfg)?;
+    if plan.contacts.is_empty() {
+        return Err(CoreError::Llm("还没有可用的聊天记录，请先导入".to_string()));
+    }
+
+    let mut masker = if cfg.privacy.masking {
+        Some(Masker::load(&conn)?)
+    } else {
+        None
+    };
+
+    let map_tpl = read_prompt(&paths, "profile_map");
+    let todo: Vec<Window> = plan.todo().into_iter().cloned().collect();
+    let total_todo = todo.len();
+    let conc = llm.cfg.max_concurrency.max(1);
+    let mut done = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    // 1. 分：窗口摘要（并发组内先脱敏，再并行调 LLM，最后落库）
+    for (g_idx, group) in todo.chunks(conc).enumerate() {
+        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Err(CoreError::Cancelled);
+        }
+        let prepared: Vec<(Window, String, String)> = group
+            .iter()
+            .map(|w| {
+                let period = format!(
+                    "{} ~ {}",
+                    fmt_dt(w.start_ts, "%Y-%m-%d"),
+                    fmt_dt(w.end_ts, "%Y-%m-%d")
+                );
+                let prompt = map_tpl
+                    .replace("{contact}", &w.contact)
+                    .replace("{period}", &period);
+                let masked = match masker.as_mut() {
+                    Some(m) => m.mask(&w.text),
+                    None => w.text.clone(),
+                };
+                (w.clone(), prompt, masked)
+            })
+            .collect();
+
+        if let Some(m) = &mut masker {
+            m.save(&conn)?;
+        }
+
+        let results: Vec<(Window, Result<serde_json::Map<String, serde_json::Value>>)> =
+            stream::iter(prepared.into_iter())
+                .map(|(w, prompt, masked)| {
+                    let client = Arc::clone(&llm);
+                    async move {
+                        let res = client
+                            .chat_json(
+                                &[ChatMessage::system(prompt), ChatMessage::user(masked)],
+                                ChatOptions {
+                                    max_tokens: None,
+                                    json_mode: true,
+                                    temperature: Some(0.2),
+                                },
+                            )
+                            .await;
+                        (w, res)
+                    }
+                })
+                .buffer_unordered(conc)
+                .collect()
+                .await;
+
+        for (w, res) in results {
+            match res {
+                Ok(data) => {
+                    let s = serde_json::to_string(&data)?;
+                    save_summary(&conn, &w.conv_id, &w.key, &s)?;
+                    done += 1;
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        let processed = ((g_idx + 1) * conc).min(total_todo);
+        if let Some(cb) = on_progress.as_ref() {
+            cb("聊天窗口摘要", processed, total_todo);
+        }
+        if !errors.is_empty() && done == 0 && g_idx == 0 {
+            return Err(CoreError::Llm(errors[0].clone()));
+        }
+    }
+
+    // 2. 合：每个联系人一段关系描述
+    let contact_tpl = read_prompt(&paths, "profile_contact");
+    let mut contact_texts = Vec::new();
+    for (i, c) in plan.contacts.iter().enumerate() {
+        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Err(CoreError::Cancelled);
+        }
+        let keys: Vec<String> = plan
+            .windows
+            .iter()
+            .filter(|w| w.conv_id == c.conv_id)
+            .map(|w| w.key.clone())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let ph = vec!["?"; keys.len()].join(",");
+        let sql = format!(
+            "SELECT window_hash, summary FROM conv_summaries WHERE window_hash IN ({})",
+            ph
+        );
+        let by_key: HashMap<String, String> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let out: HashMap<String, String> = stmt
+                .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            out
+        };
+        let summaries: Vec<String> = keys
+            .iter()
+            .filter_map(|k| by_key.get(k).cloned())
+            .collect();
+        if summaries.is_empty() {
+            continue;
+        }
+        let mut hash_inputs = Vec::with_capacity(1 + summaries.len());
+        hash_inputs.push(c.conv_id.as_str());
+        for s in &summaries {
+            hash_inputs.push(s.as_str());
+        }
+        let ckey = format!("contact:{}", hash_parts(&hash_inputs));
+        let cached: Option<String> = conn
+            .query_row(
+                "SELECT summary FROM conv_summaries WHERE window_hash = ?1",
+                params![ckey],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let text = match cached {
+            Some(s) => s,
+            None => {
+                let content = contact_tpl
+                    .replace("{contact}", &c.name)
+                    .replace("{summaries}", &summaries.join("\n"));
+                let generated = llm
+                    .chat(
+                        &[ChatMessage::user(content)],
+                        ChatOptions {
+                            max_tokens: None,
+                            json_mode: false,
+                            temperature: Some(0.3),
+                        },
+                    )
+                    .await?
+                    .trim()
+                    .to_string();
+                save_summary(&conn, &c.conv_id, &ckey, &generated)?;
+                generated
+            }
+        };
+        contact_texts.push(format!("### {}（{} 条消息）\n{}", c.name, c.messages, text));
+        if let Some(cb) = on_progress.as_ref() {
+            cb("联系人关系", i + 1, plan.contacts.len());
+        }
+    }
+
+    // 3. 合：总画像
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return Err(CoreError::Cancelled);
+    }
+    let stats_str = stats_card(
+        &compute_stats(
+            &conn,
+            &StatsFilter {
+                include_groups: cfg.privacy.include_groups,
+                ..Default::default()
+            },
+        )?,
+        8,
+    );
+    let samples = owner_samples(&conn, &cfg, masker.as_mut())?;
+    if let Some(m) = &mut masker {
+        m.save(&conn)?;
+    }
+
+    let reduce_tpl = read_prompt(&paths, "profile_reduce");
+    let reduce_prompt = reduce_tpl
+        .replace("{stats}", &stats_str)
+        .replace("{contacts}", &contact_texts.join("\n\n"))
+        .replace("{samples}", &samples);
+    let body = llm
+        .chat(
+            &[ChatMessage::user(reduce_prompt)],
+            ChatOptions {
+                max_tokens: Some(4000),
+                json_mode: false,
+                temperature: Some(0.3),
+            },
+        )
+        .await?
+        .trim()
+        .to_string();
+
+    if let Some(cb) = on_progress.as_ref() {
+        cb("总画像", 1, 1);
+    }
+
+    let header = format!(
+        "# AI 眼中的你\n\n> 生成于 {}，依据 {} 个聊天对象的记录。可以直接修改这个文件；问答时 AI 会参考它。\n\n",
+        Local::now().format("%Y-%m-%d %H:%M"),
+        plan.contacts.len()
+    );
+    let full = format!("{}{}\n\n{}", header, body, manual_section(&paths));
+    let tmp = paths.profile().with_extension("md.tmp");
+    fs::write(&tmp, full.as_bytes())?;
+    fs::rename(&tmp, paths.profile())?;
+
+    Ok(ProfileBuildResult {
+        windows_new: done,
+        windows_failed: total_todo.saturating_sub(done),
+        contacts: contact_texts.len(),
+        path: paths.profile().display().to_string(),
+        errors: errors.into_iter().take(3).collect(),
+    })
+}

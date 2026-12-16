@@ -1,21 +1,99 @@
 name: 安装包
 
-# 打版本标签（git tag v0.1.0 && git push origin v0.1.0）时自动生成 Windows 离线安装包，发布到 Releases；
-# 也可以在 Actions 页面手动运行，安装包在这次运行的 Artifacts 里。
+# 打版本标签（git tag v0.2.0 && git push origin v0.2.0）时自动构建 Windows 离线安装包并发布到 Releases；
+# 也可以在 Actions 页面手动运行，在 Artifacts 中下载验收。
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      build_legacy_python:
+        description: "是否同时构建旧版 Python + Inno Setup 回退安装包"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
-  windows-installer:
+  tauri-windows-nsis:
+    name: 新版 Tauri v2 + Rust + Candle Windows NSIS 安装包
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      # GitHub 的服务器在海外：依赖直接用 PyPI，模型直接用 Hugging Face
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      HF_ENDPOINT: https://huggingface.co
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 隐私红线扫描
+        run: |
+          uv sync
+          uv run python scripts/privacy_check.py
+
+      - name: 准备预置 Candle 本地向量模型（BAAI/bge-small-zh-v1.5）
+        run: |
+          uv run python scripts/prepare_candle_model.py --out src-tauri/resources/models/candle --write-bundled-marker
+
+      - name: 构建精简版 Python 采集 Sidecar（独立可搬家 Python 3.12）
+        run: |
+          uv run python scripts/build_collector_sidecar.py --out src-tauri/resources/collector-sidecar --portable
+
+      - name: 构建并检查 Vue 3 前端
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend type-check
+          pnpm --dir frontend test:unit
+          pnpm --dir frontend build
+
+      - name: 运行 Rust 工作区测试
+        run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+
+      - name: 构建 Tauri v2 Windows NSIS 离线安装包
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          args: --bundles nsis
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: "抖音记忆助手 ${{ github.ref_name }}"
+          releaseBody: |
+            Windows 10/11 安装包（Tauri v2 + Vue 3 + Rust Candle 核心）：
+            - 下载 `*-setup.exe` 后双击安装，无需管理员权限；
+            - 已包含本地向量模型。缺少 WebView2 运行时的电脑需要联网安装运行时。
+            - 旧版用户请先退出程序并备份原安装目录下的 `data/`，升级后核对聊天记录、画像和配置。
+            - 首次运行如被 Windows SmartScreen 拦截，点「更多信息」→「仍要运行」。
+          releaseDraft: false
+          prerelease: false
+
+      - name: 上传 NSIS 安装包产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: DouyinAgent-Tauri-NSIS
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  legacy-windows-installer:
+    name: 旧版 Python + Inno Setup 回退安装包（可选）
+    if: github.event_name == 'workflow_dispatch' && inputs.build_legacy_python == true
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
       UV_DEFAULT_INDEX: https://pypi.org/simple
       HF_ENDPOINT: https://huggingface.co
       PYTHONUTF8: "1"
@@ -26,20 +104,12 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
-      - name: 安装依赖并跑测试
-        run: |
-          uv sync
-          uv run pytest -q
-      - name: 生成安装包
+      - name: 安装依赖
+        run: uv sync
+      - name: 生成旧版安装包
         run: uv run python scripts/build_installer.py
       - uses: actions/upload-artifact@v4
         with:
-          name: DouyinAgent-Setup
+          name: DouyinAgent-Legacy-Setup
           path: dist/*.exe
           if-no-files-found: error
-      - name: 发布到 Releases
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" (Get-ChildItem dist\*.exe).FullName --title "${{ github.ref_name }}" --notes "Windows 离线安装包：下载后双击安装。第一次运行如果被 SmartScreen 拦截，点「更多信息」→「仍要运行」。"

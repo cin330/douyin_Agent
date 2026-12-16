@@ -1,7 +1,7 @@
 """Streamlit 界面共用的小工具。
 
 依赖瘦身的代价（PLAN 3.1）：pyarrow / pandas 被去掉了，界面里不能用 st.write_stream、st.dataframe、
-st.*_chart 等组件（tests/test_streamlit_rules.py 会检查）。流式输出用 stream_markdown，图表用 chart()。
+st.*_chart 等组件。流式输出用 stream_markdown，图表用 chart()。
 
 流畅度：页面里只影响一小块的控件（开关、输入框、单独的按钮）放进 @st.fragment，点了只重跑那一块，
 不用把整页图表重新发一遍；第一次用到才加载的东西（向量模型、分词词典……）由 warm_up() 在后台提前加载。

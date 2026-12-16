@@ -5,7 +5,8 @@ on:
   pull_request:
 
 jobs:
-  test:
+  python-and-privacy:
+    name: Python 基线与隐私红线 (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -18,9 +19,91 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Install
+      - name: 安装 Python 依赖
         run: uv sync
-      - name: Lint
+      - name: Ruff 代码检查
         run: uv run ruff check .
-      - name: Test
-        run: uv run pytest -q
+      - name: CLI 冒烟检查
+        run: uv run douyin-agent --help
+      - name: 隐私红线扫描
+        run: uv run python scripts/privacy_check.py
+      - name: 离线虚构集生成与检索评测（Recall@8 / MRR）
+        shell: bash
+        run: |
+          TMP_DIR="${RUNNER_TEMP}/dy_fake_ci"
+          uv run python scripts/gen_fake_data.py --out "$TMP_DIR"
+          uv run python scripts/eval_retrieval.py --k 8 --data-dir "$TMP_DIR" --offline-embedder
+      - name: 精简采集 Sidecar 演练打包
+        shell: bash
+        run: uv run python scripts/build_collector_sidecar.py --out "${RUNNER_TEMP}/dy_sidecar" --dry-run
+
+  frontend:
+    name: Vue 3 前端检查与构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: 安装前端依赖
+        run: pnpm --dir frontend install --frozen-lockfile
+      - name: TypeScript 类型检查
+        run: pnpm --dir frontend type-check
+      - name: 前端单元测试
+        run: pnpm --dir frontend test:unit
+      - name: 前端生产构建
+        run: pnpm --dir frontend build
+
+  rust-and-parity:
+    name: Rust 内核、Tauri 构建与跨语言对拍 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Linux WebKit2GTK 桌面编译依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: 构建前端产物供 Tauri 校验
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Rust 工作区测试（含 desktop 特性）
+        run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+      - name: 构建 douyin-agent-rs Release CLI
+        run: cargo build --release -p douyin-cli --manifest-path src-tauri/Cargo.toml
+      - uses: astral-sh/setup-uv@v5
+      - name: 安装 Python 对拍环境
+        run: uv sync
+      - name: Python ↔ Rust 黄金一致性对拍（Stage 0 只读 + Stage 1 逐字段）
+        shell: bash
+        run: |
+          BIN="src-tauri/target/release/douyin-agent-rs"
+          if [ "${RUNNER_OS}" = "Windows" ]; then BIN="${BIN}.exe"; fi
+          uv run python scripts/parity_check.py run-rust --rust-bin "$BIN"

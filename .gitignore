@@ -2,6 +2,8 @@
 data/
 *.jsonl
 config.yaml
+需要知道的事情
+1.jpg
 
 # Python
 __pycache__/
@@ -12,6 +14,20 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# Frontend (Vue / Vite / pnpm)
+frontend/node_modules/
+frontend/dist/
+
+# Rust / Tauri 构建产物与打包临时资源
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/models/candle/
+src-tauri/resources/models/bundled.json
+src-tauri/resources/collector-sidecar/app/
+src-tauri/resources/collector-sidecar/python/
+src-tauri/resources/collector-sidecar/.venv/
+src-tauri/resources/collector-sidecar/requirements.txt
 
 # 编辑器 / 系统
 .vscode/

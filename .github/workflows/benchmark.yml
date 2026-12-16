@@ -1,0 +1,79 @@
+name: Candle 性能与质量完整基准（手动触发）
+
+# 完整 64 / 512 / 3900 块向量化压测与 25 题检索质量回归耗时较长，
+# 仅通过 workflow_dispatch 手动触发，不拖慢日常 PR CI。
+on:
+  workflow_dispatch:
+    inputs:
+      runner_os:
+        description: 运行平台
+        type: choice
+        default: ubuntu-latest
+        options:
+          - ubuntu-latest
+          - windows-latest
+      scales:
+        description: 压测规模列表（空格分隔）
+        type: string
+        default: "64 512 3900"
+      distribution:
+        description: 文本长度分布
+        type: choice
+        default: both
+        options:
+          - mixed
+          - uniform
+          - both
+      eval_suite:
+        description: 检索质量评测集
+        type: choice
+        default: full
+        options:
+          - full
+          - smoke
+      batch_size:
+        description: Batch Size
+        type: string
+        default: "16"
+
+jobs:
+  candle-benchmark:
+    runs-on: ${{ inputs.runner_os }}
+    timeout-minutes: 45
+    env:
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      HF_ENDPOINT: https://huggingface.co
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install Python deps
+        run: uv sync
+      - name: Build Rust CLI (Release)
+        run: cargo build --release -p douyin-cli --manifest-path src-tauri/Cargo.toml
+      - name: Prepare Candle Model (BAAI/bge-small-zh-v1.5)
+        run: uv run python scripts/prepare_candle_model.py --endpoint https://huggingface.co
+      - name: Run Candle Compatibility, Recall@8 & Multi-Scale Benchmark
+        shell: bash
+        run: |
+          RS_BIN="src-tauri/target/release/douyin-agent-rs"
+          if [ -f "${RS_BIN}.exe" ]; then RS_BIN="${RS_BIN}.exe"; fi
+          uv run python scripts/eval_candle_compat.py \
+            --rust-bin "${RS_BIN}" \
+            --eval-suite "${{ inputs.eval_suite }}" \
+            --scales ${{ inputs.scales }} \
+            --distribution "${{ inputs.distribution }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --warmup 2 \
+            --runs 5 \
+            --json-out bench-report.json
+      - name: Upload Benchmark Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: candle-benchmark-${{ inputs.runner_os }}
+          path: bench-report.json
+          if-no-files-found: error
