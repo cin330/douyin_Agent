@@ -93,6 +93,12 @@ jobs:
           }
           $mainExe = Get-ChildItem -Path src-tauri/target/release -Filter "*.exe" -File | Sort-Object Length -Descending | Select-Object -First 1
           $nsisExe = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe" -File | Select-Object -First 1
+          if (-not $nsisExe) { throw "未找到 NSIS 安装包" }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $build = $env:GITHUB_SHA.Substring(0, 7)
+            $name = ($nsisExe.BaseName -replace '-setup$', '') + "-$build-setup.exe"
+            $nsisExe = Rename-Item -LiteralPath $nsisExe.FullName -NewName $name -PassThru
+          }
           $mainMb = if ($mainExe) { [math]::Round($mainExe.Length / 1MB, 2) } else { 0.0 }
           $modelMb = SizeMB "src-tauri/resources/models"
           $sidecarMb = SizeMB "src-tauri/resources/collector-sidecar"

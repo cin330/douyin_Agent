@@ -6,6 +6,47 @@ pub mod commands;
 pub mod state;
 
 #[cfg(feature = "desktop")]
+fn install_panic_log(logs: std::path::PathBuf) {
+    use std::io::Write;
+
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // 异常正文和完整路径可能含私信、凭据或用户名，只记录源码文件名和位置。
+        let (file, line, column) = info
+            .location()
+            .map(|loc| {
+                let name = loc.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+                (name, loc.line(), loc.column())
+            })
+            .unwrap_or(("unknown", 0, 0));
+        if std::fs::create_dir_all(&logs).is_ok() {
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join("desktop-panic.log"))
+            {
+                let _ = writeln!(
+                    log,
+                    "{} version={} build={} panic at {file}:{line}:{column}",
+                    chrono::Utc::now().to_rfc3339(),
+                    env!("CARGO_PKG_VERSION"),
+                    option_env!("GITHUB_SHA").unwrap_or("local"),
+                );
+            }
+        }
+        previous(info);
+    }));
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn notify_safe(app: &tauri::AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }));
+}
+
+#[cfg(feature = "desktop")]
 fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("main") {
@@ -20,8 +61,9 @@ pub fn run() {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::Manager;
-    use tauri_plugin_notification::NotificationExt;
 
+    let state = state::AppState::resolve();
+    install_panic_log(state.paths.logs());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 二次启动时唤醒已有主窗口，防止重复打开争夺数据库和浏览器登录态
@@ -29,7 +71,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(state::AppState::resolve())
+        .manage(state)
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.app_handle().state::<state::AppState>();
@@ -37,13 +79,11 @@ pub fn run() {
                     // 后台采集/导入/建库/画像进行中：隐藏到系统托盘，避免直接杀进程导致数据不完整
                     api.prevent_close();
                     let _ = window.hide();
-                    let _ = window
-                        .app_handle()
-                        .notification()
-                        .builder()
-                        .title("抖音记忆助手仍在后台运行")
-                        .body("当前有同步或建库任务未完成，窗口已隐藏至系统托盘，完成后将通知您。")
-                        .show();
+                    notify_safe(
+                        window.app_handle(),
+                        "抖音记忆助手仍在后台运行",
+                        "当前有同步或建库任务未完成，窗口已隐藏至系统托盘，完成后将通知您。",
+                    );
                 }
             }
         })

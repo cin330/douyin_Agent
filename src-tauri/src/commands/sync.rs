@@ -554,7 +554,6 @@ pub async fn start_task(
     req: TaskStartRequestDto,
     on_progress: tauri::ipc::Channel<TaskProgressEvent>,
 ) -> Result<String, String> {
-    use tauri_plugin_notification::NotificationExt;
     let task_label = match &req {
         TaskStartRequestDto::Sync { .. } => "同步与建库",
         TaskStartRequestDto::Import { .. } => "文件导入与建库",
@@ -563,24 +562,16 @@ pub async fn start_task(
     };
     spawn_task(&state, req, move |ev| {
         if ev.status == "done" {
-            let _ = app
-                .notification()
-                .builder()
-                .title(format!("抖音记忆助手 · {}已完成", task_label))
-                .body("可回到主窗口查看最新记忆库与统计结果。")
-                .show();
+            let title = format!("抖音记忆助手 · {}已完成", task_label);
+            crate::notify_safe(&app, &title, "可回到主窗口查看最新记忆库与统计结果。");
         } else if ev.status == "error" {
+            let title = format!("抖音记忆助手 · {}未完成", task_label);
             let reason = ev
                 .hint
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("请打开主窗口查看详细提示并重试。");
-            let _ = app
-                .notification()
-                .builder()
-                .title(format!("抖音记忆助手 · {}未完成", task_label))
-                .body(reason)
-                .show();
+            crate::notify_safe(&app, &title, reason);
         }
         let _ = on_progress.send(ev);
     })

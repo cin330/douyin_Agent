@@ -310,10 +310,9 @@ pub fn parse_cookies(raw: &str) -> Result<Vec<ParsedCookie>> {
         }
         out
     } else {
-        let body = if text.len() >= 7 && text[..7].eq_ignore_ascii_case("cookie:") {
-            &text[7..]
-        } else {
-            text
+        let body = match text.get(..7) {
+            Some(prefix) if prefix.eq_ignore_ascii_case("cookie:") => &text[7..],
+            _ => text,
         };
         let mut out = Vec::new();
         for part in body.replace('\n', ";").split(';') {
@@ -629,6 +628,29 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// 逐行转发子进程管道输出（容错非 UTF-8 字节，避免 Windows/Edge 输出 GBK 日志时提前中断管道读取）。
+async fn forward_pipe_lines<R>(pipe: R, tx: tokio::sync::mpsc::UnboundedSender<String>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string();
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// 启动 Python 采集 Sidecar（`core.collector.worker`），解析 `@@` 事件与中文提示，支持优雅取消。
 pub async fn run_worker<FL, FE>(
     paths: &Paths,
@@ -690,24 +712,10 @@ where
         .ok_or_else(|| CoreError::Collector("无法读取采集子进程输出".to_string()))?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let tx_out = tx.clone();
-    let out_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if tx_out.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let out_task = tokio::spawn(forward_pipe_lines(stdout, tx_out));
     let err_task = child.stderr.take().map(|stderr| {
         let tx_err = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx_err.send(line).is_err() {
-                    break;
-                }
-            }
-        })
+        tokio::spawn(forward_pipe_lines(stderr, tx_err))
     });
     drop(tx);
 
@@ -923,6 +931,8 @@ mod tests {
         assert_eq!(c3[0].value, "s2");
 
         assert!(parse_cookies("ttwid=only_no_session").is_err());
+        // 含中文字符（字节 7 落在多字节 UTF-8 字符内部）不得因切片边界 panic
+        assert!(parse_cookies("这是误粘贴的中文提示内容").is_err());
     }
 
     #[test]

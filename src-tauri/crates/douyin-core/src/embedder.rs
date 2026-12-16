@@ -908,6 +908,30 @@ impl CandleEngine {
     }
 }
 
+/// 在独立 OS 线程上用临时 `current_thread` Tokio 运行时执行异步任务。
+///
+/// 避免在 `tokio::task::spawn_blocking` 线程池或单线程运行时内调用
+/// `tokio::task::block_in_place` 触发 panic，同时保证 `reqwest` 连接池驱动绑定在该临时运行时上。
+fn run_blocking_future<T, Fut>(fut: Fut) -> Result<T>
+where
+    T: Send,
+    Fut: std::future::Future<Output = Result<T>> + Send,
+{
+    std::thread::scope(|s| {
+        let handle = s.spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| CoreError::Embedding(format!("初始化异步运行时失败：{}", e)))?;
+            rt.block_on(fut)
+        });
+        match handle.join() {
+            Ok(res) => res,
+            Err(_) => Err(CoreError::Embedding("异步请求线程异常中止".to_string())),
+        }
+    })
+}
+
 /// 从 HuggingFace / 镜像站下载 Candle 所需的三个模型文件（已存在则跳过）。
 pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Result<()> {
     const FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
@@ -927,12 +951,11 @@ pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Res
         endpoint
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| CoreError::Embedding(format!("初始化下载客户端失败：{}", e)))?;
-
     let download_all = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+            .map_err(|e| CoreError::Embedding(format!("初始化下载客户端失败：{}", e)))?;
         for file in &missing {
             let url = format!("{}/{}/resolve/main/{}", base, cfg.local_model, file);
             let resp = client.get(&url).send().await.map_err(|e| {
@@ -960,16 +983,7 @@ pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Res
         Ok(())
     };
 
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(download_all)),
-        Err(_) => {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| CoreError::Embedding(e.to_string()))?;
-            rt.block_on(download_all)
-        }
-    }
+    run_blocking_future(download_all)
 }
 
 /// 纯 Rust Candle 本地向量化器。
@@ -1094,7 +1108,6 @@ impl Embedder for CandleEmbedder {
 pub struct ApiEmbedder {
     model_id: String,
     cfg: EmbeddingConfig,
-    client: reqwest::Client,
 }
 
 #[derive(Serialize)]
@@ -1120,10 +1133,6 @@ impl ApiEmbedder {
         Self {
             model_id: format!("api:{}:{}", e.base_url, e.model),
             cfg: e.clone(),
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .unwrap_or_default(),
         }
     }
 
@@ -1139,8 +1148,11 @@ impl ApiEmbedder {
             input: texts,
         };
         let fut = async {
-            let resp = self
-                .client
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .map_err(|e| CoreError::Embedding(format!("初始化远程向量客户端失败：{}", e)))?;
+            let resp = client
                 .post(&url)
                 .bearer_auth(key)
                 .json(&req_body)
@@ -1172,16 +1184,7 @@ impl ApiEmbedder {
                 .collect())
         };
 
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => tokio::task::block_in_place(|| handle.block_on(fut)),
-            Err(_) => {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| CoreError::Embedding(e.to_string()))?;
-                rt.block_on(fut)
-            }
-        }
+        run_blocking_future(fut)
     }
 }
 
@@ -1223,5 +1226,52 @@ pub fn create_embedder(cfg: &AppConfig, paths: &Paths) -> Arc<dyn Embedder> {
         Arc::new(CandleEmbedder::new(cfg, paths))
     } else {
         Arc::new(ApiEmbedder::new(cfg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn api_embedder_works_inside_spawn_blocking_and_current_thread_runtime() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    { "index": 0, "embedding": [3.0, 4.0] }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let mut cfg = AppConfig::default();
+        cfg.embedding.provider = "api".to_string();
+        cfg.embedding.base_url = format!("{}/v1", server.uri());
+        cfg.embedding.model = "test-embed".to_string();
+        cfg.embedding.api_key = "test-key".to_string();
+
+        let embedder = Arc::new(ApiEmbedder::new(&cfg));
+
+        // 1. 直接在 current_thread 运行时内调用（原 block_in_place 会 panic）
+        let q = embedder.embed_query("周末去公园").unwrap();
+        assert_eq!(q.len(), 2);
+        assert!((q[0] - 0.6).abs() < 1e-5);
+        assert!((q[1] - 0.8).abs() < 1e-5);
+
+        // 2. 在 spawn_blocking 线程池内调用（与 build.rs 向量化路径一致，原 block_in_place 会 panic）
+        let emb_clone = Arc::clone(&embedder);
+        let docs = tokio::task::spawn_blocking(move || {
+            emb_clone.embed_documents(&["你好世界".to_string()], None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(docs.len(), 1);
+        assert!((docs[0][0] - 0.6).abs() < 1e-5);
+        assert!((docs[0][1] - 0.8).abs() < 1e-5);
     }
 }
