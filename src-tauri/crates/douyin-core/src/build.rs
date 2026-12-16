@@ -164,9 +164,6 @@ pub async fn build(
     }
     report.seconds_videos = t_vid.elapsed().as_secs_f64();
 
-    let vectors = VectorStore::new(&conn);
-    let keywords = KeywordStore::new(&conn);
-
     // 2. 切块与增量对比
     check_cancelled(&opts.cancel)?;
     {
@@ -203,8 +200,8 @@ pub async fn build(
         for id in &removed {
             del.execute(params![id])?;
         }
-        vectors.delete(&removed)?;
-        keywords.delete(&removed)?;
+        VectorStore::new(&conn).delete(&removed)?;
+        KeywordStore::new(&conn).delete(&removed)?;
     }
 
     if !added.is_empty() {
@@ -226,7 +223,7 @@ pub async fn build(
         }
         let fts_items: Vec<(String, String)> =
             added.iter().map(|c| (c.id.clone(), c.text.clone())).collect();
-        keywords.upsert(&fts_items)?;
+        KeywordStore::new(&conn).upsert(&fts_items)?;
     }
 
     report.chunks_total = new_map.len();
@@ -266,8 +263,11 @@ pub async fn build(
                 None => text.clone(),
             })
             .collect();
-        let emb_vecs = embedder.embed_documents(&texts, None)?;
-        vectors.upsert(&ids, &emb_vecs)?;
+        let emb = Arc::clone(&embedder);
+        let emb_vecs = tokio::task::spawn_blocking(move || emb.embed_documents(&texts, None))
+            .await
+            .map_err(|e| CoreError::Embedding(format!("向量化后台任务异常中止：{}", e)))??;
+        VectorStore::new(&conn).upsert(&ids, &emb_vecs)?;
         if let Some(m) = &mut masker {
             m.save(&conn)?;
         }

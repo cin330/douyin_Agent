@@ -5,7 +5,6 @@ use crate::state::AppState;
 use douyin_core::build::{build as core_build, BuildOptions, ProgressCallback};
 use douyin_core::collector;
 use douyin_core::config::{AppConfig, Paths};
-use douyin_core::db;
 use douyin_core::embedder::Embedder;
 use douyin_core::error::CoreError;
 use douyin_core::loader::import_paths;
@@ -33,52 +32,33 @@ pub async fn login_impl(state: &AppState, cookie: Option<String>) -> Result<(), 
     )
     .await
     .map_err(|e| e.to_user_message())?;
-    if let Some(fatal) = out.fatal_hint {
-        return Err(fatal);
-    }
-    if out.exit_code != 0 {
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
         return Err(out
-            .hints
-            .into_iter()
-            .next()
+            .first_error_message()
             .unwrap_or_else(|| format!("扫码登录未完成（退出码 {}）", out.exit_code)));
     }
     Ok(())
 }
 
-pub fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+pub async fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+    let items = if collector::has_browser_profile(&state.paths)
+        || std::env::var_os("DOUYIN_COLLECTOR_PYTHON").is_some()
+    {
+        collector::list_conversations_via_worker(&state.paths, None)
+            .await
+            .map_err(|e| e.to_user_message())?
+    } else {
+        collector::cached_conversations(&state.paths)
+    };
+
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-
-    // 1. 优先展示最近一次刷新得到的抖音会话列表
-    for c in collector::cached_conversations(&state.paths) {
+    for c in items {
         if seen.insert(c.name.clone()) {
             out.push(ContactDto {
                 id: c.id,
                 name: c.name,
             });
-        }
-    }
-
-    // 2. 补充本地数据库里已导入的联系人
-    if let Ok(Some(conn)) = db::open_readonly(&state.paths) {
-        if db::table_exists(&conn, "conversations").unwrap_or(false) {
-            if let Ok(mut stmt) =
-                conn.prepare("SELECT id, name FROM conversations ORDER BY msg_count DESC")
-            {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok(ContactDto {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                    })
-                }) {
-                    for c in rows.flatten() {
-                        if seen.insert(c.name.clone()) {
-                            out.push(c);
-                        }
-                    }
-                }
-            }
         }
     }
     Ok(out)
@@ -266,34 +246,90 @@ async fn execute_task(
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| id.clone())
                 })
+                .filter(|s| !s.trim().is_empty())
                 .collect();
-
-            let args = collector::build_export_args(&names, &paths.raw_jsonl(), incremental);
-            let out =
-                collector::run_worker(&paths, &args, Some(cancel.clone()), |_| {}, |_| {}).await?;
-            let latest_hint = out.hints.last().cloned();
-
-            if let Some(fatal) = out.fatal_hint {
-                return Err(CoreError::Collector(fatal));
+            if names.is_empty() {
+                return Err(CoreError::Collector("请至少选择一个要同步的会话".to_string()));
             }
-            if out.exit_code != 0 {
+
+            // 1. 采集（extract）：拉取指定会话到本地采集器 chat.db（支持取消时优雅合并旧消息）
+            let extract_args = collector::build_extract_args(&names, incremental);
+            let extract_out = collector::run_worker(
+                &paths,
+                &extract_args,
+                Some(cancel.clone()),
+                |_| {},
+                |_| {},
+            )
+            .await?;
+            let latest_hint = extract_out.hints.last().cloned();
+
+            if extract_out.fatal_hint.is_some() || extract_out.exit_code != 0 {
                 return Err(CoreError::Collector(
-                    out.hints.into_iter().next().unwrap_or_else(|| {
-                        format!("采集子进程异常退出（退出码 {}）", out.exit_code)
+                    extract_out.first_error_message().unwrap_or_else(|| {
+                        format!("采集子进程异常退出（退出码 {}）", extract_out.exit_code)
                     }),
                 ));
             }
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+
+            // 2. 导出（export）：将已采集会话转为 ChatLab v0.0.2 JSONL
+            push_progress(
+                &emit,
+                &tid,
+                "running",
+                "正在导出采集到的聊天记录…",
+                40.0,
+                latest_hint.clone(),
+                Some("importing"),
+            );
+            let export_args = collector::build_export_args(&names, &paths.raw_jsonl());
+            let export_out = collector::run_worker(
+                &paths,
+                &export_args,
+                Some(cancel.clone()),
+                |_| {},
+                |_| {},
+            )
+            .await?;
+            if export_out.fatal_hint.is_some() || export_out.exit_code != 0 {
+                return Err(CoreError::Collector(
+                    export_out.first_error_message().unwrap_or_else(|| {
+                        format!("导出聊天记录失败（退出码 {}）", export_out.exit_code)
+                    }),
+                ));
+            }
+            let exported_files: Vec<PathBuf> = export_out
+                .events
+                .iter()
+                .filter(|evt| evt.get("event").and_then(|v| v.as_str()) == Some("exported"))
+                .filter_map(|evt| evt.get("file").and_then(|v| v.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
+
             push_progress(
                 &emit,
                 &tid,
                 "running",
                 "正在导入新采集的消息…",
-                50.0,
-                latest_hint,
+                55.0,
+                export_out.hints.last().cloned().or(latest_hint),
                 Some("importing"),
             );
-            let raw_dir = paths.raw_jsonl();
-            let _ = import_paths(&[raw_dir], &paths, Some(&cfg), false)?;
+            let import_targets = if exported_files.is_empty() {
+                vec![paths.raw_jsonl()]
+            } else {
+                exported_files
+            };
+            let (reports, _) = import_paths(&import_targets, &paths, Some(&cfg), false)?;
+            if let Some(err) = reports.iter().find_map(|r| r.error.clone()) {
+                if reports.iter().all(|r| r.error.is_some()) {
+                    return Err(CoreError::Import(err));
+                }
+            }
             push_progress(
                 &emit,
                 &tid,
@@ -484,8 +520,10 @@ pub async fn login(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn list_conversations(state: tauri::State<'_, AppState>) -> Result<Vec<ContactDto>, String> {
-    list_conversations_impl(&state)
+pub async fn list_conversations(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ContactDto>, String> {
+    list_conversations_impl(&state).await
 }
 
 #[cfg(feature = "desktop")]

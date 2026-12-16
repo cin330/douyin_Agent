@@ -7,10 +7,11 @@ import CitationDrawer from './components/CitationDrawer.vue'
 import TaskBanner from './components/TaskBanner.vue'
 import SyncView from './views/SyncView.vue'
 import SetupView from './views/SetupView.vue'
+import ChatView from './views/ChatView.vue'
 import MarkdownStream from './components/MarkdownStream.vue'
 import { router } from './router'
 import { useChat } from './stores/chat'
-import { useApp } from './stores/app'
+import { useApp, failure } from './stores/app'
 import { bridge, type StreamEvent, type TaskProgressEvent, type StatsData } from './api/bridge'
 
 beforeEach(() => {
@@ -377,5 +378,62 @@ describe('页面交互与错误恢复', () => {
     expect(app.taskCounts).toEqual({ done: 200, total: 500 })
     expect(app.taskSpeed).toBe('50.0 个片段/秒')
     expect(app.taskRemaining).toBe('约 6 秒')
+  })
+  it('failure 保留中文 Error 文案并屏蔽英文底层报错', () => {
+    expect(failure(new Error('旧版对话记录格式损坏，请从备份恢复'))).toBe(
+      '旧版对话记录格式损坏，请从备份恢复',
+    )
+    expect(failure(new Error('ECONNREFUSED 127.0.0.1'))).toContain('桌面服务未响应')
+    expect(failure('连接超时，请检查网络后重试')).toBe('连接超时，请检查网络后重试')
+  })
+  it('对话重试在按语气回复未选联系人时不丢失原消息，且联系人搜索忽略大小写', async () => {
+    const chat = useChat()
+    const stats = await bridge.getStats(null)
+    vi.spyOn(bridge, 'getStats').mockResolvedValue({
+      ...stats,
+      contacts: [
+        { id: 'c-alice', name: 'Alice小夏', messages: 12, mine: 6, activeDays: 3, replyMinutes: 2 },
+      ],
+    })
+    vi.spyOn(bridge, 'listSessions').mockResolvedValue([
+      {
+        id: 's1',
+        title: '周末计划',
+        messages: [
+          { role: 'user', text: '周末去哪玩？' },
+          { role: 'assistant', text: '', note: '模型超时，请重试' },
+        ],
+      },
+    ])
+    const origShow = HTMLDialogElement.prototype.showModal
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      await router.push('/chat/s1')
+      await router.isReady()
+      const wrapper = mount(ChatView, { global: { plugins: [router] } })
+      await flushPromises()
+      // 切换「按我的语气回复」但不选联系人，点击重试时应弹出联系人选择且保留原对话
+      const replyBtn = wrapper.findAll('button').find((b) => b.text().includes('按我的语气回复'))!
+      await replyBtn.trigger('click')
+      await flushPromises()
+      // 先关闭弹窗，验证重试按钮会拦截且不删掉消息
+      const dialog = wrapper.get('dialog')
+      const closeBtn = dialog.findAll('button').find((b) => b.text().includes('完成'))
+      expect(closeBtn?.attributes('disabled')).toBeDefined()
+      await dialog.trigger('cancel')
+      await flushPromises()
+      const retryBtn = wrapper.findAll('button').find((b) => b.text().includes('重试这条提问'))!
+      await retryBtn.trigger('click')
+      await flushPromises()
+      expect(chat.active?.messages).toHaveLength(2)
+      // 搜索框忽略大小写匹配 Alice小夏
+      const searchInput = dialog.get('input[placeholder="搜索联系人"]')
+      await searchInput.setValue('alice')
+      expect(dialog.text()).toContain('Alice小夏')
+      wrapper.unmount()
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShow
+    }
   })
 })

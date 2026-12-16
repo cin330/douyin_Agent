@@ -42,9 +42,12 @@ const examples = [
 const thread = ref<HTMLElement>(),
   box = ref<HTMLTextAreaElement>()
 const contacts = ref<Rank[]>()
-const filtered = computed(() =>
-  (contacts.value ?? app.stats?.contacts ?? []).filter((c) => c.name.includes(search.value)),
-)
+const filtered = computed(() => {
+  const q = search.value.toLowerCase()
+  return (contacts.value ?? app.stats?.contacts ?? []).filter((c) =>
+    c.name.toLowerCase().includes(q),
+  )
+})
 const messages = computed(() => chat.active?.messages ?? [])
 onMounted(async () => {
   await chat.init()
@@ -130,6 +133,14 @@ function toggleReply() {
 }
 function retryMessage(index: number) {
   if (chat.streaming || chat.loadingHistory) return
+  if (since.value && until.value && since.value > until.value) {
+    modal.value = '时间范围'
+    return
+  }
+  if (reply.value && selected.value.length !== 1) {
+    void people()
+    return
+  }
   const list = chat.active?.messages
   if (!list) return
   const prev = list[index - 1]

@@ -5,7 +5,7 @@ use crate::chunker::fmt_dt;
 use crate::config::{load_config, AppConfig, Paths};
 use crate::db;
 use crate::embedder::{create_embedder, Embedder};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::etl::take_chars;
 use crate::llm::{ChatMessage, ChatOptions, LlmClient};
 use crate::masking::{Masker, StreamUnmasker};
@@ -197,7 +197,8 @@ fn hits_to_sources(hits: &[Hit]) -> Vec<StoredSource> {
         .collect()
 }
 
-/// 异步流式问答（支持普通 RAG 问答与「按我的语气回复」两种模式），按 `meta → delta* → done/error` 推送。
+/// 异步流式问答（支持普通 RAG 问答与「按我的语气回复」两种模式），
+/// 严格保证每次调用按 `meta → delta* → done/error` 仅发送一次终态事件（`done` 或 `error`）。
 pub async fn ask_stream<F>(
     paths: &Paths,
     cfg: Option<&AppConfig>,
@@ -210,6 +211,54 @@ pub async fn ask_stream<F>(
 where
     F: FnMut(StreamEvent),
 {
+    let mut terminated = false;
+    let mut safe_emit = |ev: StreamEvent| {
+        if terminated {
+            return;
+        }
+        if matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error { .. }) {
+            terminated = true;
+        }
+        on_event(ev);
+    };
+
+    let res = ask_stream_inner(paths, cfg, params, embedder, llm, cancel, &mut safe_emit).await;
+    match res {
+        Ok(text) => {
+            if !terminated {
+                safe_emit(StreamEvent::Done {
+                    message_id: uuid::Uuid::new_v4().to_string(),
+                });
+            }
+            Ok(text)
+        }
+        Err(e) => {
+            if !terminated {
+                safe_emit(StreamEvent::Error {
+                    message: e.to_user_message(),
+                });
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn ask_stream_inner<F>(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    params: AskParams,
+    embedder: Option<Arc<dyn Embedder>>,
+    llm: Option<Arc<LlmClient>>,
+    cancel: Option<CancellationToken>,
+    on_event: &mut F,
+) -> Result<String>
+where
+    F: FnMut(StreamEvent),
+{
+    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        return Err(CoreError::Cancelled);
+    }
+
     let owned_cfg;
     let cfg = match cfg {
         Some(c) => c,
@@ -221,7 +270,7 @@ where
     let llm = llm.unwrap_or_else(|| Arc::new(LlmClient::new(cfg.llm.clone())));
 
     if params.reply_in_style {
-        return run_style_reply(paths, cfg, &params, &llm, cancel, &mut on_event).await;
+        return run_style_reply(paths, cfg, &params, &llm, cancel, on_event).await;
     }
 
     let embedder = embedder.unwrap_or_else(|| create_embedder(cfg, paths));
@@ -401,12 +450,7 @@ where
             });
             Ok(final_text)
         }
-        Err(e) => {
-            on_event(StreamEvent::Error {
-                message: e.to_string(),
-            });
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }
 
@@ -576,11 +620,6 @@ where
             });
             Ok(final_text)
         }
-        Err(e) => {
-            on_event(StreamEvent::Error {
-                message: e.to_string(),
-            });
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }

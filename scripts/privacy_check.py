@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -17,8 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 SKIP_DIRS = {
     ".git",
+    ".pytest_cache",
     ".venv",
     ".ruff_cache",
+    "build",
     "data",
     "dist",
     "node_modules",
@@ -85,40 +88,44 @@ def _is_allowed(line: str, match_text: str) -> bool:
 
 def scan_repo(root: Path) -> list[dict]:
     findings: list[dict] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root)
-        if any(part in SKIP_DIRS for part in rel.parts):
-            continue
-        if path.suffix.lower() in SKIP_SUFFIXES:
-            continue
-        # 跳过锁文件与上游未改动说明外的二进制大文件
-        if path.name in ("uv.lock", "pnpm-lock.yaml", "Cargo.lock", "package-lock.json"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for label, pattern in RULES:
-                for m in pattern.finditer(line):
-                    val = m.group(0)
-                    if _is_allowed(line, val):
-                        continue
-                    # 忽略纯时间戳毫秒数等 11 位非手机号（例如 1715342400000 是 13 位已被边界排除，这里仅报告 11 位）
-                    findings.append(
-                        {
-                            "file": str(rel),
-                            "line": lineno,
-                            "rule": label,
-                            "sample": val[:8] + "..." + val[-4:] if len(val) > 14 else val,
-                        }
-                    )
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            path = base / name
+            rel = path.relative_to(root)
+            if path.suffix.lower() in SKIP_SUFFIXES:
+                continue
+            # 跳过锁文件与上游未改动说明外的二进制大文件
+            if name in ("uv.lock", "pnpm-lock.yaml", "Cargo.lock", "package-lock.json"):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                for label, pattern in RULES:
+                    for m in pattern.finditer(line):
+                        val = m.group(0)
+                        if _is_allowed(line, val):
+                            continue
+                        # 忽略纯时间戳毫秒数等 11 位非手机号（例如 1715342400000 是 13 位已被边界排除，这里仅报告 11 位）
+                        findings.append(
+                            {
+                                "file": str(rel),
+                                "line": lineno,
+                                "rule": label,
+                                "sample": val[:8] + "..." + val[-4:] if len(val) > 14 else val,
+                            }
+                        )
     return findings
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="隐私与密钥红线扫描")
     parser.add_argument("--root", type=Path, default=ROOT, help="扫描根目录")
     args = parser.parse_args()

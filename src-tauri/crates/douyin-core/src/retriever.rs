@@ -254,15 +254,24 @@ pub fn search(
         }
     }
 
+    let has_vectors: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM chunk_vectors LIMIT 1)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        != 0;
+
     let mut rankings = Vec::new();
     let mut weights = Vec::new();
     for (q, w) in &queries {
-        let qvec = embedder.embed_query(q)?;
-        let vhits = vectors.search(&qvec, cfg.vector_k, allowed.as_ref())?;
+        if has_vectors {
+            let qvec = embedder.embed_query(q)?;
+            let vhits = vectors.search(&qvec, cfg.vector_k, allowed.as_ref())?;
+            rankings.push(vhits.into_iter().map(|(cid, _)| cid).collect());
+            weights.push(*w);
+        }
         let khits = keywords.search(q, cfg.keyword_k, allowed.as_ref())?;
-        rankings.push(vhits.into_iter().map(|(cid, _)| cid).collect());
         rankings.push(khits.into_iter().map(|(cid, _)| cid).collect());
-        weights.push(*w);
         weights.push(*w);
     }
 

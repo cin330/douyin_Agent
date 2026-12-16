@@ -2,7 +2,7 @@
 
 use crate::config::Paths;
 use crate::db;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,25 +62,36 @@ pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<b
     if !path.exists() {
         return Ok(false);
     }
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(_) => {
-            db::set_meta(conn, MIGRATED_KEY, "1")?;
-            return Ok(false);
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        CoreError::Import(format!(
+            "读取旧版对话记录 {} 失败（{}）；未修改数据库，请检查文件权限或关闭占用程序后重试",
+            path.display(),
+            e
+        ))
+    })?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| {
+        CoreError::Import(format!(
+            "旧版对话记录 {} 格式损坏（{}）；未修改数据库，请从备份恢复或移走损坏文件后重试",
+            path.display(),
+            e
+        ))
+    })?;
+    let Some(obj) = val.as_object() else {
+        return Err(CoreError::Import(
+            "旧版对话记录格式异常：根节点不是 JSON 对象；未修改数据库，请检查或移走该文件后重试"
+                .to_string(),
+        ));
+    };
+    let items = match obj.get("messages") {
+        None => Vec::new(),
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(_) => {
+            return Err(CoreError::Import(
+                "旧版对话记录格式异常：messages 不是数组；未修改数据库，请检查或移走该文件后重试"
+                    .to_string(),
+            ));
         }
     };
-    let val: Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => {
-            db::set_meta(conn, MIGRATED_KEY, "1")?;
-            return Ok(false);
-        }
-    };
-    let items = val
-        .get("messages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
 
     let valid: Vec<&serde_json::Map<String, Value>> = items
         .iter()
@@ -103,10 +114,22 @@ pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<b
         return Ok(false);
     }
 
-    // 迁移前保留一份只读备份（不覆盖已有备份），方便异常时手工回退
+    // 迁移前必须成功保留一份备份（不覆盖已有备份），避免异常时无法回退
     let backup_path = path.with_extension("json.bak");
+    if backup_path.is_dir() {
+        return Err(CoreError::Import(format!(
+            "备份旧版对话记录失败：{} 是同名目录；已中止迁移以保护原数据",
+            backup_path.display()
+        )));
+    }
     if !backup_path.exists() {
-        let _ = fs::copy(&path, &backup_path);
+        fs::copy(&path, &backup_path).map_err(|e| {
+            CoreError::Import(format!(
+                "备份旧版对话记录到 {} 失败（{}）；已中止迁移以保护原数据",
+                backup_path.display(),
+                e
+            ))
+        })?;
     }
 
     let now = now_secs();
@@ -436,5 +459,49 @@ mod tests {
         delete_session(&conn, &sessions[0].id).unwrap();
         assert!(!migrate_legacy_chat_history(&conn, &paths).unwrap());
         assert!(list_sessions(&conn).unwrap().is_empty());
+        assert!(paths.chat_history().with_extension("json.bak").is_file());
+    }
+
+    #[test]
+    fn legacy_migration_failures_do_not_mark_migrated_and_can_recover() {
+        // 1. 损坏 JSON：返回错误、不写已迁移标记、修复后可正常迁入
+        let dir1 = tempdir().unwrap();
+        let paths1 = Paths::from_data_dir(dir1.path());
+        fs::write(paths1.chat_history(), "{broken json").unwrap();
+        let conn1 = db::connect(&paths1).unwrap();
+        assert!(migrate_legacy_chat_history(&conn1, &paths1).is_err());
+        assert!(db::get_meta(&conn1, MIGRATED_KEY).unwrap().is_none());
+        assert!(list_sessions(&conn1).unwrap().is_empty());
+
+        fs::write(
+            paths1.chat_history(),
+            r#"{"version":1,"messages":[{"role":"user","content":"恢复测试"},{"role":"assistant","content":"已恢复"}]}"#,
+        )
+        .unwrap();
+        assert!(migrate_legacy_chat_history(&conn1, &paths1).unwrap());
+        assert_eq!(db::get_meta(&conn1, MIGRATED_KEY).unwrap().as_deref(), Some("1"));
+        assert_eq!(list_sessions(&conn1).unwrap().len(), 1);
+
+        // 2. 读取失败（同名目录占坑）：返回错误且不写迁移标记
+        let dir2 = tempdir().unwrap();
+        let paths2 = Paths::from_data_dir(dir2.path());
+        fs::create_dir_all(paths2.chat_history()).unwrap();
+        let conn2 = db::connect(&paths2).unwrap();
+        assert!(migrate_legacy_chat_history(&conn2, &paths2).is_err());
+        assert!(db::get_meta(&conn2, MIGRATED_KEY).unwrap().is_none());
+
+        // 3. 备份失败（.json.bak 是目录）：返回错误、不写迁移标记、不写入数据库
+        let dir3 = tempdir().unwrap();
+        let paths3 = Paths::from_data_dir(dir3.path());
+        fs::write(
+            paths3.chat_history(),
+            r#"{"version":1,"messages":[{"role":"user","content":"备份失败测试"}]}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(paths3.chat_history().with_extension("json.bak")).unwrap();
+        let conn3 = db::connect(&paths3).unwrap();
+        assert!(migrate_legacy_chat_history(&conn3, &paths3).is_err());
+        assert!(db::get_meta(&conn3, MIGRATED_KEY).unwrap().is_none());
+        assert!(list_sessions(&conn3).unwrap().is_empty());
     }
 }

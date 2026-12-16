@@ -561,6 +561,10 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="Python ↔ Rust 对拍、只读校验与性能基准工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

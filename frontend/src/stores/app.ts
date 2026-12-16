@@ -10,10 +10,10 @@ import {
 } from '../api/bridge'
 
 export const fmt = (n: number) => n.toLocaleString('zh-CN')
-export const failure = (err: unknown) =>
-  typeof err === 'string' && /[\u4e00-\u9fa5]/.test(err)
-    ? err
-    : '桌面服务未响应，请确认对应功能已接入后重试。'
+export const failure = (err: unknown) => {
+  const text = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
+  return /[\u4e00-\u9fa5]/.test(text) ? text : '桌面服务未响应，请确认对应功能已接入后重试。'
+}
 
 export function parseCounts(step: string): { done?: number; total?: number } {
   const m = step.match(/(\d+)\s*\/\s*(\d+)/)

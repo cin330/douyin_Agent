@@ -81,6 +81,34 @@ jobs:
           releaseDraft: false
           prerelease: false
 
+      - name: 统计各组件与安装包体积
+        shell: pwsh
+        run: |
+          function SizeMB($path) {
+            if (-not (Test-Path $path)) { return 0.0 }
+            $item = Get-Item $path
+            if (-not $item.PSIsContainer) { return [math]::Round($item.Length / 1MB, 2) }
+            $sum = (Get-ChildItem -Path $path -Recurse -File | Measure-Object Length -Sum).Sum
+            return [math]::Round(($sum ?? 0) / 1MB, 2)
+          }
+          $mainExe = Get-ChildItem -Path src-tauri/target/release -Filter "*.exe" -File | Sort-Object Length -Descending | Select-Object -First 1
+          $nsisExe = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe" -File | Select-Object -First 1
+          $mainMb = if ($mainExe) { [math]::Round($mainExe.Length / 1MB, 2) } else { 0.0 }
+          $modelMb = SizeMB "src-tauri/resources/models"
+          $sidecarMb = SizeMB "src-tauri/resources/collector-sidecar"
+          $nsisMb = if ($nsisExe) { [math]::Round($nsisExe.Length / 1MB, 2) } else { 0.0 }
+          $lines = @(
+            "### Windows Tauri v2 NSIS 构建体积实测",
+            "| 组件 | 体积 |",
+            "| --- | --- |",
+            "| 主程序 ($($mainExe.Name)) | $mainMb MB |",
+            "| 预置 Candle 模型 | $modelMb MB |",
+            "| 精简采集 Sidecar（未压缩） | $sidecarMb MB |",
+            "| Windows NSIS 安装包 ($($nsisExe.Name)) | $nsisMb MB |"
+          )
+          $lines | ForEach-Object { Write-Host $_ }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
       - name: 上传 NSIS 安装包产物
         uses: actions/upload-artifact@v4
         with:

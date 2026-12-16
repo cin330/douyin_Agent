@@ -93,6 +93,10 @@ def prepare_model(
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="下载并校验 Candle 本地向量模型文件")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="HuggingFace 模型仓库名")
     parser.add_argument("--out", type=Path, default=None, help="目标目录")

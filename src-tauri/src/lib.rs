@@ -57,7 +57,11 @@ pub fn run() {
                 .tooltip("抖音记忆助手")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let state = app.state::<state::AppState>();
+                        state.tasks.cancel_all();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

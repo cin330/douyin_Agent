@@ -179,12 +179,16 @@ def build_sidecar(out_dir: Path, *, dry_run: bool = False, portable: bool = Fals
             )
             runtime_dir = venv_dir
 
+        # 与 Rust 侧 collector.rs 保持一致：使用 -E -s（不启用 -I/-P，确保 cwd=app_dir 在 sys.path 中）
+        # 同时清理宿主 PYTHON* 环境变量，避免被系统 Python 配置污染。
         smoke_cmd = (
-            [str(py_bin), "-I", "-X", "utf8", "-m", "core.collector.worker", "--help"]
+            [str(py_bin), "-E", "-s", "-X", "utf8", "-m", "core.collector.worker", "--help"]
             if portable
             else [str(py_bin), "-E", "-s", "-m", "core.collector.worker", "--help"]
         )
-        smoke_env = {**os.environ, "DOUYIN_COLLECTOR_DATA_DIR": str(out_dir / ".smoke_tmp")}
+        smoke_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+        smoke_env["DOUYIN_COLLECTOR_DATA_DIR"] = str(out_dir / ".smoke_tmp")
+        smoke_env["PYTHONUTF8"] = "1"
         res = subprocess.run(
             smoke_cmd,
             cwd=app_dir,
@@ -212,6 +216,10 @@ def build_sidecar(out_dir: Path, *, dry_run: bool = False, portable: bool = Fals
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="构建精简版 Python 采集 Sidecar")
     parser.add_argument("--out", type=Path, default=ROOT / "dist" / "collector-sidecar", help="输出目录")
     parser.add_argument("--dry-run", action="store_true", help="仅拷贝采集代码与依赖清单，不安装 Python")

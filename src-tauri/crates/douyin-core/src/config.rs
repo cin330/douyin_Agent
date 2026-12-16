@@ -212,6 +212,15 @@ fn detect_default_root() -> PathBuf {
             return p;
         }
     }
+    // 已安装桌面端优先绑定自身安装目录（exe 同级含 prompts/ 或 resources/prompts/），
+    // 防止在仓库或其他目录命令行启动安装版时被当前工作目录劫持 data/ 与预置模型路径。
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if looks_like_root(parent) {
+                return parent.to_path_buf();
+            }
+        }
+    }
     if let Ok(cwd) = env::current_dir() {
         for ancestor in cwd.ancestors() {
             if looks_like_root(ancestor) {

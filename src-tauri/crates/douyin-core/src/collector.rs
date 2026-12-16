@@ -361,6 +361,32 @@ pub struct CollectorConversation {
     pub name: String,
 }
 
+fn parse_conversation_items(arr: &[Value]) -> Vec<CollectorConversation> {
+    let mut seen = HashSet::new();
+    arr.iter()
+        .filter_map(|item| {
+            let nick = item
+                .get("nickname")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)?
+                .trim();
+            if nick.is_empty() || !seen.insert(nick.to_string()) {
+                return None;
+            }
+            let id = item
+                .get("id")
+                .or_else(|| item.get("conv_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(nick);
+            Some(CollectorConversation {
+                id: id.to_string(),
+                name: nick.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// 读取最近一次刷新保存的 `data/collector/conversations.json`。
 pub fn cached_conversations(paths: &Paths) -> Vec<CollectorConversation> {
     let path = paths.collector().join("conversations.json");
@@ -372,27 +398,13 @@ pub fn cached_conversations(paths: &Paths) -> Vec<CollectorConversation> {
     };
     val.get("items")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let nick = item.get("nickname").and_then(Value::as_str)?.trim();
-                    if nick.is_empty() {
-                        return None;
-                    }
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("conv_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(nick);
-                    Some(CollectorConversation {
-                        id: id.to_string(),
-                        name: nick.to_string(),
-                    })
-                })
-                .collect()
-        })
+        .map(|arr| parse_conversation_items(arr))
         .unwrap_or_default()
+}
+
+/// 检查是否已有采集器浏览器登录态目录。
+pub fn has_browser_profile(paths: &Paths) -> bool {
+    paths.collector().join("browser_profile").is_dir()
 }
 
 /// 采集子进程启动运行时描述（优先打包后的精简 Sidecar，开发环境回退 `.venv` / `uv` / 系统 Python）。
@@ -563,9 +575,10 @@ fn browser_channel_env(paths: &Paths) -> String {
 
 fn cancel_grace_secs(cmd: &str) -> u64 {
     match cmd {
-        "export" => 90,
+        "extract" => 90,
+        "export" => 30,
         "voices" => 60,
-        "conversations" => 30,
+        "list" | "conversations" => 30,
         "login" => 15,
         _ => 10,
     }
@@ -577,6 +590,26 @@ pub struct WorkerOutput {
     pub fatal_hint: Option<String>,
     pub hints: Vec<String>,
     pub events: Vec<Value>,
+}
+
+impl WorkerOutput {
+    /// 提取最明确的中文错误提示（优先致命提示，其次 worker 的 `error` 事件，最后一般提示）。
+    pub fn first_error_message(&self) -> Option<String> {
+        if let Some(ref f) = self.fatal_hint {
+            return Some(f.clone());
+        }
+        for evt in &self.events {
+            if evt.get("event").and_then(Value::as_str) == Some("error") {
+                if let Some(msg) = evt.get("message").and_then(Value::as_str) {
+                    let trimmed = msg.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        self.hints.first().cloned()
+    }
 }
 
 /// 强制清理采集子进程及其子进程树（Windows 下清理 Playwright Node 驱动与 Edge 残留进程）。
@@ -655,7 +688,28 @@ where
         .stdout
         .take()
         .ok_or_else(|| CoreError::Collector("无法读取采集子进程输出".to_string()))?;
-    let mut reader = BufReader::new(stdout).lines();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let tx_out = tx.clone();
+    let out_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if tx_out.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let err_task = child.stderr.take().map(|stderr| {
+        let tx_err = tx.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if tx_err.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    drop(tx);
 
     let mut shown: HashSet<String> = HashSet::new();
     let mut hints = Vec::new();
@@ -665,15 +719,17 @@ where
     let subcmd = args.first().map(String::as_str).unwrap_or("");
     let grace = Duration::from_secs(cancel_grace_secs(subcmd));
     let mut cancel_deadline: Option<tokio::time::Instant> = None;
+    let mut forced_kill = false;
 
     loop {
         let next_line = if let Some(ref token) = cancel {
             if let Some(deadline) = cancel_deadline {
-                match tokio::time::timeout_at(deadline, reader.next_line()).await {
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
                     Ok(res) => res,
                     Err(_) => {
                         on_line("⏹ 等太久了，强制结束采集子进程树");
                         kill_process_tree(&mut child).await;
+                        forced_kill = true;
                         break;
                     }
                 }
@@ -685,15 +741,15 @@ where
                         on_line(&format!("⏹ 收到取消，正在安全地停下（最多等 {} 秒）……", grace.as_secs()));
                         continue;
                     }
-                    res = reader.next_line() => res,
+                    res = rx.recv() => res,
                 }
             }
         } else {
-            reader.next_line().await
+            rx.recv().await
         };
 
         match next_line {
-            Ok(Some(line)) => {
+            Some(line) => {
                 if let Some(json_str) = line.strip_prefix("@@") {
                     if let Ok(evt) = serde_json::from_str::<Value>(json_str) {
                         let is_dup_err = evt.get("event").and_then(Value::as_str) == Some("error")
@@ -725,12 +781,23 @@ where
                     }
                 }
             }
-            Ok(None) => break,
-            Err(_) => break,
+            None => break,
         }
     }
 
+    if forced_kill {
+        out_task.abort();
+        if let Some(ref t) = err_task {
+            t.abort();
+        }
+    }
     let status = child.wait().await?;
+    if !forced_kill {
+        let _ = out_task.await;
+        if let Some(t) = err_task {
+            let _ = t.await;
+        }
+    }
     let _ = fs::remove_file(&cancel_file);
 
     if cancel_deadline.is_some() {
@@ -768,34 +835,72 @@ pub async fn import_cookies_via_worker(
     let _ = fs::remove_file(&tmp);
 
     let out = res?;
-    if let Some(fatal) = out.fatal_hint {
-        return Err(CoreError::Collector(fatal));
-    }
-    if out.exit_code != 0 {
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
         let msg = out
-            .hints
-            .into_iter()
-            .next()
+            .first_error_message()
             .unwrap_or_else(|| format!("Cookie 导入失败（退出码 {}）", out.exit_code));
         return Err(CoreError::Collector(msg));
     }
     Ok(())
 }
 
-/// 构造 `export` 子进程参数：每个会话名单独 `--name=...`，避免含逗号昵称被拆碎。
-pub fn build_export_args(names: &[String], out_dir: &Path, incremental: bool) -> Vec<String> {
-    let mut args = vec![
-        "export".to_string(),
+/// 构造 `list` 子进程参数。
+pub fn build_list_args(out_file: &Path) -> Vec<String> {
+    vec![
+        "list".to_string(),
         "--out".to_string(),
-        out_dir.display().to_string(),
-    ];
+        out_file.display().to_string(),
+    ]
+}
+
+/// 构造 `extract` 子进程参数：每个会话名单独 `--name=...`，避免含逗号昵称被拆碎。
+pub fn build_extract_args(names: &[String], incremental: bool) -> Vec<String> {
+    let mut args = vec!["extract".to_string()];
+    for name in names {
+        args.push(format!("--name={}", name));
+    }
     if incremental {
         args.push("--incremental".to_string());
     }
+    args
+}
+
+/// 构造 `export` 子进程参数：从采集器 `chat.db` 导出 ChatLab JSONL 到 `out_dir`。
+pub fn build_export_args(names: &[String], out_dir: &Path) -> Vec<String> {
+    let mut args = vec![
+        "export".to_string(),
+        "--out-dir".to_string(),
+        out_dir.display().to_string(),
+    ];
     for name in names {
         args.push(format!("--name={}", name));
     }
     args
+}
+
+/// 调用采集子进程 `list` 刷新抖音私信会话列表并更新 `data/collector/conversations.json`。
+pub async fn list_conversations_via_worker(
+    paths: &Paths,
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<CollectorConversation>> {
+    paths.ensure()?;
+    let out_file = paths.collector().join("conversations.json");
+    let args = build_list_args(&out_file);
+    let out = run_worker(paths, &args, cancel, |_| {}, |_| {}).await?;
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
+        let msg = out
+            .first_error_message()
+            .unwrap_or_else(|| format!("刷新会话列表失败（退出码 {}）", out.exit_code));
+        return Err(CoreError::Collector(msg));
+    }
+    for evt in out.events.iter().rev() {
+        if evt.get("event").and_then(Value::as_str) == Some("conversations") {
+            if let Some(arr) = evt.get("items").and_then(Value::as_array) {
+                return Ok(parse_conversation_items(arr));
+            }
+        }
+    }
+    Ok(cached_conversations(paths))
 }
 
 #[cfg(test)]
@@ -821,14 +926,22 @@ mod tests {
     }
 
     #[test]
-    fn export_args_keep_comma_names_intact() {
-        let args = build_export_args(
-            &["散步搭子,二组".into(), "小满".into()],
-            Path::new("/tmp/raw"),
-            true,
-        );
-        assert!(args.contains(&"--name=散步搭子,二组".to_string()));
-        assert!(args.contains(&"--incremental".to_string()));
+    fn extract_and_export_args_match_worker_cli_and_keep_comma_names() {
+        let names = vec!["散步搭子,二组".to_string(), "小满".to_string()];
+        let extract = build_extract_args(&names, true);
+        assert_eq!(extract[0], "extract");
+        assert!(extract.contains(&"--name=散步搭子,二组".to_string()));
+        assert!(extract.contains(&"--incremental".to_string()));
+
+        let export = build_export_args(&names, Path::new("/tmp/raw"));
+        assert_eq!(export[0], "export");
+        assert_eq!(export[1], "--out-dir");
+        assert!(export.contains(&"--name=散步搭子,二组".to_string()));
+        assert!(!export.contains(&"--incremental".to_string()));
+
+        let list = build_list_args(Path::new("/tmp/conversations.json"));
+        assert_eq!(list[0], "list");
+        assert_eq!(list[1], "--out");
     }
 
     #[test]
@@ -854,5 +967,28 @@ mod tests {
         assert_eq!(rt.program, sidecar_py);
         assert_eq!(rt.workdir, sidecar.join("app"));
         assert!(rt.isolated);
+    }
+
+    #[test]
+    fn worker_output_prioritizes_fatal_and_error_events() {
+        let out = WorkerOutput {
+            exit_code: 2,
+            fatal_hint: None,
+            hints: vec!["一般提示".into()],
+            events: vec![json!({"event": "error", "message": "没有登录，请先运行登录（扫码）"})],
+        };
+        assert_eq!(
+            out.first_error_message().as_deref(),
+            Some("没有登录，请先运行登录（扫码）")
+        );
+
+        let items = parse_conversation_items(&[
+            json!({"nickname": "散步搭子,二组", "time": "刚刚"}),
+            json!({"nickname": "散步搭子,二组", "time": "重复项"}),
+            json!({"name": "小满", "conv_id": "c_xm"}),
+        ]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "散步搭子,二组");
+        assert_eq!(items[1].id, "c_xm");
     }
 }
