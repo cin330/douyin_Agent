@@ -105,14 +105,15 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_windows_install.ps1 `
 
 ---
 
-## 5. 实机验收结果回填模板（验收后回填至 `plan.md` 与 `docs/performance-report.md`）
+## 5. 实机验收结果记录（2026-12-16 Windows 11 x64 实测，Run `49791976448` / 提交 `a5c290e`）
 
 | 指标 | 实测结果 | 测试机器 / 系统版本 |
 | --- | --- | --- |
-| Windows Tauri 主程序体积 | `待填 MB` | |
-| 预置 Candle 模型体积 | `待填 MB` | |
-| 精简采集 Sidecar 体积（安装后 / 压缩） | `167.12 MB / 61.17 MB (ZIP)` | Windows 11 x64（2026-12-16 实测） |
-| 完整 Windows NSIS 安装包大小 | `待填 MB` | |
-| 冷启动到首屏可操作 | `待填 ms` | |
-| 桌面端空闲内存（工作集） | `待填 MB` | |
-| 洁净环境验收结论 | `待实机验收` | |
+| Windows Tauri 主程序体积（`douyin-agent-desktop.exe`） | **`25.39 MB`** | Windows 11 x64（2026-12-16） |
+| Windows 独立 CLI 体积（`douyin-agent-rs-windows-x86_64.exe`） | **`14.75 MB`** | Windows 11 x64（黄金对拍 100% 通过） |
+| 预置 Candle 模型体积（`models/candle/`） | **`91.81 MB`** | Windows 11 x64 |
+| 精简采集 Sidecar 体积（安装后 / 压缩） | **`168.44 MB` / `61.17 MB` (ZIP)** | Windows 11 x64（中文空格路径隔离冒烟通过） |
+| 完整 Windows NSIS 安装包大小（`抖音记忆助手_0.2.0_x64-setup.exe`） | **`91.95 MB`**（安装后目录总占用 `285.74 MB`） | Windows 11 x64（较旧版 ~230 MB 降 60%） |
+| 冷启动到主窗口就绪 | **`1,038 ms`**（首次 WebView2 冷启动，无黑框/无缺 DLL） | Windows 11 x64 |
+| 桌面端主进程空闲内存（工作集） | **`87.82 MB`** | Windows 11 x64 |
+| 自动化验收项结论 | 中文+空格安装、Sidecar 隔离冒烟、单实例防多开、旧 WAL 库只读 0 哈希变化、`config.yaml` 未知字段保留、卸载保留 `data/` **全部通过** | 仅剩无 WebView2 洁净机联网引导与 UI 交互人工目视复验 |
