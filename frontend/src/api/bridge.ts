@@ -1,0 +1,85 @@
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
+import type { AppBridge, AppConfig, LlmConfig, StreamEvent, TaskProgressEvent } from './types'
+
+export type * from './types'
+export const demo = !isTauri() && !('__TAURI_INTERNALS__' in globalThis)
+export const uid = () => crypto.randomUUID()
+
+export function normalizeBaseUrl(raw: string) {
+  let url = raw.trim().replace(/\/+$/, '')
+  if (url && !/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(url)) url = 'https://' + url
+  return url
+}
+
+// 宿主可能在未传密钥时回用旧配置。切换服务或清除密钥后，先保存再发起无密钥请求。
+async function checkStoredKey(cfg: LlmConfig) {
+  if (cfg.apiKey?.trim()) return
+  const { llm } = await desktop.getConfig()
+  if (llm.hasKey && (normalizeBaseUrl(cfg.baseUrl) !== normalizeBaseUrl(llm.baseUrl) || !cfg.hasKey)) {
+    throw '为避免沿用原来的密钥，请填写新密钥，或先保存设置再试。'
+  }
+}
+
+// 桌面端始终走 IPC。命令缺失时显示错误，避免把示例统计混入真实记忆库。
+const desktop: AppBridge = {
+  getOverview: () => invoke('get_overview'),
+  async getConfig() {
+    const cfg = await invoke<AppConfig>('get_config')
+    const { baseUrl, model, hasKey } = cfg.llm
+    return { ...cfg, llm: { baseUrl, model, hasKey: !!hasKey } }
+  },
+  async saveConfig(cfg) {
+    const llm = { ...cfg.llm }
+    if (!llm.apiKey?.trim()) {
+      delete llm.apiKey
+      if (llm.hasKey) await checkStoredKey(llm)
+      llm.hasKey = !!llm.hasKey
+    }
+    return invoke('save_config', { cfg: { ...cfg, llm } })
+  },
+  async testLlmConnection(cfg) {
+    await checkStoredKey(cfg)
+    return invoke('test_llm_connection', { cfg })
+  },
+  async listModels(cfg) {
+    await checkStoredKey(cfg)
+    return invoke('list_models', { cfg })
+  },
+  getStats: (year) => invoke('get_stats', { year }),
+  getSlot: (year, weekday, hour) => invoke('get_slot', { year, weekday, hour }),
+  getProfile: () => invoke('get_profile'),
+  saveProfile: (text) => invoke('save_profile', { text }),
+  getReport: (year) => invoke('get_report', { year }),
+  exportReport: (year) => invoke('export_report', { year }),
+  listSessions: () => invoke('list_sessions'),
+  deleteSession: (sessionId) => invoke('delete_session', { sessionId }),
+  getChunkContext: (chunkId, before = 0, after = 0) =>
+    invoke('get_chunk_context', { chunkId, before, after }),
+  async askStream(req, onEvent) {
+    const channel = new Channel<StreamEvent>()
+    channel.onmessage = onEvent
+    const taskId = await invoke<string>('ask_stream', {
+      req: { ...req, contacts: req.contacts?.length ? req.contacts : undefined },
+      onEvent: channel,
+    })
+    return () => desktop.cancelTask(taskId)
+  },
+  login: (cookie) => invoke('login', { cookie }),
+  listConversations: () => invoke('list_conversations'),
+  chooseFiles: () => invoke('choose_files'),
+  startTask(req, onProgress) {
+    const channel = new Channel<TaskProgressEvent>()
+    channel.onmessage = onProgress
+    return invoke('start_task', { req, onProgress: channel })
+  },
+  cancelTask: (taskId) => invoke('cancel_task', { taskId }),
+}
+
+export async function onFileDrop(receive: (paths: string[]) => void) {
+  if (demo) return () => {}
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+  return getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type === 'drop') receive(payload.paths)
+  })
+}
+export const bridge: AppBridge = demo ? (await import('./demo')).default : desktop

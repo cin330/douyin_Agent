@@ -1,0 +1,381 @@
+// @vitest-environment jsdom
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import Profile from './components/Profile.vue'
+import CitationDrawer from './components/CitationDrawer.vue'
+import TaskBanner from './components/TaskBanner.vue'
+import SyncView from './views/SyncView.vue'
+import SetupView from './views/SetupView.vue'
+import MarkdownStream from './components/MarkdownStream.vue'
+import { router } from './router'
+import { useChat } from './stores/chat'
+import { useApp } from './stores/app'
+import { bridge, type StreamEvent, type TaskProgressEvent, type StatsData } from './api/bridge'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+})
+afterEach(() => vi.restoreAllMocks())
+
+describe('聊天流', () => {
+  const question = { question: '周六去哪里？', skills: ['回忆往事'], replyInStyle: false }
+  it('保留引用与技能，完成时提交剩余分片，丢弃结束后的事件', async () => {
+    const chat = useChat()
+    vi.spyOn(bridge, 'askStream').mockImplementation(async (_, emit) => {
+      emit({
+        type: 'meta',
+        sources: [{ chunkId: 'c1', sender: '示例', time: '周六' }],
+        skills: ['回忆往事'],
+      })
+      emit({ type: 'delta', text: '湖' })
+      emit({ type: 'delta', text: '边[1]' })
+      emit({ type: 'done', messageId: 'm1' })
+      emit({ type: 'delta', text: '过期' })
+      return vi.fn<() => void>()
+    })
+    await chat.send(question)
+    expect(chat.active?.messages[1]).toMatchObject({
+      text: '湖边[1]',
+      messageId: 'm1',
+      skills: ['回忆往事'],
+      sources: [{ chunkId: 'c1' }],
+    })
+    expect(chat.streaming).toBe(false)
+  })
+  it('取消并切换会话后忽略上一个任务的片段与错误', async () => {
+    const chat = useChat()
+    const events: ((e: StreamEvent) => void)[] = []
+    const stop = vi.fn()
+    vi.spyOn(bridge, 'askStream').mockImplementation(async (_, emit) => {
+      events.push(emit)
+      return stop
+    })
+    const first = chat.send(question)
+    chat.cancel()
+    chat.current = ''
+    await chat.send(question)
+    await first
+    events[0]!({ type: 'delta', text: '旧消息' })
+    events[0]!({ type: 'error', message: '旧错误' })
+    expect(stop).toHaveBeenCalledOnce()
+    expect(chat.streaming).toBe(true)
+    events[1]!({ type: 'error', message: '请重新连接' })
+    expect(chat.active?.messages[1]).toMatchObject({ text: '', note: '请重新连接' })
+    expect(chat.streaming).toBe(false)
+  })
+  it('引用分片拼齐后可点击，并过滤外部资源和伪造按钮', async () => {
+    const source = { chunkId: 'abc', sender: '<b>示例</b>', time: '周六' }
+    const wrapper = mount(MarkdownStream, { props: { sources: [source], text: '**示例**[1' } })
+    expect(wrapper.find('button').exists()).toBe(false)
+    await wrapper.setProps({
+      text: '**示例**[1] [2] <button>伪造</button><img src="/tracker"><script>1</script>',
+    })
+    expect(wrapper.find('strong').text()).toBe('示例')
+    expect(wrapper.find('img,script,b').exists()).toBe(false)
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('cite')).toEqual([[source]])
+  })
+})
+
+describe('记忆库和同步', () => {
+  it('按年份校验指标、月度与时段合计', async () => {
+    for (const year of [null, 2024, 2025, 2026]) {
+      const s = await bridge.getStats(year)
+      expect(s.monthly.reduce((a, b) => a + b.mine + b.theirs, 0)).toBe(s.totals.messages)
+      expect(s.heatmap.flat().reduce((a, b) => a + b)).toBe(s.totals.messages)
+    }
+  })
+  it('旧年份的迟到响应不会覆盖新选择', async () => {
+    const app = useApp()
+    const value = await bridge.getStats(2025)
+    let resolve!: (s: StatsData) => void
+    vi.spyOn(bridge, 'getStats').mockImplementationOnce(() => new Promise((done) => (resolve = done)))
+    const earlier = app.load(2025)
+    await app.load(2026)
+    resolve(value)
+    await earlier
+    expect(app.stats?.monthly[0]?.month).toBe('2026-01')
+  })
+  it('保留命令返回前的进度，只响应当前任务 ID 并等待取消确认', async () => {
+    const app = useApp()
+    const event: TaskProgressEvent = { status: 'running', progress: 35, step: '同步', taskId: 'a' }
+    let emit!: (e: TaskProgressEvent) => void
+    vi.spyOn(bridge, 'startTask').mockImplementation(async (_, update) => {
+      emit = update
+      emit(event)
+      return 'a'
+    })
+    const cancel = vi.spyOn(bridge, 'cancelTask').mockResolvedValue()
+    await app.start({ kind: 'build' })
+    emit({ ...event, taskId: 'b', status: 'done' })
+    expect(app.task).toMatchObject(event)
+    await app.cancel()
+    expect(cancel).toHaveBeenCalledWith('a')
+    expect(app.busy).toBe(true)
+    emit({ ...event, status: 'cancelled' })
+    expect(app.busy).toBe(false)
+  })
+  it('浏览器演示不回传或持久化密钥', async () => {
+    const cfg = await bridge.getConfig()
+    cfg.llm.apiKey = '仅测试'
+    await bridge.saveConfig(cfg)
+    expect((await bridge.getConfig()).llm.apiKey).toBeUndefined()
+    expect(JSON.stringify(localStorage)).not.toContain('仅测试')
+  })
+})
+
+describe('桌面概览', () => {
+  it('只有只读概览可用时保留库统计，不回落到演示数据', async () => {
+    const info = { messages: 2345, conversations: 11, vectors: 38, builtAt: null, years: [2025] }
+    vi.spyOn(bridge, 'getOverview').mockResolvedValue(info)
+    vi.spyOn(bridge, 'getStats').mockRejectedValue('missing command')
+    const app = useApp()
+    await app.refresh()
+    expect(app.overview).toEqual(info)
+    expect(app.stats).toBeUndefined()
+    expect(app.error).toContain('重试')
+  })
+  it('空库不请求图表统计', async () => {
+    vi.spyOn(bridge, 'getOverview').mockResolvedValue({
+      messages: 0,
+      conversations: 0,
+      vectors: 0,
+      builtAt: null,
+      years: [],
+    })
+    const stats = vi.spyOn(bridge, 'getStats')
+    const app = useApp()
+    await app.refresh()
+    expect(stats).not.toHaveBeenCalled()
+    expect(app.loading).toBe(false)
+    expect(app.error).toBe('')
+  })
+})
+
+describe('页面交互与错误恢复', () => {
+  it('取消失败不影响之后的任务，进度取整且终态不再发送取消请求', async () => {
+    const app = useApp()
+    const listeners: ((e: TaskProgressEvent) => void)[] = []
+    vi.spyOn(bridge, 'startTask').mockImplementation(async (_, fn) => {
+      listeners.push(fn)
+      return String(listeners.length)
+    })
+    let rejectCancel!: (message: string) => void
+    const cancel = vi
+      .spyOn(bridge, 'cancelTask')
+      .mockImplementationOnce(() => new Promise((_, reject) => (rejectCancel = reject)))
+      .mockResolvedValue()
+    await app.start({ kind: 'build' })
+    listeners[0]!({ taskId: '1', status: 'running', step: '建库', progress: 12.765 })
+    expect(app.task?.progress).toBe(13)
+    const first = app.cancel()
+    listeners[0]!({ taskId: '1', status: 'cancelled', step: '停止', progress: 13 })
+    await app.cancel()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    await app.start({ kind: 'build' })
+    await app.cancel()
+    rejectCancel('旧请求失败')
+    await first
+    expect(app.cancelling).toBe(true)
+    expect(app.notice).toBe('')
+  })
+  it('画像草稿跨页面保留，保存失败可重试，恢复操作不写入磁盘', async () => {
+    const app = useApp()
+    vi.spyOn(bridge, 'getProfile').mockResolvedValue({ text: '已保存的内容', estimate: '测试估算' })
+    const save = vi.spyOn(bridge, 'saveProfile').mockRejectedValue('保存失败，请重试')
+    const first = mount(Profile)
+    await flushPromises()
+    await first.get('textarea').setValue('未保存的示例')
+    first.unmount()
+    const next = mount(Profile)
+    await flushPromises()
+    expect(next.get('textarea').element.value).toBe('未保存的示例')
+    await next.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(app.profileDraft).toBe('未保存的示例')
+    expect(app.notice).toContain('请重试')
+    await next.get('.quiet').trigger('click')
+    expect(next.get('textarea').element.value).toBe('已保存的内容')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(localStorage)).not.toContain('未保存的示例')
+    next.unmount()
+  })
+  it('筛选后全选只影响匹配会话，保留其他选择和逗号', async () => {
+    const app = useApp()
+    const start = vi.spyOn(app, 'start').mockResolvedValue()
+    vi.spyOn(bridge, 'listConversations').mockResolvedValue([
+      { id: 'one', name: '小组' },
+      { id: 'two,three', name: '示例,二组' },
+    ])
+    const wrapper = mount(SyncView)
+    const button = (label: string) => wrapper.findAll('button').find((b) => b.text().includes(label))!
+    await button('刷新会话列表').trigger('click')
+    await flushPromises()
+    await wrapper.get('.checklist input').setValue(true)
+    await wrapper.get('[type=search]').setValue('示例,二')
+    await button('全选搜索结果').trigger('click')
+    await wrapper.get('.stack label.row:not(.checklist label) input').setValue(false)
+    await button('采集并建库').trigger('click')
+    expect(start).toHaveBeenCalledWith({ kind: 'sync', ids: ['one', 'two,three'], incremental: false })
+    await button('取消全选搜索结果').trigger('click')
+    expect(wrapper.text()).toContain('已选 1 个会话')
+    wrapper.unmount()
+  })
+  it('变更群聊设置后刷新统计，切换预设时清除密钥输入', async () => {
+    const app = useApp()
+    const refresh = vi.spyOn(app, 'refresh').mockResolvedValue()
+    const cfg = await bridge.getConfig()
+    cfg.llm.hasKey = false
+    vi.spyOn(bridge, 'getConfig').mockResolvedValue(cfg)
+    const save = vi.spyOn(bridge, 'saveConfig').mockResolvedValue()
+    const wrapper = mount(SetupView)
+    await flushPromises()
+    await wrapper.get('input[type=password]').setValue('仅用于测试')
+    await wrapper.get('select').setValue('1')
+    expect((wrapper.get('input[type=password]').element as HTMLInputElement).value).toBe('')
+    await wrapper.findAll('[role=switch]')[1]!.setValue(!cfg.privacy.includeGroups)
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(save.mock.calls[0]![0].llm.hasKey).toBe(false)
+    expect(refresh).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+  it('代码块中的 [1] 不被误渲染为引用按钮', () => {
+    const source = { chunkId: 'c1', sender: '小林', time: '2025-01-01 10:00' }
+    const wrapper = mount(MarkdownStream, {
+      props: { sources: [source], text: '代码 `arr[1]` 不替换，正文引用[1]可点击。' },
+    })
+    expect(wrapper.get('code').text()).toBe('arr[1]')
+    expect(wrapper.findAll('button.citation')).toHaveLength(1)
+  })
+  it('CitationDrawer 切换引用块时重新加载新上下文', async () => {
+    const ctx = vi
+      .spyOn(bridge, 'getChunkContext')
+      .mockResolvedValueOnce([{ sender: '甲', time: '10:00', text: '第一段', mine: false, hit: true }])
+      .mockResolvedValueOnce([{ sender: '乙', time: '11:00', text: '第二段', mine: false, hit: true }])
+    const origShow = HTMLDialogElement.prototype.showModal
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    try {
+      const wrapper = mount(CitationDrawer, {
+        props: { source: { chunkId: 'c1', sender: '甲', time: '10:00' } },
+      })
+      await flushPromises()
+      expect(wrapper.text()).toContain('第一段')
+      await wrapper.setProps({ source: { chunkId: 'c2', sender: '乙', time: '11:00' } })
+      await flushPromises()
+      expect(ctx).toHaveBeenNthCalledWith(2, 'c2', 0, 0)
+      expect(wrapper.text()).toContain('第二段')
+      wrapper.unmount()
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShow
+    }
+  })
+  it('SetupView 允许局域网地址且编辑接口尾斜杠不误清已保存密钥', async () => {
+    const cfg = await bridge.getConfig()
+    cfg.llm = { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', hasKey: true }
+    vi.spyOn(bridge, 'getConfig').mockResolvedValue(cfg)
+    const save = vi.spyOn(bridge, 'saveConfig').mockResolvedValue()
+    const wrapper = mount(SetupView)
+    await flushPromises()
+    const urlInput = wrapper.get('input[placeholder="https://…"]')
+    await urlInput.setValue('https://api.deepseek.com/')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0]![0].llm.baseUrl).toBe('https://api.deepseek.com')
+    expect(save.mock.calls[0]![0].llm.hasKey).toBe(true)
+
+    await urlInput.setValue('http://192.168.1.20:11434/v1')
+    await wrapper.get('input[type=password]').setValue('test-lan-key')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]![0].llm.baseUrl).toBe('http://192.168.1.20:11434/v1')
+    wrapper.unmount()
+  })
+  it('分阶段建库进度、速度与预计剩余时间展示，支持收起及断点续跑恢复', async () => {
+    const app = useApp()
+    const overviewSpy = vi.spyOn(bridge, 'getOverview').mockResolvedValue({
+      messages: 1200,
+      conversations: 8,
+      vectors: 2418,
+      builtAt: null,
+      years: [2025],
+    })
+    vi.spyOn(bridge, 'getStats').mockResolvedValue(await bridge.getStats(2025))
+    const listeners: ((e: TaskProgressEvent) => void)[] = []
+    const startedReqs: unknown[] = []
+    vi.spyOn(bridge, 'startTask').mockImplementation(async (req, fn) => {
+      startedReqs.push(req)
+      listeners.push(fn)
+      return 't-' + listeners.length
+    })
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    await router.push('/sync')
+    await router.isReady()
+    const wrapper = mount(TaskBanner, { global: { plugins: [router] } })
+
+    await app.start({ kind: 'import', paths: ['/tmp/demo.jsonl'] })
+    listeners[0]!({
+      taskId: 't-1',
+      status: 'running',
+      step: '正在构建语义向量索引',
+      progress: 62,
+      phase: 'embedding',
+      done: 2418,
+      total: 3900,
+      speed: '65.2 个片段/秒',
+      remaining: '约 23 秒',
+    })
+    await flushPromises()
+    expect(app.readiness).toBe('partial')
+    expect(overviewSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('2,418 / 3,900 个片段')
+    expect(wrapper.text()).toContain('65.2 个片段/秒')
+    expect(wrapper.text()).toContain('约 23 秒')
+    expect(wrapper.text()).toContain('浏览记忆库')
+
+    // 支持收起与展开迷你条
+    await wrapper.get('button[title="收起为迷你条"]').trigger('click')
+    expect(app.taskMinimized).toBe(true)
+    expect(wrapper.text()).not.toContain('2,418 / 3,900 个片段')
+    await wrapper.get('button[title="展开任务详情"]').trigger('click')
+    expect(app.taskMinimized).toBe(false)
+
+    // 建库阶段出错后提供断点续跑，点击后调用 build 而非重跑 import
+    listeners[0]!({
+      taskId: 't-1',
+      status: 'error',
+      step: '向量化中断',
+      progress: 62,
+      phase: 'embedding',
+      hint: '连接超时，已完成部分已保存',
+    })
+    await flushPromises()
+    const resumeBtn = wrapper.findAll('button').find((b) => b.text().includes('断点续跑建库'))!
+    await resumeBtn.trigger('click')
+    await flushPromises()
+    expect(startedReqs[1]).toEqual({ kind: 'build' })
+    wrapper.unmount()
+  })
+  it('后端未传 speed/remaining 时自动从 step 片段计数推算实时速度与剩余时间', async () => {
+    const app = useApp()
+    vi.spyOn(app, 'refresh').mockResolvedValue()
+    let emit!: (e: TaskProgressEvent) => void
+    vi.spyOn(bridge, 'startTask').mockImplementation(async (_, fn) => {
+      emit = fn
+      return 't-eta'
+    })
+    const nowSpy = vi.spyOn(Date, 'now')
+    nowSpy.mockReturnValue(10_000)
+    await app.start({ kind: 'build' })
+    emit({ taskId: 't-eta', status: 'running', step: '向量化 (100/500)', progress: 20 })
+    nowSpy.mockReturnValue(12_000)
+    emit({ taskId: 't-eta', status: 'running', step: '向量化 (200/500)', progress: 40 })
+    expect(app.taskCounts).toEqual({ done: 200, total: 500 })
+    expect(app.taskSpeed).toBe('50.0 个片段/秒')
+    expect(app.taskRemaining).toBe('约 6 秒')
+  })
+})

@@ -1,0 +1,302 @@
+<script setup lang="ts">
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  Users,
+  CalendarDays,
+  SlidersHorizontal,
+  ArrowUp,
+  Square,
+  Plus,
+  HeartHandshake,
+  History,
+  MessageCircle,
+  Feather,
+  RotateCcw,
+} from '@lucide/vue'
+import { useChat } from '../stores/chat'
+import { useApp } from '../stores/app'
+import { demo, bridge, type ChunkHit, type Rank } from '../api/bridge'
+import MarkdownStream from '../components/MarkdownStream.vue'
+import CitationDrawer from '../components/CitationDrawer.vue'
+import Overlay from '../components/Overlay.vue'
+const chat = useChat(),
+  app = useApp(),
+  route = useRoute(),
+  router = useRouter()
+const prompt = ref(''),
+  reply = ref(false),
+  modal = ref(''),
+  search = ref(''),
+  since = ref(''),
+  until = ref('')
+const selected = ref<string[]>([]),
+  source = ref<ChunkHit>()
+const skillList = ['说人话', '不只靠记录', '先接住情绪', '出主意', '聊人和关系', '讲回忆', '闲聊']
+const skills = ref([...skillList])
+const examples = [
+  [HeartHandshake, '关系温度报告', '最近我和谁聊得最多？帮我分析一下关系变化。'],
+  [History, '近期聊天复盘', '最近我们聊到了哪些值得回顾的事情？'],
+  [MessageCircle, '我的聊天习惯', '我的聊天习惯有哪些特点？'],
+] as const
+const thread = ref<HTMLElement>(),
+  box = ref<HTMLTextAreaElement>()
+const contacts = ref<Rank[]>()
+const filtered = computed(() =>
+  (contacts.value ?? app.stats?.contacts ?? []).filter((c) => c.name.includes(search.value)),
+)
+const messages = computed(() => chat.active?.messages ?? [])
+onMounted(async () => {
+  await chat.init()
+  bottom()
+})
+async function people() {
+  modal.value = '联系人'
+  try {
+    contacts.value = (await bridge.getStats(null)).contacts
+  } catch {
+    if (!contacts.value?.length) app.toast('联系人加载失败，请检查记忆库后重试。')
+  }
+}
+function bottom() {
+  nextTick(() => {
+    if (thread.value) thread.value.scrollTop = thread.value.scrollHeight
+  })
+}
+watch(
+  () => route.params.id,
+  (id) => {
+    const key = String(id || '')
+    if (key !== chat.current) {
+      chat.cancel()
+      chat.current = key
+      prompt.value = ''
+    }
+    source.value = undefined
+    modal.value = ''
+    bottom()
+  },
+  { immediate: true },
+)
+watch(
+  () => messages.value.at(-1)?.text,
+  () => {
+    const el = thread.value
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 100) bottom()
+  },
+)
+onBeforeUnmount(() => chat.cancel())
+async function send(question = prompt.value.trim()) {
+  if (!question || chat.streaming || chat.loadingHistory) return
+  if (since.value && until.value && since.value > until.value) {
+    modal.value = '时间范围'
+    return
+  }
+  if (reply.value && selected.value.length !== 1) {
+    await people()
+    return
+  }
+  const toTs = (v: string, end = false) =>
+    v ? Math.floor(new Date(v + (end ? 'T23:59:59' : 'T00:00:00')).getTime() / 1000) : null
+  void chat.send({
+    question,
+    contacts: [...selected.value],
+    skills: skills.value.length === skillList.length ? [] : [...skills.value],
+    sinceTs: toTs(since.value),
+    untilTs: toTs(until.value, true),
+    replyInStyle: reply.value,
+  })
+  prompt.value = ''
+  if (route.params.id !== chat.current)
+    await router.replace('/chat/' + encodeURIComponent(chat.current))
+  bottom()
+  box.value?.focus()
+}
+function keydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    void send()
+  }
+}
+function newChat() {
+  chat.cancel()
+  chat.current = ''
+  prompt.value = ''
+  router.push('/chat')
+}
+function toggleReply() {
+  reply.value = !reply.value
+  if (reply.value && selected.value.length !== 1) void people()
+}
+function retryMessage(index: number) {
+  if (chat.streaming || chat.loadingHistory) return
+  const list = chat.active?.messages
+  if (!list) return
+  const prev = list[index - 1]
+  if (!prev || prev.role !== 'user') return
+  const text = prev.text
+  if (index === list.length - 1) list.splice(index - 1, 2)
+  void send(text)
+}
+</script>
+<template>
+  <div class="chat">
+    <header class="between">
+      <h1>智能对话</h1>
+      <button @click="newChat"><Plus />新建对话 <small>Ctrl K</small></button>
+    </header>
+    <div class="row filters wrap">
+      <button :class="{ on: selected.length }" @click="people">
+        <Users />{{ selected.length ? '已选 ' + selected.length + ' 人' : '全部联系人' }}
+      </button>
+      <button :class="{ on: since || until }" @click="modal = '时间范围'">
+        <CalendarDays />{{
+          since || until ? (since || '最早') + ' 至 ' + (until || '至今') : '全部时间'
+        }}
+      </button>
+      <button @click="modal = '回答技能'">
+        <SlidersHorizontal />回答技能 · {{ skills.length || '默认' }}
+      </button>
+    </div>
+    <div
+      v-if="app.readiness === 'partial' || app.readiness === 'imported'"
+      class="phase-notice between wrap"
+      role="status"
+    >
+      <small v-if="app.busy && app.isIndexingTask">
+        正在后台构建语义索引（已完成 {{ app.task?.progress ?? 0 }}%），当前可先用关键词与已完成片段检索，全部完成后回答会更完整。
+      </small>
+      <small v-else-if="app.readiness === 'imported'">
+        聊天记录已导入，但尚未建立检索索引，当前仅能做基础问答。
+      </small>
+      <small v-else>
+        上次建库未全部完成，当前可检索已建好的片段；可随时断点续跑。
+      </small>
+      <button
+        v-if="!app.busy"
+        class="quiet"
+        @click="app.start({ kind: 'build' })"
+      >
+        {{ app.readiness === 'imported' ? '开始建库' : '断点续跑建库' }}
+      </button>
+    </div>
+    <div class="thread" ref="thread">
+      <p v-if="chat.loadingHistory" class="welcome" role="status">正在读取本机对话…</p>
+      <div v-else-if="!messages.length" class="welcome">
+        <img class="app-avatar" src="/avatar.jpg" alt="" />
+        <h1>想回顾哪段记忆？</h1>
+        <p>{{ chat.error || '从聊天记录中寻找线索，点击回答中的引用可查看原文。' }}</p>
+        <div class="row wrap">
+          <button v-for="[icon, label, q] in examples" :key="label" @click="send(q)">
+            <component :is="icon" />{{ label }}
+          </button>
+        </div>
+      </div>
+      <article v-for="(m, i) in messages" :key="i" :class="m.role">
+        <div v-if="m.role === 'user'">{{ m.text }}</div>
+        <template v-else>
+          <div class="row"><img class="app-avatar" src="/avatar.jpg" width="26" alt="" />记忆助手</div>
+          <MarkdownStream
+            :text="
+              m.text ||
+              (!m.note && chat.streaming && i === messages.length - 1 ? '正在查找相关记忆…' : '')
+            "
+            :sources="m.sources"
+            @cite="source = $event"
+          />
+          <div v-if="m.note" class="row wrap">
+            <small>{{ m.note }}</small>
+            <button
+              v-if="
+                !chat.streaming &&
+                i === messages.length - 1 &&
+                messages[i - 1]?.role === 'user' &&
+                m.note !== '示例回答，未调用模型'
+              "
+              class="quiet"
+              @click="retryMessage(i)"
+            >
+              <RotateCcw />重试这条提问
+            </button>
+          </div>
+          <div class="row wrap">
+            <button class="quiet" v-for="(hit, n) in m.sources" :key="n" @click="source = hit">
+              [{{ n + 1 }}] {{ hit.sender }} · {{ hit.time }}
+            </button>
+          </div>
+        </template>
+      </article>
+    </div>
+    <div class="composer panel">
+      <textarea
+        ref="box"
+        v-model="prompt"
+        rows="3"
+        :placeholder="reply ? '粘贴对方发来的话…' : '问问你的聊天记录…'"
+        @keydown="keydown"
+      ></textarea>
+      <div class="between">
+        <button class="quiet" :class="{ on: reply }" :aria-pressed="reply" @click="toggleReply">
+          <Feather />按我的语气回复
+        </button>
+        <div class="row">
+          <small>Shift + Enter 换行</small>
+          <button v-if="chat.streaming" class="icon primary" title="停止生成" @click="chat.cancel">
+            <Square />
+          </button>
+          <button
+            v-else
+            class="icon primary"
+            title="发送"
+            :disabled="!prompt.trim() || chat.loadingHistory"
+            @click="send()"
+          >
+            <ArrowUp />
+          </button>
+        </div>
+      </div>
+    </div>
+    <small class="fine">{{
+      demo ? '演示模式使用固定示例回答，不会发送消息。' : '回答由 AI 生成，请结合原文核对。'
+    }}</small>
+  </div>
+  <Overlay v-if="modal" :title="modal" @close="modal = ''">
+    <template v-if="modal === '联系人'">
+      <input v-model.trim="search" placeholder="搜索联系人" />
+      <small>{{
+        reply ? '按我的语气回复时，请选择一位联系人。' : '可多选，未选择时检索所有联系人。'
+      }}</small>
+      <div class="checklist">
+        <label class="row" v-for="c in filtered" :key="c.id"
+          ><input type="checkbox" :value="c.id" v-model="selected" />{{ c.name }}</label
+        >
+        <p v-if="!filtered.length">没有找到联系人，请更换关键词或先同步消息。</p>
+      </div>
+      <div class="between">
+        <button @click="selected = []">清除选择</button
+        ><button class="primary" @click="modal = ''" :disabled="reply && selected.length !== 1">
+          完成（{{ selected.length }}）
+        </button>
+      </div>
+    </template>
+    <template v-else-if="modal === '时间范围'">
+      <label>开始日期<input type="date" v-model="since" /></label>
+      <label>结束日期<input type="date" v-model="until" /></label>
+      <p class="error" v-if="since && until && since > until">结束日期不能早于开始日期，请重新选择。</p>
+      <div class="between">
+        <button @click="since = until = ''">清除时间</button
+        ><button class="primary" @click="modal = ''" :disabled="!!(since && until && since > until)">
+          完成
+        </button>
+      </div>
+    </template>
+    <template v-else>
+      <small>选择本次问答可用的技能。全选或全部取消时采用默认技能配置（含自定义技能）。</small>
+      <label v-for="s in skillList" :key="s" class="between"
+        >{{ s }}<input type="checkbox" role="switch" v-model="skills" :value="s"
+      /></label>
+      <button class="primary" @click="modal = ''">完成</button>
+    </template>
+  </Overlay>
+  <CitationDrawer v-if="source" :key="source.chunkId" :source="source" @close="source = undefined" />
+</template>

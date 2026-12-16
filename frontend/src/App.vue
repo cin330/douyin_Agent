@@ -1,0 +1,173 @@
+<script setup lang="ts">
+import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import {
+  LibraryBig,
+  MessagesSquare,
+  RefreshCw,
+  Settings2,
+  Plus,
+  MessageCircle,
+  Database,
+  PanelLeft,
+  Sun,
+  Moon,
+  Menu,
+  X,
+  Trash2,
+  ChevronDown,
+  SquarePen,
+} from '@lucide/vue'
+import { demo } from './api/bridge'
+import { fmt, useApp } from './stores/app'
+import { useChat } from './stores/chat'
+import Overlay from './components/Overlay.vue'
+import TaskBanner from './components/TaskBanner.vue'
+const app = useApp(),
+  chat = useChat(),
+  router = useRouter(),
+  route = useRoute()
+const nav = [
+  ['/memory', '我的记忆库', LibraryBig],
+  ['/chat', '智能对话', MessagesSquare],
+  ['/sync', '同步与导入', RefreshCw],
+  ['/setup', '模型设置', Settings2],
+] as const
+const compact = ref(false),
+  open = ref(false),
+  recent = ref(true),
+  deleting = ref('')
+function newChat() {
+  chat.cancel()
+  chat.current = ''
+  router.push('/chat')
+  open.value = false
+}
+function shortcut(e: KeyboardEvent) {
+  if (e.key === 'Escape') open.value = false
+  if (document.querySelector('dialog[open]')) return
+  if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    newChat()
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'b') {
+    e.preventDefault()
+    compact.value = !compact.value
+  }
+}
+watch(
+  () => route.fullPath,
+  () => {
+    open.value = false
+    app.notice = ''
+  },
+)
+onMounted(() => {
+  void app.refresh()
+  // 桌面端读取历史可能触发旧会话迁移。概览页启动时只读取统计。
+  if (demo) void chat.init()
+  window.addEventListener('keydown', shortcut)
+})
+onUnmounted(() => window.removeEventListener('keydown', shortcut))
+async function remove() {
+  const id = deleting.value
+  await chat.remove(id)
+  if (chat.current === id && !chat.active) newChat()
+  deleting.value = ''
+}
+</script>
+
+<template>
+  <div class="shell" :class="{ compact, open }">
+    <div v-if="open" class="scrim" @click="open = false"></div>
+    <aside>
+      <div class="brand row">
+        <img class="app-avatar" src="/avatar.jpg" alt="" /><strong>抖音记忆助手</strong>
+        <button class="icon collapse" title="收起或展开侧栏 (Ctrl+B)" @click="compact = !compact">
+          <PanelLeft />
+        </button>
+        <button class="icon mobile" title="关闭侧栏" @click="open = false"><X /></button>
+      </div>
+      <nav>
+        <RouterLink
+          v-for="[path, label, icon] in nav"
+          :key="path"
+          :to="path"
+          :title="label"
+          :class="{ active: route.path.startsWith(path) }"
+          @click="open = false"
+          ><component :is="icon" /><span>{{ label }}</span></RouterLink
+        >
+      </nav>
+      <div class="recent">
+        <div class="between">
+          <button class="quiet" @click="recent = !recent" :aria-expanded="recent">
+            <ChevronDown :class="{ fold: !recent }" />最近对话</button
+          ><button class="icon" title="新建对话 (Ctrl+K)" @click="newChat"><Plus /></button>
+        </div>
+        <template v-if="recent">
+          <div
+            v-for="s in chat.sessions"
+            :key="s.id"
+            class="history row"
+            :class="{ chosen: route.params.id === s.id }"
+          >
+            <RouterLink :to="'/chat/' + encodeURIComponent(s.id)" @click="open = false"
+              ><MessageCircle /><span>{{ s.title }}</span></RouterLink
+            >
+            <button class="icon" title="删除对话" @click="deleting = s.id"><Trash2 /></button>
+          </div>
+          <template v-if="!chat.historyLoaded">
+            <p v-if="chat.error" class="muted">{{ chat.error }}</p>
+            <button class="quiet load-history" :disabled="chat.loadingHistory" @click="chat.init">
+              {{ chat.loadingHistory ? '正在读取…' : chat.error ? '重新读取对话' : '读取历史对话' }}
+            </button>
+          </template>
+          <p v-else-if="!chat.sessions.length" class="muted">新对话会显示在这里</p>
+        </template>
+      </div>
+      <div class="side-end">
+        <button class="icon mini-new" title="新建对话 (Ctrl+K)" @click="newChat"><SquarePen /></button>
+        <RouterLink to="/sync" class="storage">
+          <div class="row"><Database /><b>本地数据库</b><i v-if="app.overview"></i></div>
+          <small
+            >{{ demo ? '演示数据' : '本机存储' }} ·
+            {{ app.overview ? fmt(app.overview.messages) + ' 条消息' : '等待连接' }}</small
+          >
+        </RouterLink>
+        <div class="theme row">
+          <button
+            v-for="(item, i) in ['浅色', '深色']"
+            :key="i"
+            :aria-pressed="app.dark === !!i"
+            @click="app.dark = !!i"
+          >
+            <component :is="i ? Moon : Sun" />{{ item }}
+          </button>
+        </div>
+        <button class="icon mini-theme" title="切换主题" @click="app.dark = !app.dark">
+          <component :is="app.dark ? Sun : Moon" />
+        </button>
+      </div>
+    </aside>
+    <main>
+      <div class="mobile top row">
+        <button class="icon" title="导航菜单" @click="open = true"><Menu /></button
+        ><img class="app-avatar" src="/avatar.jpg" width="29" alt="" />抖音记忆助手
+        <small v-if="demo">演示数据</small>
+      </div>
+      <div class="content">
+        <TaskBanner />
+        <RouterView />
+      </div>
+    </main>
+    <Overlay v-if="deleting" title="删除这段对话？" @close="deleting = ''"
+      ><p>这段问答将被删除，导入的原始聊天记录会保留。</p>
+      <div class="actions">
+        <button @click="deleting = ''">取消</button
+        ><button class="danger" @click="remove">确认删除</button>
+      </div></Overlay
+    >
+    <div v-if="app.notice" role="status" class="toast">{{ app.notice }}</div>
+  </div>
+</template>

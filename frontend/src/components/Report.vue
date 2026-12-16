@@ -1,0 +1,65 @@
+<script setup lang="ts">
+import { ref, watch, computed } from 'vue'
+import { Download } from '@lucide/vue'
+import { bridge, demo } from '../api/bridge'
+import { failure, useApp } from '../stores/app'
+const app = useApp()
+const year = computed(() => app.year ?? app.overview?.years[0])
+const html = ref(''),
+  error = ref(''),
+  busy = ref(false)
+watch(
+  year,
+  async (y, _, onCleanup) => {
+    let stale = false
+    onCleanup(() => {
+      stale = true
+    })
+    html.value = error.value = ''
+    if (y == null) {
+      error.value = '没有可用年份，请先导入有时间记录的消息。'
+      return
+    }
+    try {
+      const result = await bridge.getReport(y)
+      if (!stale) html.value = result
+    } catch (e) {
+      if (!stale) error.value = failure(e)
+    }
+  },
+  { immediate: true },
+)
+async function save() {
+  if (year.value == null || busy.value) return
+  const selected = year.value
+  busy.value = true
+  try {
+    await bridge.exportReport(selected)
+    app.toast(demo ? '已开始下载演示报告' : selected + ' 年度报告已导出到本机报告目录。')
+  } catch (e) {
+    app.toast(failure(e))
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+<template>
+  <section class="panel">
+    <div class="between">
+      <h2>{{ year != null ? year + ' 年度报告' : '年度报告' }}</h2>
+      <button class="primary" :disabled="year == null || !html || busy" @click="save">
+        <Download />导出离线 HTML
+      </button>
+    </div>
+    <iframe
+      v-if="html"
+      sandbox=""
+      title="年度报告预览"
+      :srcdoc="
+        `<meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; style-src 'unsafe-inline'; img-src data:&quot;>` +
+        html
+      "
+    ></iframe>
+    <p v-else>{{ error || '正在准备年度报告…' }}</p>
+  </section>
+</template>

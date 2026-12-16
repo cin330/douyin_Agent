@@ -11,7 +11,7 @@
    VC++ 运行库：从本机 System32 复制到 python.exe 旁边，并检查所有 dll/pyd 依赖的运行库都带上了
 3. 程序文件：app.py、launcher.pyw、core/、views/、prompts/ 等（不含 tests、docs、data）
 4. 向量模型：用打包好的 Python 下载到 build/bundle/models，再断网加载一次，确认装完不用联网
-5. 冒烟测试、预编译 .pyc（第一次启动更快）、生成图标
+5. 冒烟测试、预编译 .pyc（第一次启动更快）、复制桌面图标
 6. Inno Setup 编译 installer/douyin-agent.iss
 
 网络：依赖默认走清华源（环境变量 UV_DEFAULT_INDEX 可改），模型默认走 hf-mirror（HF_ENDPOINT 可改）。
@@ -297,27 +297,9 @@ def compile_pyc(python: Path) -> None:
 
 
 def make_icon() -> Path:
-    """画一个简单的图标：圆角方块 + 对话气泡，不用任何字体或外部图片。"""
-    from PIL import Image, ImageDraw
-
-    size = 256
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    top, bottom = (79, 70, 229), (14, 165, 233)  # 靛蓝 → 天蓝
-    for y in range(size):
-        t = y / (size - 1)
-        color = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom, strict=True))
-        d.line([(0, y), (size, y)], fill=(*color, 255))
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, size - 1, size - 1], radius=56, fill=255)
-    img.putalpha(mask)
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([48, 60, 208, 170], radius=40, fill="white")
-    d.polygon([(84, 160), (76, 206), (126, 166)], fill="white")
-    for x in (92, 128, 164):
-        d.ellipse([x - 11, 104, x + 11, 126], fill=(79, 70, 229))
+    """安装程序和桌面快捷方式共用前端的多尺寸图标。"""
     target = BUNDLE / "app.ico"
-    img.save(target, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    shutil.copyfile(ROOT / "frontend" / "public" / "app.ico", target)
     return target
 
 

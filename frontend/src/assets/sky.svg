@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 164" preserveAspectRatio="none">
+ <defs>
+  <linearGradient id="sky" x1="0" y1=".8" x2="1" y2=".1">
+   <stop stop-color="#ffedf4"/><stop offset=".61" stop-color="#ffe0ed"/><stop offset="1" stop-color="#ffbfd8"/>
+  </linearGradient>
+  <linearGradient id="mount" x2="0.12" y2="1"><stop stop-color="#fa88b2"/><stop offset="1" stop-color="#ffe1ee"/></linearGradient>
+  <linearGradient id="snow" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  <linearGradient id="near" x2=".4" y2="1"><stop stop-color="#ee588d"/><stop offset="1" stop-color="#ffafc8"/></linearGradient>
+  <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".56" stop-color="white" stop-opacity=".21"/><stop offset=".92" stop-color="white"/></linearGradient>
+  <mask id="fog"><path d="M0 0h1100v164H0z" fill="url(#fade)"/></mask>
+ </defs>
+ <path d="M0 0h1100v164H0z" fill="url(#sky)"/>
+ <g mask="url(#fog)">
+ <g fill="url(#snow)">
+  <path d="M534 145Q581 118 629 122Q655 80 707 98C735 57 800 49 831 89Q867 73 896 107L920 157Z"/>
+  <path d="M904 105Q923 78 970 75Q990 48 1016 57Q1055 6 1100 25V122Z"/>
+  <path d="M862 42q9-9 24-7q15-21 35-7q11-2 27 7Z"/>
+  <path d="M968 19q9-8 16-7q13-10 27 3Z"/>
+ </g>
+ <path d="M128 164L317 147 380 152 538 115 606 137 674 102 736 118 804 85 847 108 922 68 1015 105 1100 48V164" fill="#ffb9d4"/>
+ <path d="M587 164L750 103 794 116 836 100 898 116 935 98 964 91 1017 61 1038 71 1100 36V164" fill="url(#mount)"/>
+ <path d="M971 87l46-26-16 18-14 4-25 19-41 17zm67-16 62-35-16 14-11 3-8 16-14 2-30 24z" fill="#ffeef5"/>
+ <path d="M32 164L211 144 395 164 552 134 676 155 726 144 772 146 828 131 881 144 915 132 970 127 1002 109 1024 105 1100 74V164" fill="url(#near)" opacity=".52"/>
+ <path d="M679 164q61-26 92-23t92 14q47 4 93-18t144-38v65" fill="url(#near)" opacity=".65"/>
+ <path d="M879 164Q955 153 980 141T1100 111V164" fill="url(#near)"/>
+ <path d="M985 164L1100 132V164" fill="#f56f9f"/>
+ </g>
+</svg>
