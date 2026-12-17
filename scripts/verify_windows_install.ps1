@@ -241,33 +241,59 @@ function Invoke-InspectInstall {
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $sidecarDir) { throw "FAIL: 未找到精简采集 collector-sidecar 目录" }
 
-    $sidecarPy = Join-Path $sidecarDir "python\python.exe"
+    $sidecarPyDir = Join-Path $sidecarDir "python"
+    $sidecarPy = Join-Path $sidecarPyDir "python.exe"
     $sidecarApp = Join-Path $sidecarDir "app"
     $workerPy = Join-Path $sidecarApp "core\collector\worker.py"
     if (-not (Test-Path $sidecarPy) -or -not (Test-Path $workerPy)) {
         throw "FAIL: 精简采集 Sidecar 缺少 python\python.exe 或 app\core\collector\worker.py"
     }
+    foreach ($dll in @("python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+        if (-not (Test-Path (Join-Path $sidecarPyDir $dll))) {
+            throw "FAIL: 精简采集 Sidecar 缺少关键运行库：$sidecarPyDir\$dll"
+        }
+    }
 
-    # 在剥离宿主机 PYTHON* 环境变量的条件下做 Sidecar 离线冒烟
-    Write-Host "正在执行安装目录内精简采集 Sidecar 隔离冒烟..."
+    # 在剥离宿主机 PYTHON* 与清空 PATH 的条件下做 Sidecar 离线冒烟与 DLL 来源核验
+    Write-Host "正在执行安装目录内精简采集 Sidecar 空 PATH 隔离冒烟..."
     $savedEnv = @{}
     foreach ($item in Get-ChildItem Env:PYTHON* -ErrorAction SilentlyContinue) {
         $savedEnv[$item.Name] = $item.Value
         Remove-Item "Env:$($item.Name)"
     }
+    $savedPath = $env:PATH
     $smokeTmp = Join-Path $env:TEMP ("dy_inst_smoke_" + [guid]::NewGuid().ToString("N"))
     try {
+        $env:PATH = ""
         $env:DOUYIN_COLLECTOR_DATA_DIR = $smokeTmp
         $env:PYTHONUTF8 = "1"
         Push-Location $sidecarApp
         & $sidecarPy -E -s -X utf8 -m core.collector.worker --help | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "FAIL: Sidecar worker --help 失败（退出码 $LASTEXITCODE）" }
-        $impOut = "import playwright, httpx, cryptography, certifi, truststore, core.collector.worker; print('SIDECAR_SMOKE_OK')" | & $sidecarPy -E -s -X utf8 -
+        $dllCheck = @'
+import ctypes, sys
+from ctypes import wintypes
+from pathlib import Path
+import sqlite3, ssl, playwright, httpx, cryptography, certifi, truststore, core.collector.worker
+prefix = Path(sys.prefix).resolve()
+k = ctypes.WinDLL("kernel32")
+k.GetModuleHandleW.restype, k.GetModuleHandleW.argtypes = wintypes.HMODULE, [wintypes.LPCWSTR]
+k.GetModuleFileNameW.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+for name in ("python312.dll", "python3.dll", "vcruntime140.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll", "sqlite3.dll"):
+    h = k.GetModuleHandleW(name)
+    assert h, f"missing loaded dll: {name}"
+    buf = ctypes.create_unicode_buffer(1024)
+    k.GetModuleFileNameW(h, buf, 1024)
+    assert Path(buf.value).resolve().is_relative_to(prefix), f"{name} loaded outside bundle: {buf.value}"
+print("SIDECAR_SMOKE_OK")
+'@
+        $impOut = $dllCheck | & $sidecarPy -E -s -X utf8 -
         if ($LASTEXITCODE -ne 0 -or ($impOut -join "") -notmatch "SIDECAR_SMOKE_OK") {
-            throw "FAIL: Sidecar 依赖导入冒烟失败：$impOut"
+            throw "FAIL: Sidecar 依赖与 DLL 来源冒烟失败：$impOut"
         }
         Pop-Location
     } finally {
+        $env:PATH = $savedPath
         Remove-Item Env:DOUYIN_COLLECTOR_DATA_DIR -ErrorAction SilentlyContinue
         Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
         foreach ($kv in $savedEnv.GetEnumerator()) {

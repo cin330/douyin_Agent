@@ -49,9 +49,15 @@ jobs:
         run: |
           uv run python scripts/prepare_candle_model.py --out src-tauri/resources/models/candle --write-bundled-marker
 
-      - name: 构建精简版 Python 采集 Sidecar（独立可搬家 Python 3.12）
+      - name: 构建精简版 Python 采集 Sidecar（独立可搬家 Python 3.12 + 完整运行库校验）
+        shell: pwsh
         run: |
           uv run python scripts/build_collector_sidecar.py --out src-tauri/resources/collector-sidecar --portable
+          foreach ($f in @('python.exe','python312.dll','python3.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            if (-not (Test-Path "src-tauri/resources/collector-sidecar/python/$f")) {
+              throw "Missing required sidecar runtime: $f"
+            }
+          }
 
       - name: 构建并检查 Vue 3 前端
         run: |

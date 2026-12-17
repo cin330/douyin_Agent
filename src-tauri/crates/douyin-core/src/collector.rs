@@ -422,22 +422,117 @@ fn find_sidecar_in_dir(sidecar_root: &Path) -> Option<CollectorRuntime> {
         return None;
     }
     let py_candidates = [
+        sidecar_root.join("python").join("python.exe"),
+        sidecar_root.join("python").join("bin").join("python3"),
+        sidecar_root.join("python").join("python"),
         sidecar_root.join(".venv").join("Scripts").join("python.exe"),
         sidecar_root.join(".venv").join("bin").join("python"),
-        sidecar_root.join("python").join("python.exe"),
-        sidecar_root.join("python").join("python"),
     ];
     for py in py_candidates {
         if py.is_file() {
             return Some(CollectorRuntime {
                 program: py,
-                prefix_args: vec!["-E".to_string(), "-s".to_string()],
+                prefix_args: vec![
+                    "-E".to_string(),
+                    "-s".to_string(),
+                    "-X".to_string(),
+                    "utf8".to_string(),
+                ],
                 workdir: app_dir,
                 isolated: true,
             });
         }
     }
     None
+}
+
+fn is_portable_windows_python(program: &Path) -> bool {
+    let is_py_exe = program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"));
+    let in_python_dir = program
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("python"));
+    is_py_exe && in_python_dir
+}
+
+/// 校验 Windows 独立便携 Python 目录中的核心 DLL 是否齐全，避免弹出原生系统错误框。
+fn check_windows_portable_dlls(python_exe: &Path) -> Result<()> {
+    let Some(py_dir) = python_exe.parent() else {
+        return Ok(());
+    };
+    let mut has_versioned_py_dll = false;
+    let mut has_vcruntime = false;
+    if let Ok(entries) = fs::read_dir(py_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let lower = name_str.to_ascii_lowercase();
+            if lower.starts_with("python3")
+                && lower.ends_with(".dll")
+                && lower != "python3.dll"
+                && entry.path().is_file()
+            {
+                has_versioned_py_dll = true;
+            }
+            if lower == "vcruntime140.dll" && entry.path().is_file() {
+                has_vcruntime = true;
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    if !has_versioned_py_dll {
+        missing.push("python312.dll");
+    }
+    if !has_vcruntime {
+        missing.push("vcruntime140.dll");
+    }
+    if !missing.is_empty() {
+        return Err(CoreError::Collector(format!(
+            "采集运行库不完整（在 {} 中未找到 {}）。可能被安全软件误删或安装包未完整解压，请从安全软件隔离区恢复或重新运行完整安装包",
+            py_dir.display(),
+            missing.join("、")
+        )));
+    }
+    Ok(())
+}
+
+fn looks_like_installed_bundle(dir: &Path) -> bool {
+    let has_bundle_assets = dir.join("prompts").is_dir()
+        || dir.join("models").is_dir()
+        || dir.join("resources").join("prompts").is_dir()
+        || dir.join("resources").join("models").is_dir();
+    let is_dev_repo = dir.join("pyproject.toml").is_file() || dir.join("Cargo.toml").is_file();
+    has_bundle_assets && !is_dev_repo
+}
+
+fn verify_runtime_ready(runtime: &CollectorRuntime) -> Result<()> {
+    if runtime.isolated && is_portable_windows_python(&runtime.program) {
+        check_windows_portable_dlls(&runtime.program)?;
+    }
+    if runtime.isolated
+        || (runtime.program != Path::new("python") && runtime.program != Path::new("python3"))
+    {
+        return Ok(());
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(());
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return Ok(());
+    };
+    if looks_like_installed_bundle(exe_dir) {
+        return Err(CoreError::Collector(
+            "安装目录缺少内置采集运行环境（collector-sidecar），请使用完整安装包重新安装，勿单独拷贝主程序 .exe"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn executable_on_path(bin: &str) -> bool {
@@ -665,6 +760,7 @@ where
 {
     paths.ensure()?;
     let runtime = resolve_sidecar(paths);
+    verify_runtime_ready(&runtime)?;
     let cancel_file = paths
         .logs()
         .join(format!(".collector_cancel_{}.flag", uuid::Uuid::new_v4()));
@@ -675,6 +771,19 @@ where
         for (k, _) in std::env::vars() {
             if k.to_ascii_uppercase().starts_with("PYTHON") {
                 cmd.env_remove(&k);
+            }
+        }
+        if let Some(py_dir) = runtime.program.parent() {
+            let mut path_entries = vec![py_dir.to_path_buf()];
+            let dlls_dir = py_dir.join("DLLs");
+            if dlls_dir.is_dir() {
+                path_entries.push(dlls_dir);
+            }
+            if let Some(existing) = std::env::var_os("PATH") {
+                path_entries.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(path_entries) {
+                cmd.env("PATH", joined);
             }
         }
     }
@@ -977,6 +1086,32 @@ mod tests {
         assert_eq!(rt.program, sidecar_py);
         assert_eq!(rt.workdir, sidecar.join("app"));
         assert!(rt.isolated);
+
+        // 同时存在独立便携 python/ 与 .venv/ 时，必须优先使用独立便携 python/
+        let portable_py = sidecar.join("python").join("python.exe");
+        fs::create_dir_all(portable_py.parent().unwrap()).unwrap();
+        fs::write(&portable_py, "").unwrap();
+        let rt2 = resolve_sidecar(&paths);
+        assert_eq!(rt2.program, portable_py);
+        assert!(rt2.isolated);
+    }
+
+    #[test]
+    fn windows_portable_dll_preflight_catches_missing_runtime_dlls() {
+        let dir = tempfile::tempdir().unwrap();
+        let py_dir = dir.path().join("collector-sidecar").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        let py_exe = py_dir.join("python.exe");
+        fs::write(&py_exe, "").unwrap();
+
+        let err = check_windows_portable_dlls(&py_exe).unwrap_err();
+        let msg = err.to_user_message();
+        assert!(msg.contains("python312.dll"));
+        assert!(msg.contains("vcruntime140.dll"));
+
+        fs::write(py_dir.join("python312.dll"), "").unwrap();
+        fs::write(py_dir.join("vcruntime140.dll"), "").unwrap();
+        assert!(check_windows_portable_dlls(&py_exe).is_ok());
     }
 
     #[test]
