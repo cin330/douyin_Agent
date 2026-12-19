@@ -96,7 +96,7 @@ where
             Err(e) => safe_emit(StreamEvent::Error {
                 message: e.to_user_message(),
             }),
-            Ok(()) => safe_emit(StreamEvent::Error {
+            Ok(_) => safe_emit(StreamEvent::Error {
                 message: "问答意外中止，请重试".to_string(),
             }),
         }
