@@ -214,7 +214,7 @@ export const useApp = defineStore('app', () => {
       task.value = normalized
       updateDerivedMetrics(normalized)
 
-      // 分阶段可用：导入完成 / FTS5 就绪时静默刷新一次统计，让用户在后台向量化期间就能浏览记忆库
+      // 分阶段可用：导入完成 / FTS5 就绪时静默刷新一次统计，让用户在后台向量化期间就能浏览记忆空间
       const phase = inferPhase(normalized, req.kind)
       if (
         !refreshedOnImport &&

@@ -105,7 +105,7 @@ function selectFiles(event: Event) {
 }
 </script>
 <template>
-  <header class="between"><h1>同步与导入</h1></header>
+  <header class="between"><h1>记忆同步</h1></header>
   <div class="stack">
     <p v-if="demo" class="hint">演示模式只模拟登录和建库，不读取文件内容。请勿粘贴真实 Cookie。</p>
     <div class="two">

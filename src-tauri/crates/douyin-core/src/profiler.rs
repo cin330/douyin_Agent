@@ -5,6 +5,7 @@
 //! 3. 汇总统计卡片 + 各联系人描述 + 本人发言分层抽样 → `data/my_profile.md`；
 //! 4. 原样保留用户手写的 `## 手动补充` 节，原子写入避免损坏。
 
+use crate::ai::router::{LlmRouter, LlmTask};
 use crate::chunker::fmt_dt;
 use crate::config::{load_config, AppConfig, Paths};
 use crate::db;
@@ -26,13 +27,19 @@ use tokio_util::sync::CancellationToken;
 
 pub const MANUAL_HEADER: &str = "## 手动补充";
 pub const MANUAL_DEFAULT: &str =
-    "## 手动补充\n\n（在这里写 AI 不知道或者说错的事，重新生成画像时这一节会原样保留）\n";
+    "## 手动补充\n\n（在这里写 AI 不知道或者说错的事，重新生成心象时这一节会原样保留）\n";
 pub const MAX_WINDOWS_PER_CONTACT: usize = 24;
+const PROFILE_MAP_TAG_META: &str = "profile_map_model_tag";
+const PROFILE_CONTACT_TAG_META: &str = "profile_contact_model_tag";
 
 fn hash_parts(parts: &[&str]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(parts.join("\x1f").as_bytes());
     hex::encode(hasher.finalize())[..20].to_string()
+}
+
+fn versioned_window_key(model_tag: &str, base_key: &str) -> String {
+    format!("m:{}:{}", model_tag, base_key)
 }
 
 fn now_secs() -> i64 {
@@ -85,7 +92,7 @@ impl ProfilePlan {
             .collect::<Vec<_>>()
             .join("、");
         let mut lines = vec![
-            format!("画像会覆盖 {} 个聊天对象：{}", self.contacts.len(), names),
+            format!("心象将涵盖 {} 个聊天对象：{}", self.contacts.len(), names),
             format!(
                 "共 {} 段聊天窗口，其中 {} 段已有缓存，这次需要提炼 {} 段，约 {:.1} 万字",
                 self.windows.len(),
@@ -203,6 +210,16 @@ fn build_windows(
 }
 
 pub fn make_plan(conn: &Connection, cfg: &AppConfig) -> Result<ProfilePlan> {
+    let router = LlmRouter::from_config(cfg, None);
+    let map_tag = router.cache_tag(LlmTask::ProfileMap);
+    make_plan_with_model_tag(conn, cfg, &map_tag)
+}
+
+pub fn make_plan_with_model_tag(
+    conn: &Connection,
+    cfg: &AppConfig,
+    map_tag: &str,
+) -> Result<ProfilePlan> {
     let mut plan = ProfilePlan::default();
     let filter = if cfg.privacy.include_groups {
         ""
@@ -241,10 +258,22 @@ pub fn make_plan(conn: &Connection, cfg: &AppConfig) -> Result<ProfilePlan> {
         plan.windows.extend(ws);
     }
 
+    let prev_tag = db::get_meta(conn, PROFILE_MAP_TAG_META)?;
+    // 仅在首次从旧版无版本标签升级（prev_tag 为 None）时平滑复用旧版无前缀缓存；切换新模型后按版本隔离
+    let allow_legacy_fallback = prev_tag.is_none();
+
+    let mut all_hashes = HashSet::new();
     let mut cstmt = conn.prepare("SELECT window_hash FROM conv_summaries")?;
     let cached = cstmt.query_map([], |r| r.get::<_, String>(0))?;
     for row in cached {
-        plan.cached.insert(row?);
+        all_hashes.insert(row?);
+    }
+
+    for w in &plan.windows {
+        let vkey = versioned_window_key(map_tag, &w.key);
+        if all_hashes.contains(&vkey) || (allow_legacy_fallback && all_hashes.contains(&w.key)) {
+            plan.cached.insert(w.key.clone());
+        }
     }
     Ok(plan)
 }
@@ -352,15 +381,40 @@ pub async fn build_profile(
     cancel: Option<CancellationToken>,
     on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
 ) -> Result<ProfileBuildResult> {
+    let owned_cfg = match cfg {
+        Some(c) => c.clone(),
+        None => load_config(paths)?,
+    };
+    let router = match llm {
+        Some(client) => Arc::new(LlmRouter::single(client, Some(paths))),
+        None => Arc::new(LlmRouter::from_config(&owned_cfg, Some(paths))),
+    };
+    build_profile_with_router(paths, Some(&owned_cfg), router, cancel, on_progress).await
+}
+
+/// 基于双模型路由的个人画像 Map-Reduce 生成器：
+/// - Map 窗口提炼 & 联系人摘要路由至 Fast 模型（关闭思考模式，按模型版本隔离缓存）；
+/// - 最终总画像 Reduce 路由至 Main 模型。
+pub async fn build_profile_with_router(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    router: Arc<LlmRouter>,
+    cancel: Option<CancellationToken>,
+    on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
+) -> Result<ProfileBuildResult> {
     let paths = paths.clone();
     let cfg = match cfg {
         Some(c) => c.clone(),
         None => load_config(&paths)?,
     };
     paths.ensure()?;
-    let llm = llm.unwrap_or_else(|| Arc::new(LlmClient::new(cfg.llm.clone())));
     let conn = db::connect(&paths)?;
-    let plan = make_plan(&conn, &cfg)?;
+    let map_tag = router.cache_tag(LlmTask::ProfileMap);
+    let contact_tag = router.cache_tag(LlmTask::ProfileContactSummary);
+    let prev_map_tag = db::get_meta(&conn, PROFILE_MAP_TAG_META)?;
+    let allow_legacy_fallback = prev_map_tag.is_none();
+
+    let plan = make_plan_with_model_tag(&conn, &cfg, &map_tag)?;
     if plan.contacts.is_empty() {
         return Err(CoreError::Llm("还没有可用的聊天记录，请先导入".to_string()));
     }
@@ -374,11 +428,11 @@ pub async fn build_profile(
     let map_tpl = read_prompt(&paths, "profile_map");
     let todo: Vec<Window> = plan.todo().into_iter().cloned().collect();
     let total_todo = todo.len();
-    let conc = llm.cfg.max_concurrency.max(1);
+    let conc = router.concurrency_for(LlmTask::ProfileMap);
     let mut done = 0usize;
     let mut errors: Vec<String> = Vec::new();
 
-    // 1. 分：窗口摘要（并发组内先脱敏，再并行调 LLM，最后落库）
+    // 1. 分：窗口摘要（路由至 Fast 模型；并发组内先脱敏，再并行调 LLM，最后按模型版本落库）
     for (g_idx, group) in todo.chunks(conc).enumerate() {
         if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
             return Err(CoreError::Cancelled);
@@ -409,15 +463,17 @@ pub async fn build_profile(
         let results: Vec<(Window, Result<serde_json::Map<String, serde_json::Value>>)> =
             stream::iter(prepared.into_iter())
                 .map(|(w, prompt, masked)| {
-                    let client = Arc::clone(&llm);
+                    let r = Arc::clone(&router);
                     async move {
-                        let res = client
+                        let res = r
                             .chat_json(
+                                LlmTask::ProfileMap,
                                 &[ChatMessage::system(prompt), ChatMessage::user(masked)],
                                 ChatOptions {
                                     max_tokens: None,
                                     json_mode: true,
                                     temperature: Some(0.2),
+                                    ..Default::default()
                                 },
                             )
                             .await;
@@ -432,7 +488,8 @@ pub async fn build_profile(
             match res {
                 Ok(data) => {
                     let s = serde_json::to_string(&data)?;
-                    save_summary(&conn, &w.conv_id, &w.key, &s)?;
+                    let vkey = versioned_window_key(&map_tag, &w.key);
+                    save_summary(&conn, &w.conv_id, &vkey, &s)?;
                     done += 1;
                 }
                 Err(e) => errors.push(e.to_string()),
@@ -446,24 +503,32 @@ pub async fn build_profile(
             return Err(CoreError::Llm(errors[0].clone()));
         }
     }
+    db::set_meta(&conn, PROFILE_MAP_TAG_META, &map_tag)?;
 
-    // 2. 合：每个联系人一段关系描述
+    // 2. 合：每个联系人一段关系描述（路由至 ProfileContactSummary，按模型版本缓存）
     let contact_tpl = read_prompt(&paths, "profile_contact");
     let mut contact_texts = Vec::new();
     for (i, c) in plan.contacts.iter().enumerate() {
         if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
             return Err(CoreError::Cancelled);
         }
-        let keys: Vec<String> = plan
+        let base_keys: Vec<String> = plan
             .windows
             .iter()
             .filter(|w| w.conv_id == c.conv_id)
             .map(|w| w.key.clone())
             .collect();
-        if keys.is_empty() {
+        if base_keys.is_empty() {
             continue;
         }
-        let ph = vec!["?"; keys.len()].join(",");
+        let mut query_keys: Vec<String> = base_keys
+            .iter()
+            .map(|k| versioned_window_key(&map_tag, k))
+            .collect();
+        if allow_legacy_fallback {
+            query_keys.extend(base_keys.iter().cloned());
+        }
+        let ph = vec!["?"; query_keys.len()].join(",");
         let sql = format!(
             "SELECT window_hash, summary FROM conv_summaries WHERE window_hash IN ({})",
             ph
@@ -471,15 +536,27 @@ pub async fn build_profile(
         let by_key: HashMap<String, String> = {
             let mut stmt = conn.prepare(&sql)?;
             let out: HashMap<String, String> = stmt
-                .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
+                .query_map(rusqlite::params_from_iter(query_keys.iter()), |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?
                 .collect::<std::result::Result<_, _>>()?;
             out
         };
-        let summaries: Vec<String> = keys
+        let summaries: Vec<String> = base_keys
             .iter()
-            .filter_map(|k| by_key.get(k).cloned())
+            .filter_map(|k| {
+                let vkey = versioned_window_key(&map_tag, k);
+                by_key
+                    .get(&vkey)
+                    .or_else(|| {
+                        if allow_legacy_fallback {
+                            by_key.get(k)
+                        } else {
+                            None
+                        }
+                    })
+                    .cloned()
+            })
             .collect();
         if summaries.is_empty() {
             continue;
@@ -489,27 +566,45 @@ pub async fn build_profile(
         for s in &summaries {
             hash_inputs.push(s.as_str());
         }
-        let ckey = format!("contact:{}", hash_parts(&hash_inputs));
+        let legacy_ckey = format!("contact:{}", hash_parts(&hash_inputs));
+        let ckey = format!("contact:m:{}:{}", contact_tag, hash_parts(&hash_inputs));
+        let prev_contact_tag = db::get_meta(&conn, PROFILE_CONTACT_TAG_META)?;
         let cached: Option<String> = conn
             .query_row(
                 "SELECT summary FROM conv_summaries WHERE window_hash = ?1",
                 params![ckey],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()?
+            .or_else(|| {
+                if prev_contact_tag.is_none() {
+                    conn.query_row(
+                        "SELECT summary FROM conv_summaries WHERE window_hash = ?1",
+                        params![legacy_ckey],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                }
+            });
         let text = match cached {
             Some(s) => s,
             None => {
                 let content = contact_tpl
                     .replace("{contact}", &c.name)
                     .replace("{summaries}", &summaries.join("\n"));
-                let generated = llm
+                let generated = router
                     .chat(
+                        LlmTask::ProfileContactSummary,
                         &[ChatMessage::user(content)],
                         ChatOptions {
                             max_tokens: None,
                             json_mode: false,
                             temperature: Some(0.3),
+                            ..Default::default()
                         },
                     )
                     .await?
@@ -524,8 +619,9 @@ pub async fn build_profile(
             cb("联系人关系", i + 1, plan.contacts.len());
         }
     }
+    db::set_meta(&conn, PROFILE_CONTACT_TAG_META, &contact_tag)?;
 
-    // 3. 合：总画像
+    // 3. 合：总画像（路由至 Main 模型）
     if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
         return Err(CoreError::Cancelled);
     }
@@ -549,13 +645,15 @@ pub async fn build_profile(
         .replace("{stats}", &stats_str)
         .replace("{contacts}", &contact_texts.join("\n\n"))
         .replace("{samples}", &samples);
-    let body = llm
+    let body = router
         .chat(
+            LlmTask::ProfileReduce,
             &[ChatMessage::user(reduce_prompt)],
             ChatOptions {
                 max_tokens: Some(4000),
                 json_mode: false,
                 temperature: Some(0.3),
+                ..Default::default()
             },
         )
         .await?
@@ -563,11 +661,11 @@ pub async fn build_profile(
         .to_string();
 
     if let Some(cb) = on_progress.as_ref() {
-        cb("总画像", 1, 1);
+        cb("汇总心象", 1, 1);
     }
 
     let header = format!(
-        "# AI 眼中的你\n\n> 生成于 {}，依据 {} 个聊天对象的记录。可以直接修改这个文件；问答时 AI 会参考它。\n\n",
+        "# 心象\n\n> 生成于 {}，依据 {} 个聊天对象的记录。可以直接修改这个文件；问答时 AI 会参考它。\n\n",
         Local::now().format("%Y-%m-%d %H:%M"),
         plan.contacts.len()
     );

@@ -137,7 +137,7 @@ pub fn get_profile_impl(state: &AppState) -> Result<ProfileDto, String> {
     let text = fs::read_to_string(state.paths.profile()).unwrap_or_default();
     let estimate = match profiler::estimate(&state.paths, Some(&cfg)) {
         Ok(plan) if !plan.contacts.is_empty() => plan.summary(),
-        _ => "暂无聊天记录，导入并建库后可生成画像".to_string(),
+        _ => "暂无聊天记录，导入并建库后可生成心象".to_string(),
     };
     Ok(ProfileDto { text, estimate })
 }
@@ -145,8 +145,8 @@ pub fn get_profile_impl(state: &AppState) -> Result<ProfileDto, String> {
 pub fn save_profile_impl(state: &AppState, text: String) -> Result<(), String> {
     state.paths.ensure().map_err(|e| e.to_user_message())?;
     let tmp = state.paths.profile().with_extension("md.tmp");
-    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("保存画像失败：{}", e))?;
-    fs::rename(&tmp, state.paths.profile()).map_err(|e| format!("保存画像失败：{}", e))?;
+    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("保存心象失败：{}", e))?;
+    fs::rename(&tmp, state.paths.profile()).map_err(|e| format!("保存心象失败：{}", e))?;
     Ok(())
 }
 
@@ -170,7 +170,7 @@ pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
 pub fn export_report_impl(state: &AppState, year: i32) -> Result<(), String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
-        return Err("还没有聊天数据，无法导出年度报告".to_string());
+        return Err("还没有聊天数据，无法导出拾光".to_string());
     };
     let rep = stats::compute(
         &conn,

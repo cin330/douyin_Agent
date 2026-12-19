@@ -1,4 +1,4 @@
-"""生成 Windows 离线安装包：dist/DouyinAgent-Setup-<版本>.exe（只能在 Windows 上运行）。
+"""生成 Windows 离线安装包：dist/栖语-Setup-<版本>.exe（只能在 Windows 上运行）。
 
 用法：uv run python scripts/build_installer.py [--fast] [--skip-installer]
   --fast            安装包压缩得快一些、体积大一些（开发时试装用）
@@ -39,7 +39,7 @@ DEFAULT_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
 # 复制进安装包的程序文件（相对项目根目录）
 APP_FILES = ["app.py", "launcher.pyw", "core", "views", "prompts", ".streamlit", "scripts/check_env.py",
-             "pyproject.toml", "README.md"]
+             "pyproject.toml", "README.md", "frontend/public/icon-192.png"]
 # 独立 Python 里用不到的部分（tkinter 留着：启动器的「正在启动」小窗口要用）
 PYTHON_EXCLUDE = {"test", "idlelib", "turtledemo", "__pycache__", "EXTERNALLY-MANAGED"}
 # 默认安装目录 C:\Users\<用户名>\AppData\Local\Programs\DouyinAgent\ 约 50 字符 + 用户名，Windows 路径上限 260
@@ -332,7 +332,7 @@ def build_installer(fast: bool) -> Path:
     ver = version()
     run([find_iscc(), "/Qp", f"/DAppVersion={ver}", f"/DBundleDir={BUNDLE}", f"/DOutputDir={DIST}",
          f"/DCompression={'lzma2/fast' if fast else 'lzma2/max'}", ROOT / "installer" / "douyin-agent.iss"])
-    return DIST / f"DouyinAgent-Setup-{ver}.exe"
+    return DIST / f"栖语-Setup-{ver}.exe"
 
 
 def dir_size_mb(path: Path) -> float:

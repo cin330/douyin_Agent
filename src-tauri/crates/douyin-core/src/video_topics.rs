@@ -1,5 +1,6 @@
 //! 分享视频主题并发归类（与原 `core/video_topics.py` 一致）。
 
+use crate::ai::router::{LlmRouter, LlmTask};
 use crate::config::Paths;
 use crate::error::{CoreError, Result};
 use crate::etl::take_chars;
@@ -61,11 +62,7 @@ fn system_prompt(paths: &Paths) -> String {
     tpl.replace("{topics}", &TOPICS.join("、"))
 }
 
-async fn classify_batch(
-    llm: &LlmClient,
-    sys_prompt: &str,
-    batch: &[VideoRow],
-) -> Result<HashMap<String, (String, Vec<String>)>> {
+fn format_batch_lines(batch: &[VideoRow]) -> String {
     let mut lines = Vec::with_capacity(batch.len());
     for (i, r) in batch.iter().enumerate() {
         let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&r.hashtags).unwrap_or_default();
@@ -80,21 +77,13 @@ async fn classify_batch(
         }
         lines.push(line);
     }
+    lines.join("\n")
+}
 
-    let data = llm
-        .chat_json(
-            &[
-                ChatMessage::system(sys_prompt),
-                ChatMessage::user(lines.join("\n")),
-            ],
-            ChatOptions {
-                max_tokens: None,
-                json_mode: true,
-                temperature: Some(0.0),
-            },
-        )
-        .await?;
-
+fn parse_batch_response(
+    data: &serde_json::Map<String, Value>,
+    batch: &[VideoRow],
+) -> HashMap<String, (String, Vec<String>)> {
     let mut out = HashMap::new();
     if let Some(Value::Array(items)) = data.get("items") {
         for item in items {
@@ -133,7 +122,79 @@ async fn classify_batch(
             out.insert(batch[idx].item_id.clone(), (topic, tags));
         }
     }
-    Ok(out)
+    out
+}
+
+async fn classify_batch_via_client(
+    llm: &LlmClient,
+    sys_prompt: &str,
+    batch: &[VideoRow],
+) -> Result<HashMap<String, (String, Vec<String>)>> {
+    let data = llm
+        .chat_json(
+            &[
+                ChatMessage::system(sys_prompt),
+                ChatMessage::user(format_batch_lines(batch)),
+            ],
+            ChatOptions {
+                max_tokens: None,
+                json_mode: true,
+                temperature: Some(0.0),
+                thinking: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(parse_batch_response(&data, batch))
+}
+
+async fn classify_batch_via_router(
+    router: &LlmRouter,
+    sys_prompt: &str,
+    batch: &[VideoRow],
+) -> Result<HashMap<String, (String, Vec<String>)>> {
+    let data = router
+        .chat_json(
+            LlmTask::VideoTopic,
+            &[
+                ChatMessage::system(sys_prompt),
+                ChatMessage::user(format_batch_lines(batch)),
+            ],
+            ChatOptions {
+                max_tokens: None,
+                json_mode: true,
+                temperature: Some(0.0),
+                thinking: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(parse_batch_response(&data, batch))
+}
+
+enum TopicBackend<'a> {
+    Client(&'a LlmClient),
+    Router(&'a LlmRouter),
+}
+
+/// 通过 `LlmRouter` 并发归类待处理视频（自动路由到 Fast 模型并记录 Token 用量）。
+pub async fn classify_pending_with_router(
+    conn: &mut Connection,
+    paths: &Paths,
+    router: &LlmRouter,
+    masking: bool,
+    on_progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
+    cancel: Option<CancellationToken>,
+) -> Result<(usize, usize)> {
+    classify_pending_inner(
+        conn,
+        paths,
+        TopicBackend::Router(router),
+        masking,
+        on_progress,
+        cancel,
+    )
+    .await
 }
 
 /// 并发归类待处理的有标题视频；按并发组落库，支持外发脱敏、取消与失败容错。
@@ -141,6 +202,25 @@ pub async fn classify_pending(
     conn: &mut Connection,
     paths: &Paths,
     llm: &LlmClient,
+    masking: bool,
+    on_progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
+    cancel: Option<CancellationToken>,
+) -> Result<(usize, usize)> {
+    classify_pending_inner(
+        conn,
+        paths,
+        TopicBackend::Client(llm),
+        masking,
+        on_progress,
+        cancel,
+    )
+    .await
+}
+
+async fn classify_pending_inner(
+    conn: &mut Connection,
+    paths: &Paths,
+    backend: TopicBackend<'_>,
     masking: bool,
     on_progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
     cancel: Option<CancellationToken>,
@@ -186,7 +266,10 @@ pub async fn classify_pending(
         masker.save(conn)?;
     }
 
-    let conc = llm.cfg.max_concurrency.max(1);
+    let conc = match backend {
+        TopicBackend::Client(llm) => llm.cfg.max_concurrency.max(1),
+        TopicBackend::Router(router) => router.concurrency_for(LlmTask::VideoTopic),
+    };
     let size = batch_size(rows.len(), conc);
     let batches: Vec<Vec<VideoRow>> = rows.chunks(size).map(|c| c.to_vec()).collect();
     let sys_prompt = system_prompt(paths);
@@ -202,7 +285,17 @@ pub async fn classify_pending(
             stream::iter(group_batches.iter().cloned())
                 .map(|batch| {
                     let sp = sys_prompt.clone();
-                    async move { classify_batch(llm, &sp, &batch).await }
+                    let b = &backend;
+                    async move {
+                        match b {
+                            TopicBackend::Client(llm) => {
+                                classify_batch_via_client(llm, &sp, &batch).await
+                            }
+                            TopicBackend::Router(router) => {
+                                classify_batch_via_router(router, &sp, &batch).await
+                            }
+                        }
+                    }
                 })
                 .buffer_unordered(conc)
                 .collect()

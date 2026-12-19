@@ -1232,6 +1232,7 @@ dependencies = [
 name = "douyin-cli"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "clap",
  "douyin-core",
  "serde_json",

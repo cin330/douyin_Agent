@@ -52,7 +52,7 @@ def global_style() -> None:
 
 
 def warm_up(has_vectors: bool) -> None:
-    """界面服务启动后，在后台把「第一次用到才加载」的东西准备好，第一次提问、第一次打开记忆库不用干等。
+    """界面服务启动后，在后台把「第一次用到才加载」的东西准备好，第一次提问、第一次打开记忆空间不用干等。
 
     每个服务进程只做一次（建好知识库后会再做一次，加载向量模型）；失败了也没关系，真正用到时会照常加载。
     """
@@ -215,6 +215,6 @@ def need_data() -> bool:
     """还没有导入数据时给出引导；返回 False 表示页面应该到此为止。"""
     if overview()["messages"]:
         return True
-    st.info("还没有聊天记录。先去「导出与同步」采集抖音私信，或者导入已有的 ChatLab 文件。")
-    st.page_link("views/sync.py", label="去导出与同步", icon=":material/sync:")
+    st.info("还没有聊天记录。先去「记忆同步」采集抖音私信，或者导入已有的 ChatLab 文件。")
+    st.page_link("views/sync.py", label="去记忆同步", icon=":material/sync:")
     return False

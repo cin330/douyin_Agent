@@ -28,9 +28,9 @@ const app = useApp(),
   router = useRouter(),
   route = useRoute()
 const nav = [
-  ['/memory', '我的记忆库', LibraryBig],
-  ['/chat', '智能对话', MessagesSquare],
-  ['/sync', '同步与导入', RefreshCw],
+  ['/memory', '记忆空间', LibraryBig],
+  ['/chat', '栖语 AI', MessagesSquare],
+  ['/sync', '记忆同步', RefreshCw],
   ['/setup', '模型设置', Settings2],
 ] as const
 const compact = ref(false),
@@ -82,7 +82,7 @@ async function remove() {
     <div v-if="open" class="scrim" @click="open = false"></div>
     <aside>
       <div class="brand row">
-        <img class="app-avatar" src="/avatar.jpg" alt="" /><strong>抖音记忆助手</strong>
+        <img class="app-avatar" src="/icon-192.png" alt="" /><strong>栖语</strong>
         <button class="icon collapse" title="收起或展开侧栏 (Ctrl+B)" @click="compact = !compact">
           <PanelLeft />
         </button>
@@ -128,8 +128,8 @@ async function remove() {
       </div>
       <div class="side-end">
         <button class="icon mini-new" title="新建对话 (Ctrl+K)" @click="newChat"><SquarePen /></button>
-        <RouterLink to="/sync" class="storage">
-          <div class="row"><Database /><b>本地数据库</b><i v-if="app.overview"></i></div>
+        <RouterLink to="/sync" class="storage" title="QY Memory Engine · 本地存储与索引">
+          <div class="row"><Database /><b>QY Memory Engine</b><i v-if="app.overview"></i></div>
           <small
             >{{ demo ? '演示数据' : '本机存储' }} ·
             {{ app.overview ? fmt(app.overview.messages) + ' 条消息' : '等待连接' }}</small
@@ -153,7 +153,7 @@ async function remove() {
     <main>
       <div class="mobile top row">
         <button class="icon" title="导航菜单" @click="open = true"><Menu /></button
-        ><img class="app-avatar" src="/avatar.jpg" width="29" alt="" />抖音记忆助手
+        ><img class="app-avatar" src="/icon-192.png" width="29" alt="" />栖语
         <small v-if="demo">演示数据</small>
       </div>
       <div class="content">

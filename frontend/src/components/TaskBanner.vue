@@ -19,18 +19,18 @@ const task = computed(() => app.task)
 
 const title = computed(() => {
   if (!task.value) return ''
-  if (task.value.status === 'done') return app.taskKind === 'profile' ? '个人画像已生成' : '本地记忆库已就绪'
+  if (task.value.status === 'done') return app.taskKind === 'profile' ? '心象已生成' : '记忆空间已就绪'
   if (task.value.status === 'error') return '后台任务遇到问题'
   if (task.value.status === 'cancelled') return '后台任务已停止'
-  if (app.taskKind === 'profile') return '正在生成个人画像'
-  return '正在构建本地记忆库'
+  if (app.taskKind === 'profile') return '正在生成心象'
+  return '正在构建记忆空间'
 })
 
 const stages = [
   { key: 'imported', label: '消息导入', capability: '浏览记录与统计' },
   { key: 'fts_ready', label: '关键词索引', capability: '关键词检索' },
   { key: 'embedding', label: '语义向量', capability: '已完成部分语义检索' },
-  { key: 'ready', label: '全部就绪', capability: '完整问答与画像' },
+  { key: 'ready', label: '全部就绪', capability: '完整问答与心象' },
 ] as const
 
 const phaseOrder: Record<string, number> = {
@@ -134,7 +134,7 @@ const retryLabel = computed(() =>
         </div>
       </div>
 
-      <ol v-if="app.isIndexingTask" class="task-stages" aria-label="记忆库分阶段可用进度">
+      <ol v-if="app.isIndexingTask" class="task-stages" aria-label="记忆空间分阶段可用进度">
         <li v-for="(s, i) in stages" :key="s.key" :class="stageState(i)">
           <span class="stage-name">{{ s.label }}</span>
           <small>{{ s.capability }}</small>
@@ -144,7 +144,7 @@ const retryLabel = computed(() =>
       <div class="between wrap task-foot">
         <small v-if="task.hint" :class="{ error: task.status === 'error' }">{{ task.hint }}</small>
         <small v-else-if="app.busy && app.isIndexingTask">
-          你可以继续浏览记忆库或提问，任务将在后台运行；已完成的片段会自动保存。
+          你可以继续浏览记忆空间或提问，任务将在后台运行；已完成的片段会自动保存。
         </small>
         <small v-else-if="task.status === 'cancelled'">
           已完成的消息和索引已保存在本机，点击「{{ retryLabel }}」可从断点继续。
@@ -160,14 +160,14 @@ const retryLabel = computed(() =>
             to="/memory"
             class="quiet-link"
           >
-            浏览记忆库<ArrowUpRight />
+            浏览记忆空间<ArrowUpRight />
           </RouterLink>
           <RouterLink
             v-if="canSearchChat && !route.path.startsWith('/chat')"
             to="/chat"
             class="quiet-link"
           >
-            {{ app.busy ? '先去检索提问' : '开始智能对话' }}<ArrowUpRight />
+            {{ app.busy ? '先去检索提问' : '打开栖语 AI' }}<ArrowUpRight />
           </RouterLink>
         </div>
       </div>

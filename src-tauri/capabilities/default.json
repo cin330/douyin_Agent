@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "抖音记忆助手主窗口默认权限（含文件选择对话框与系统通知）",
+  "description": "栖语主窗口默认权限（含文件选择对话框与系统通知）",
   "windows": ["main"],
   "permissions": [
     "core:default",

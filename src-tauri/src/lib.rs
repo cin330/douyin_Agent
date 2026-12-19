@@ -41,20 +41,20 @@ pub fn run() {
                         .app_handle()
                         .notification()
                         .builder()
-                        .title("抖音记忆助手仍在后台运行")
+                        .title("栖语仍在后台运行")
                         .body("当前有同步或建库任务未完成，窗口已隐藏至系统托盘，完成后将通知您。")
                         .show();
                 }
             }
         })
         .setup(|app| {
-            let show = MenuItem::with_id(app, "show", "打开抖音记忆助手", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "打开栖语", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("抖音记忆助手")
+                .tooltip("栖语")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
                     "quit" => app.exit(0),
@@ -74,6 +74,18 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _tray = tray_builder.build(app)?;
+
+            // 后台定期回收空闲超时的本地 Candle 向量模型权重，降低桌面端常驻内存占用
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let state = app_handle.state::<state::AppState>();
+                    let _ = state.evict_idle_embedder();
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -99,5 +111,5 @@ pub fn run() {
             commands::sync::cancel_task,
         ])
         .run(tauri::generate_context!())
-        .expect("启动抖音记忆助手桌面窗口失败");
+        .expect("启动栖语桌面窗口失败");
 }

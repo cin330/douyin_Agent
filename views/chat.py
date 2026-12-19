@@ -1,15 +1,16 @@
-"""智能对话：带出处的问答、一键分析卡片、按我的语气回复、回答技能开关。"""
+"""栖语 AI：带出处的问答、一键分析卡片、按我的语气回复、回答技能开关。"""
 from datetime import datetime, timedelta
 
 import streamlit as st
 
 from core import chatlog, ui
 from core.config import save_config
+from core.launcher import APP_ICON
 
 cfg = ui.config()
 info = ui.overview()
 
-st.title("智能对话")
+st.title("栖语 AI")
 if not ui.need_data():
     st.stop()
 if not cfg.llm_ready:
@@ -17,7 +18,7 @@ if not cfg.llm_ready:
     st.page_link("views/setup.py", label="去初始配置", icon=":material/settings:")
     st.stop()
 if not info["vectors"]:
-    st.warning("知识库还没建好。去「导出与同步」点「重新建库」。")
+    st.warning("知识库还没建好。去「记忆同步」点「重新建库」。")
     st.stop()
 
 # ---------- 筛选（作用于下面所有提问） ----------
@@ -64,7 +65,7 @@ since_ts = int(since.timestamp()) if since else None
 
 # ---------- 一键分析 ----------
 CARDS = {
-    "关系温度报告": "结合统计卡片和聊天片段，分析我和{who}的关系：亲密程度、谁更主动、聊天频率的变化、重要的转折点，最后给一句温和的建议。",
+    "羁绊 · 关系分析": "结合统计卡片和聊天片段，分析我和{who}的关系：亲密程度、谁更主动、聊天频率的变化、重要的转折点，最后给一句温和的建议。",
     "近期聊天复盘": "我最近都在和{who}聊些什么？有哪些值得注意的事情或变化？按时间顺序总结。",
     "我的聊天习惯": "根据统计卡片和用户画像，总结我的聊天习惯：活跃时间、回复速度、常用表情和口头禅、分享视频的口味。",
 }
@@ -77,7 +78,7 @@ for col, (name, tpl) in zip(cols, CARDS.items(), strict=False):
         card_question = tpl.format(who=who)
         if name == "近期聊天复盘" and since_ts is None:
             since_ts = int((now - timedelta(days=30)).timestamp())
-style_mode = cols[-1].toggle("按我的语气回复")
+style_mode = cols[-1].toggle("语伴", help="按我的语气回复")
 
 if "chat" not in st.session_state:  # 打开页面时接上次的对话（刷新网页、重启程序都不丢）
     st.session_state["chat"] = chatlog.load(ui.paths())
@@ -99,7 +100,7 @@ def render_sources(sources) -> None:
 
 
 for msg in history:
-    with st.chat_message(msg["role"]):
+    with st.chat_message(msg["role"], avatar=APP_ICON if msg["role"] == "assistant" else None):
         st.markdown(msg["content"])
         render_skills(msg.get("skills"))
         render_sources(msg.get("sources"))
@@ -115,7 +116,7 @@ def answer(question: str, label: str | None = None) -> None:
     history.append({"role": "user", "content": shown})
     with st.chat_message("user"):
         st.markdown(shown)
-    with st.chat_message("assistant"):
+    with st.chat_message("assistant", avatar=APP_ICON):
         placeholder = st.empty()
         pairs = [(a["content"], b["content"]) for a, b in zip(history[:-1:2], history[1::2], strict=False)
                  if a["role"] == "user" and b["role"] == "assistant"]
@@ -142,7 +143,7 @@ def answer(question: str, label: str | None = None) -> None:
 @st.fragment  # 选人、输入、生成都只重跑这一块，不用把整段对话重画一遍
 def style_reply() -> None:
     with st.container(border=True):
-        st.markdown("**按我的语气回复**：参考你平时发给这个人的消息，给出 3 条候选回复。")
+        st.markdown("**语伴 · 按我的语气回复**：参考你平时发给这个人的消息，给出 3 条候选回复。")
         c1, c2 = st.columns([1, 3])
         who = c1.selectbox("回复谁", contacts or info["contacts"])
         incoming = c2.text_input("对方发来的消息")

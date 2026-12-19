@@ -10,7 +10,7 @@ import typer
 from core import db
 from core.config import get_paths, load_config, save_config
 
-app = typer.Typer(help="抖音记忆助手", no_args_is_help=True, add_completion=False)
+app = typer.Typer(help="栖语", no_args_is_help=True, add_completion=False)
 
 
 @app.callback()
@@ -391,7 +391,7 @@ def report(
     ai: Annotated[bool, typer.Option("--ai/--no-ai", help="让 AI 根据统计数字写一段年度寄语")] = True,
     open_browser: Annotated[bool, typer.Option("--open/--no-open", help="生成后用浏览器打开")] = False,
 ) -> None:
-    """生成年度报告（HTML，含图表），保存在 data/reports/。"""
+    """生成拾光（HTML，含图表），保存在 data/reports/。"""
     from core.report import narrative, write
     from core.stats import compute
 
@@ -412,7 +412,7 @@ def report(
         except LLMError as e:
             typer.echo(f"⚠️ 年度寄语没写成：{e}（报告的其它部分照常生成）")
     out = write(s, paths, story)
-    typer.echo(f"✅ 报告已生成：{out}")
+    typer.echo(f"✅ 拾光已生成：{out}")
     if open_browser:
         from core.launcher import open_in_browser
 
@@ -423,7 +423,7 @@ def report(
 def profile(
     estimate_only: Annotated[bool, typer.Option("--estimate", help="只估算要处理多少内容，不调用大模型")] = False,
 ) -> None:
-    """生成「AI 眼中的你」个人画像（data/my_profile.md），可手动修改；问答时会参考它。"""
+    """生成「心象」个人画像（data/my_profile.md），可手动修改；问答时会参考它。"""
     from core.profiler import build_profile, estimate
 
     plan = estimate()
@@ -445,7 +445,7 @@ def profile(
         raise typer.Exit(1) from None
     if result["windows_failed"]:
         typer.echo(f"⚠️ 有 {result['windows_failed']} 段没处理成功（{'；'.join(result['errors'])}），再运行一次会自动补上")
-    typer.echo(f"✅ 画像已生成：{result['path']}")
+    typer.echo(f"✅ 心象已生成：{result['path']}")
 
 
 def _free_port(start: int = 8501) -> int:

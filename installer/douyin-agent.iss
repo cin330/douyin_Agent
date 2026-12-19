@@ -1,4 +1,4 @@
-﻿; 抖音记忆助手 · 离线安装包（Inno Setup 6）
+﻿; 栖语 · 离线安装包（Inno Setup 6）
 ; 由 scripts/build_installer.py 准备好 build\bundle 后调用 ISCC 编译，不要直接编译。
 ; 本文件必须保存为带 BOM 的 UTF-8，否则中文会乱码。
 
@@ -15,7 +15,7 @@
   #define Compression "lzma2/max"
 #endif
 
-#define AppName "抖音记忆助手"
+#define AppName "栖语"
 #define Launcher "{app}\python\pythonw.exe"
 ; -E -s：忽略 PYTHONHOME / PYTHONPATH 等环境变量和用户自己装的包，免得被电脑上别的 Python 干扰
 ; Inno 参数值里的双引号写成两个；用预处理器的单引号字符串原样保留，展开后是 "-E -s ""{app}\launcher.pyw"""
@@ -34,7 +34,7 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=DouyinAgent-Setup-{#AppVersion}
+OutputBaseFilename=栖语-Setup-{#AppVersion}
 SetupIconFile={#BundleDir}\app.ico
 UninstallDisplayIcon={app}\app.ico
 UninstallDisplayName={#AppName}

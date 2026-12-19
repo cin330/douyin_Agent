@@ -20,9 +20,9 @@ st.title("初始配置")
 # ---------- 进度清单 ----------
 steps = [
     ("填写大模型 API Key", cfg.llm_ready, "在下面填好并保存"),
-    ("导入聊天记录", info["messages"] > 0, "去「导出与同步」扫码采集，或导入已有文件"),
-    ("建立知识库", info["vectors"] > 0, "在「导出与同步」点「采集并建库」或「重新建库」"),
-    ("生成个人画像", paths.profile.exists(), "去「我的记忆库」→「AI 眼中的你」"),
+    ("导入聊天记录", info["messages"] > 0, "去「记忆同步」扫码采集，或导入已有文件"),
+    ("建立知识库", info["vectors"] > 0, "在「记忆同步」点「采集并建库」或「重新建库」"),
+    ("生成心象", paths.profile.exists(), "去「记忆空间」→「心象」"),
 ]
 cols = st.columns(len(steps))
 for col, (i, (label, done, hint)) in zip(cols, enumerate(steps, 1), strict=True):
@@ -87,7 +87,7 @@ def _test_connection(new) -> str:
 def config_form() -> None:
     # ---------- 大模型 ----------
     st.subheader("大模型")
-    st.caption("用来回答问题、归类视频主题、生成画像。聊天内容发出前会把手机号、链接等隐私信息替换成占位符。")
+    st.caption("用来回答问题、归类视频主题、生成心象。聊天内容发出前会把手机号、链接等隐私信息替换成占位符。")
     # 获取模型列表、测试连接时自动纠正过的地址：输入框画出来之前才能改它的值，所以存下来、刷新一次再填
     if (fixed_url := st.session_state.pop("fixed_base_url", None)) is not None:
         st.session_state["base_url"] = fixed_url
@@ -132,7 +132,7 @@ def config_form() -> None:
     with st.expander("高级"):
         concurrency = st.number_input(
             "同时请求数", min_value=1, max_value=16, value=cfg.llm.max_concurrency,
-            help="建库归类视频、生成画像时同时发几个请求。用中转站或免费额度时如果报「请求太频繁」，就调小")
+            help="建库归类视频、生成心象时同时发几个请求。用中转站或免费额度时如果报「请求太频繁」，就调小")
 
     # ---------- 向量模型 ----------
     st.subheader("向量模型")
@@ -155,7 +155,7 @@ def config_form() -> None:
     # ---------- 隐私 ----------
     st.subheader("隐私")
     masking = st.toggle("发给大模型前脱敏（手机号、身份证、银行卡、邮箱、链接、微信号）", value=cfg.privacy.masking)
-    groups = st.toggle("把群聊也纳入知识库和画像", value=cfg.privacy.include_groups,
+    groups = st.toggle("把群聊也纳入知识库和心象", value=cfg.privacy.include_groups,
                        help="群聊噪音多，也涉及群里其他人的隐私，默认不纳入")
 
     def _collect():

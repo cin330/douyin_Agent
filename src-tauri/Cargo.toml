@@ -14,7 +14,7 @@ edition = "2021"
 name = "douyin-agent-desktop"
 version.workspace = true
 edition.workspace = true
-description = "抖音记忆助手 Tauri v2 桌面端外壳与 IPC 层"
+description = "栖语 Tauri v2 桌面端外壳与 IPC 层"
 default-run = "douyin-agent-desktop"
 
 [lib]

@@ -9,7 +9,9 @@ use douyin_core::retriever::get_chunk_context as core_chunk_context;
 
 pub fn list_sessions_impl(state: &AppState) -> Result<Vec<ChatSession>, String> {
     let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
-    let _ = chatlog::migrate_legacy_chat_history(&conn, &state.paths);
+    if let Err(e) = chatlog::migrate_legacy_chat_history(&conn, &state.paths) {
+        eprintln!("[chatlog] 跳过受损旧对话迁移（修复后重启将重试）：{}", e);
+    }
     chatlog::list_sessions(&conn).map_err(|e| e.to_user_message())
 }
 
@@ -71,16 +73,32 @@ where
     };
 
     tokio::spawn(async move {
-        let _ = core_ask_stream(
-            &paths,
-            Some(&cfg),
-            params,
-            Some(embedder),
-            None,
-            Some(cancel),
-            &mut emit,
-        )
-        .await;
+        let mut terminated = false;
+        let res = {
+            let mut guarded_emit = |ev: StreamEvent| {
+                if matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error { .. }) {
+                    terminated = true;
+                }
+                emit(ev);
+            };
+            core_ask_stream(
+                &paths,
+                Some(&cfg),
+                params,
+                Some(embedder),
+                None,
+                Some(cancel),
+                &mut guarded_emit,
+            )
+            .await
+        };
+        if let Err(e) = res {
+            if !terminated {
+                emit(StreamEvent::Error {
+                    message: e.to_user_message(),
+                });
+            }
+        }
         tasks.finish(&tid);
     });
 

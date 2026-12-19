@@ -1,4 +1,4 @@
-; 抖音记忆助手 NSIS 安装/卸载钩子
+; 栖语 NSIS 安装/卸载钩子
 ; 约定：升级与卸载时始终保留用户数据目录（$INSTDIR\data），不删除聊天记录、画像、配置与本地模型缓存。
 
 !macro NSIS_HOOK_PREUNINSTALL

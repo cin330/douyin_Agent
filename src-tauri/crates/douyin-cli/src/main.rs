@@ -1,6 +1,9 @@
-//! 抖音记忆助手 Rust CLI（共用 `douyin-core`，便于验证、脚本自动化与跨语言对拍）。
+//! 栖语 Rust CLI（共用 `douyin-core`，便于验证、脚本自动化与跨语言对拍）。
 
+use chrono::{Local, NaiveDate, TimeZone};
 use clap::{Parser, Subcommand};
+use douyin_core::ai::reranker::{apply_rerank, should_rerank, ApiReranker, Reranker};
+use douyin_core::ai::usage::summarize_usage;
 use douyin_core::build::{build, BuildOptions};
 use douyin_core::chunker::build_chunks;
 use douyin_core::config::{load_config, Paths};
@@ -10,7 +13,10 @@ use douyin_core::index::VectorStore;
 use douyin_core::loader::import_paths;
 use douyin_core::masking::{Masker, StreamUnmasker};
 use douyin_core::report;
-use douyin_core::retriever::{resolve_contacts, search};
+use douyin_core::retriever::{
+    detect_contacts_in_text, extract_time_intent, resolve_contacts, search, search_enhanced,
+    SearchOptions,
+};
 use douyin_core::stats::{compute as compute_stats, stats_card, StatsFilter};
 use std::fs;
 use std::io::{self, Read};
@@ -18,7 +24,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "douyin-agent-rs", version, about = "抖音记忆助手 Rust 内核命令行工具")]
+#[command(name = "douyin-agent-rs", version, about = "栖语 Rust 内核命令行工具")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -66,7 +72,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// 生成离线 HTML 年度报告
+    /// 生成「拾光」离线 HTML 年度报告
     Report {
         #[arg(long)]
         year: Option<i32>,
@@ -99,6 +105,32 @@ enum Cmd {
         mask_file: Option<PathBuf>,
         #[arg(long)]
         bench_stats: bool,
+    },
+    /// 查看模型路由 Token 消耗与耗时统计（读取 SQLite llm_usage 表）
+    Usage {
+        #[arg(long)]
+        since_days: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 批量评测检索质量与延迟（同进程热态执行，支持增强时间/联系人识别与可选 Reranker）
+    EvalSearch {
+        /// 评测题集 JSON 文件路径（数组元素含 id、q，可选 contact/contacts/since_ts/until_ts）
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        candidate_k: usize,
+        #[arg(long, default_value_t = 8)]
+        final_k: usize,
+        /// 启用增强检索（自动联系人识别 + 时间意图解析 + 时间偏置 + 低分噪声裁剪）
+        #[arg(long)]
+        enhanced: bool,
+        /// 若配置了 reranker，额外执行精排并输出精排后排序
+        #[arg(long)]
+        rerank: bool,
+        /// 固定时间基准（YYYY-MM-DD），确保相对时间题目可复现
+        #[arg(long)]
+        ref_date: Option<String>,
     },
 }
 
@@ -271,7 +303,7 @@ async fn run() -> douyin_core::error::Result<()> {
                 },
             )?;
             let target = report::write_report(&rep, &paths, None)?;
-            println!("已生成年度报告：{}", target.display());
+            println!("已生成拾光：{}", target.display());
         }
         Cmd::Embed {
             texts,
@@ -479,6 +511,259 @@ async fn run() -> douyin_core::error::Result<()> {
                     "stats_year_switch_avg_ms": stats_year_switch_avg_ms,
                     "chunks": chunks,
                     "masking": masking_json,
+                }))?
+            );
+        }
+        Cmd::Usage { since_days, json } => {
+            let Some(conn) = db::open_readonly(&paths)? else {
+                println!("暂无统计数据（数据库尚未创建）。");
+                return Ok(());
+            };
+            let since_ts = since_days.map(|d| Local::now().timestamp() - d.max(0) * 86400);
+            let summary = summarize_usage(&conn, since_ts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "总调用 {} 次（成功 {}），总 Token {}（Fast 占比 {:.1}%），平均耗时 {} ms",
+                    summary.total.calls,
+                    summary.total.ok_calls,
+                    summary.total.total_tokens,
+                    summary.fast_token_share * 100.0,
+                    summary.total.avg_latency_ms
+                );
+                for (tier, b) in &summary.by_tier {
+                    println!(
+                        "  [{}] {} 次 | {} tokens | 平均 {} ms",
+                        tier, b.calls, b.total_tokens, b.avg_latency_ms
+                    );
+                }
+            }
+        }
+        Cmd::EvalSearch {
+            input,
+            candidate_k,
+            final_k,
+            enhanced,
+            rerank,
+            ref_date,
+        } => {
+            let raw = fs::read_to_string(&input)?;
+            let queries: Vec<serde_json::Value> = serde_json::from_str(&raw)?;
+            let conn = db::connect(&paths)?;
+            let emb = create_embedder(&cfg, &paths);
+            let _ = emb.embed_query("预热向量模型");
+
+            let rr = if rerank && cfg.reranker_ready() {
+                Some(ApiReranker::new(cfg.reranker.clone()))
+            } else {
+                None
+            };
+
+            let ref_now = ref_date
+                .as_deref()
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(12, 0, 0))
+                .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+                .unwrap_or_else(Local::now);
+
+            let mut latencies = Vec::with_capacity(queries.len());
+            let mut results = Vec::with_capacity(queries.len());
+
+            for (idx, item) in queries.iter().enumerate() {
+                let id = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("q{:03}", idx + 1));
+                let q = item.get("q").and_then(|v| v.as_str()).unwrap_or("");
+                let explicit_contact = item
+                    .get("contact")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| vec![s.to_string()]);
+                let explicit_contacts = item
+                    .get("contacts")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty())
+                    .or(explicit_contact);
+                let explicit_since = item.get("since_ts").and_then(|v| v.as_i64());
+                let explicit_until = item.get("until_ts").and_then(|v| v.as_i64());
+
+                let t0 = Instant::now();
+                let mut auto_contacts: Vec<String> = Vec::new();
+                let conv_ids = if let Some(ref list) = explicit_contacts {
+                    let ids = resolve_contacts(&conn, list)?;
+                    if ids.is_empty() { None } else { Some(ids) }
+                } else if enhanced {
+                    let detected =
+                        detect_contacts_in_text(&conn, q, cfg.privacy.include_groups)?;
+                    auto_contacts = detected.iter().map(|(_, n)| n.clone()).collect();
+                    if detected.is_empty() {
+                        None
+                    } else {
+                        Some(detected.into_iter().map(|(id, _)| id).collect())
+                    }
+                } else {
+                    None
+                };
+
+                let mut hits = if enhanced {
+                    let ti = extract_time_intent(q, ref_now);
+                    let auto_time = explicit_since.is_none()
+                        && explicit_until.is_none()
+                        && (ti.since.is_some() || ti.until.is_some());
+                    let eff_since = explicit_since.or(ti.since);
+                    let eff_until = explicit_until.or(ti.until);
+                    let mut h = search_enhanced(
+                        &conn,
+                        emb.as_ref(),
+                        q,
+                        &cfg.retrieval,
+                        &SearchOptions {
+                            conv_ids: conv_ids.as_deref(),
+                            since: eff_since,
+                            until: eff_until,
+                            k: Some(candidate_k.max(final_k)),
+                            context: None,
+                            bias: ti.bias,
+                            extra_queries: &[],
+                        },
+                    )?;
+                    if h.is_empty() && auto_time {
+                        h = search_enhanced(
+                            &conn,
+                            emb.as_ref(),
+                            q,
+                            &cfg.retrieval,
+                            &SearchOptions {
+                                conv_ids: conv_ids.as_deref(),
+                                since: None,
+                                until: None,
+                                k: Some(candidate_k.max(final_k)),
+                                context: None,
+                                bias: ti.bias,
+                                extra_queries: &[],
+                            },
+                        )?;
+                    }
+                    h
+                } else {
+                    search(
+                        &conn,
+                        emb.as_ref(),
+                        q,
+                        &cfg.retrieval,
+                        conv_ids.as_deref(),
+                        explicit_since,
+                        explicit_until,
+                        Some(candidate_k.max(final_k)),
+                        None,
+                    )?
+                };
+
+                hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+                let candidate_hits: Vec<serde_json::Value> = hits
+                    .iter()
+                    .take(candidate_k)
+                    .map(|h| {
+                        serde_json::json!({
+                            "chunk_id": h.chunk_id,
+                            "contact": h.contact,
+                            "score": round4(h.score),
+                            "start_ts": h.start_ts,
+                            "text": h.text,
+                        })
+                    })
+                    .collect();
+
+                let mut reranked = false;
+                let final_hits_vec = if let Some(ref r) = rr {
+                    if should_rerank(q, hits.len()) {
+                        let docs: Vec<String> = hits
+                            .iter()
+                            .take(candidate_k)
+                            .map(|h| h.text.clone())
+                            .collect();
+                        match r.rerank(q, &docs, final_k).await {
+                            Ok(ranked) if !ranked.is_empty() => {
+                                reranked = true;
+                                apply_rerank(
+                                    hits.into_iter().take(candidate_k).collect(),
+                                    &ranked,
+                                    final_k,
+                                )
+                            }
+                            _ => hits.into_iter().take(final_k).collect(),
+                        }
+                    } else {
+                        hits.into_iter().take(final_k).collect()
+                    }
+                } else {
+                    hits.into_iter().take(final_k).collect()
+                };
+
+                let elapsed_ms = round2(t0.elapsed().as_secs_f64() * 1000.0);
+                latencies.push(elapsed_ms);
+
+                let final_hits_json: Vec<serde_json::Value> = final_hits_vec
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "chunk_id": h.chunk_id,
+                            "contact": h.contact,
+                            "score": round4(h.score),
+                            "start_ts": h.start_ts,
+                            "text": h.text,
+                        })
+                    })
+                    .collect();
+
+                results.push(serde_json::json!({
+                    "id": id,
+                    "q": q,
+                    "latency_ms": elapsed_ms,
+                    "auto_contacts": auto_contacts,
+                    "reranked": reranked,
+                    "candidates": candidate_hits,
+                    "hits": final_hits_json,
+                }));
+            }
+
+            let mut sorted_lat = latencies.clone();
+            sorted_lat.sort_by(|a, b| a.total_cmp(b));
+            let p50 = round2(median_f64(&sorted_lat));
+            let p95 = if sorted_lat.is_empty() {
+                0.0
+            } else {
+                let idx = ((sorted_lat.len() as f64) * 0.95).ceil() as usize;
+                round2(sorted_lat[idx.saturating_sub(1).min(sorted_lat.len() - 1)])
+            };
+            let mean = if latencies.is_empty() {
+                0.0
+            } else {
+                round2(latencies.iter().sum::<f64>() / latencies.len() as f64)
+            };
+
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "model_id": emb.model_id(),
+                    "enhanced": enhanced,
+                    "rerank_enabled": rr.is_some(),
+                    "queries": queries.len(),
+                    "latency_ms": {
+                        "p50": p50,
+                        "p95": p95,
+                        "mean": mean,
+                    },
+                    "peak_rss_mb": peak_rss_mb(),
+                    "results": results,
                 }))?
             );
         }

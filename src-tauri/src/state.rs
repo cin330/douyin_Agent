@@ -1,9 +1,10 @@
-//! 全局共享桌面状态：路径解析、Candle 向量模型缓存与异步任务调度器。
+//! 全局共享桌面状态：路径解析、Candle 向量模型缓存（支持空闲自动释放）与异步任务调度器。
 
 use douyin_core::config::{load_config, AppConfig, Paths};
 use douyin_core::embedder::{create_embedder, Embedder};
 use douyin_core::tasks::TaskManager;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub struct AppState {
     pub paths: Paths,
@@ -44,6 +45,35 @@ impl AppState {
             return emb;
         }
         create_embedder(cfg, &self.paths)
+    }
+
+    /// 按 `embedding.idle_timeout_secs` 检查并释放空闲本地向量模型权重内存（后台建库期间跳过）。
+    pub fn evict_idle_embedder(&self) -> bool {
+        if self.tasks.has_active_background_task() {
+            return false;
+        }
+        let timeout_secs = load_config(&self.paths)
+            .map(|c| c.embedding.idle_timeout_secs)
+            .unwrap_or(300);
+        if timeout_secs == 0 {
+            return false;
+        }
+        let emb = self
+            .embedder
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, e)| Arc::clone(e)));
+        emb.is_some_and(|e| e.unload_if_idle(Duration::from_secs(timeout_secs)))
+    }
+
+    /// 立即释放当前驻留的本地向量模型权重。
+    pub fn unload_embedder(&self) -> bool {
+        let emb = self
+            .embedder
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, e)| Arc::clone(e)));
+        emb.is_some_and(|e| e.unload())
     }
 
     pub fn load_config(&self) -> Result<AppConfig, String> {

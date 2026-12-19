@@ -1,4 +1,4 @@
-"""导出与同步：扫码登录 → 选会话 → 采集并建库；或者导入已有的 ChatLab 文件。"""
+"""记忆同步：扫码登录 → 选会话 → 采集并建库；或者导入已有的 ChatLab 文件。"""
 import json
 import time
 
@@ -9,7 +9,7 @@ from core import ui
 paths = ui.paths()
 info = ui.overview()
 
-st.title("导出与同步")
+st.title("记忆同步")
 ui.task_area()
 profile_dir = paths.collector / "browser_profile"
 

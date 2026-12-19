@@ -79,7 +79,7 @@ describe('聊天流', () => {
   })
 })
 
-describe('记忆库和同步', () => {
+describe('记忆空间和同步', () => {
   it('按年份校验指标、月度与时段合计', async () => {
     for (const year of [null, 2024, 2025, 2026]) {
       const s = await bridge.getStats(year)
@@ -335,7 +335,7 @@ describe('页面交互与错误恢复', () => {
     expect(wrapper.text()).toContain('2,418 / 3,900 个片段')
     expect(wrapper.text()).toContain('65.2 个片段/秒')
     expect(wrapper.text()).toContain('约 23 秒')
-    expect(wrapper.text()).toContain('浏览记忆库')
+    expect(wrapper.text()).toContain('浏览记忆空间')
 
     // 支持收起与展开迷你条
     await wrapper.get('button[title="收起为迷你条"]').trigger('click')

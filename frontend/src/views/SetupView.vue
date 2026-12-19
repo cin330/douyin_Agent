@@ -223,7 +223,7 @@ function toggleStoredKey() {
           <input type="checkbox" role="switch" v-model="cfg.privacy.masking"
         /></label>
         <label class="between"
-          ><div>包含群聊<small>将群聊内容用于检索和个人画像。</small></div>
+          ><div>包含群聊<small>将群聊内容用于检索和心象。</small></div>
           <input type="checkbox" role="switch" v-model="cfg.privacy.includeGroups"
         /></label>
       </section>

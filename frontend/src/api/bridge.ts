@@ -20,7 +20,7 @@ async function checkStoredKey(cfg: LlmConfig) {
   }
 }
 
-// 桌面端始终走 IPC。命令缺失时显示错误，避免把示例统计混入真实记忆库。
+// 桌面端始终走 IPC。命令缺失时显示错误，避免把示例统计混入真实记忆空间。
 const desktop: AppBridge = {
   getOverview: () => invoke('get_overview'),
   async getConfig() {

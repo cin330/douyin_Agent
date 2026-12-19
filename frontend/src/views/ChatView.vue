@@ -35,7 +35,7 @@ const selected = ref<string[]>([]),
 const skillList = ['说人话', '不只靠记录', '先接住情绪', '出主意', '聊人和关系', '讲回忆', '闲聊']
 const skills = ref([...skillList])
 const examples = [
-  [HeartHandshake, '关系温度报告', '最近我和谁聊得最多？帮我分析一下关系变化。'],
+  [HeartHandshake, '羁绊 · 关系分析', '最近我和谁聊得最多？帮我分析一下关系变化。'],
   [History, '近期聊天复盘', '最近我们聊到了哪些值得回顾的事情？'],
   [MessageCircle, '我的聊天习惯', '我的聊天习惯有哪些特点？'],
 ] as const
@@ -55,7 +55,7 @@ async function people() {
   try {
     contacts.value = (await bridge.getStats(null)).contacts
   } catch {
-    if (!contacts.value?.length) app.toast('联系人加载失败，请检查记忆库后重试。')
+    if (!contacts.value?.length) app.toast('联系人加载失败，请检查记忆空间后重试。')
   }
 }
 function bottom() {
@@ -142,7 +142,7 @@ function retryMessage(index: number) {
 <template>
   <div class="chat">
     <header class="between">
-      <h1>智能对话</h1>
+      <h1>栖语 AI</h1>
       <button @click="newChat"><Plus />新建对话 <small>Ctrl K</small></button>
     </header>
     <div class="row filters wrap">
@@ -183,7 +183,7 @@ function retryMessage(index: number) {
     <div class="thread" ref="thread">
       <p v-if="chat.loadingHistory" class="welcome" role="status">正在读取本机对话…</p>
       <div v-else-if="!messages.length" class="welcome">
-        <img class="app-avatar" src="/avatar.jpg" alt="" />
+        <img class="app-avatar" src="/icon-192.png" alt="" />
         <h1>想回顾哪段记忆？</h1>
         <p>{{ chat.error || '从聊天记录中寻找线索，点击回答中的引用可查看原文。' }}</p>
         <div class="row wrap">
@@ -195,7 +195,7 @@ function retryMessage(index: number) {
       <article v-for="(m, i) in messages" :key="i" :class="m.role">
         <div v-if="m.role === 'user'">{{ m.text }}</div>
         <template v-else>
-          <div class="row"><img class="app-avatar" src="/avatar.jpg" width="26" alt="" />记忆助手</div>
+          <div class="row"><img class="app-avatar" src="/icon-192.png" width="26" alt="" />栖语 AI</div>
           <MarkdownStream
             :text="
               m.text ||
@@ -237,7 +237,7 @@ function retryMessage(index: number) {
       ></textarea>
       <div class="between">
         <button class="quiet" :class="{ on: reply }" :aria-pressed="reply" @click="toggleReply">
-          <Feather />按我的语气回复
+          <Feather />语伴 · 按我的语气回复
         </button>
         <div class="row">
           <small>Shift + Enter 换行</small>
@@ -264,7 +264,7 @@ function retryMessage(index: number) {
     <template v-if="modal === '联系人'">
       <input v-model.trim="search" placeholder="搜索联系人" />
       <small>{{
-        reply ? '按我的语气回复时，请选择一位联系人。' : '可多选，未选择时检索所有联系人。'
+        reply ? '使用语伴时，请选择一位联系人。' : '可多选，未选择时检索所有联系人。'
       }}</small>
       <div class="checklist">
         <label class="row" v-for="c in filtered" :key="c.id"

@@ -221,6 +221,10 @@ impl StreamUnmasker {
         }
     }
 
+    pub fn masker_mut(&mut self) -> Option<&mut Masker> {
+        self.masker.as_mut()
+    }
+
     pub fn feed(&mut self, delta: &str) -> String {
         let Some(masker) = &self.masker else {
             return delta.to_string();

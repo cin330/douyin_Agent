@@ -42,7 +42,7 @@ async function save() {
     saved.value = text.value
     app.profileDraft = undefined
     app.profileVersion++
-    app.toast('个人画像已保存')
+    app.toast('心象已保存')
   } catch (e) {
     app.toast(failure(e))
   } finally {
@@ -57,21 +57,21 @@ function generate() {
 <template>
   <section class="panel stack">
     <div class="between">
-      <h2>个人画像</h2>
+      <h2>心象 · 个人画像</h2>
       <div class="row">
-        <button :disabled="blocked" @click="confirm = true"><Sparkles />生成画像</button>
+        <button :disabled="blocked" @click="confirm = true"><Sparkles />生成心象</button>
         <button class="primary" :disabled="blocked || text === saved" @click="save"><Save />保存</button>
       </div>
     </div>
     <p v-if="error" class="error">{{ error }} <button @click="load">重新读取</button></p>
-    <p v-else-if="loading" role="status">正在读取个人画像…</p>
+    <p v-else-if="loading" role="status">正在读取心象…</p>
     <div v-else class="two">
       <label
         >编辑 Markdown<textarea
           v-model="text"
           :disabled="blocked"
           rows="15"
-          placeholder="在这里补充个人信息，或点击「生成画像」。"
+          placeholder="在这里补充个人信息，或点击「生成心象」。"
         ></textarea>
       </label>
       <div>实时预览<MarkdownStream class="profile-preview" :text="text || '等待添加内容…'" /></div>
@@ -84,9 +84,9 @@ function generate() {
     </div>
     <small>生成预估 · {{ estimate || '暂无估算' }}。重新生成将保留已保存的「手动补充」章节。</small>
   </section>
-  <Overlay v-if="confirm" title="生成个人画像" @close="confirm = false">
+  <Overlay v-if="confirm" title="生成心象" @close="confirm = false">
     <p>
-      将使用当前模型总结聊天片段，覆盖现有画像及未保存的编辑。使用云端模型时，片段将按隐私设置发送给服务商。
+      将使用当前模型总结聊天片段，覆盖现有心象及未保存的编辑。使用云端模型时，片段将按隐私设置发送给服务商。
     </p>
     <small>{{ estimate }}</small>
     <div class="actions">

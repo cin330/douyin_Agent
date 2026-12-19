@@ -22,7 +22,14 @@ const Trend = defineAsyncComponent(() => import('../components/Trend.vue'))
 const Profile = defineAsyncComponent(() => import('../components/Profile.vue'))
 const Report = defineAsyncComponent(() => import('../components/Report.vue'))
 const app = useApp()
-const tabs = ['聊天概览', '关系温度', '分享视频', '表达方式', 'AI 眼中的你', '年度报告']
+const tabs = [
+  ['聊天概览', '查看消息趋势和活跃时段'],
+  ['羁绊', '对比与不同联系人的互动'],
+  ['同频', '查看分享视频的主题和作者'],
+  ['表达方式', '查看常用词和表情'],
+  ['心象', '生成和编辑个人画像'],
+  ['拾光', '预览和导出年度报告'],
+] as const
 const tab = ref(0),
   lines = ref(false)
 const stats = computed(() => app.stats)
@@ -63,7 +70,7 @@ const topicMax = computed(() =>
 </script>
 <template>
   <header class="between">
-    <h1>我的记忆库</h1>
+    <h1>记忆空间</h1>
     <div class="row">
       <label class="picker row"
         ><CalendarDays />{{ app.year && (!app.error || stats) ? app.year + ' 年' : '全部年份'
@@ -91,7 +98,7 @@ const topicMax = computed(() =>
   </template>
   <section v-if="app.error" class="panel empty">
     <Database />
-    <h2>{{ info ? '详细统计尚不可用' : '无法读取记忆库' }}</h2>
+    <h2>{{ info ? '详细统计尚不可用' : '无法读取记忆空间' }}</h2>
     <p>{{ app.error }}</p>
     <button @click="app.refresh">重新加载</button>
   </section>
@@ -100,11 +107,17 @@ const topicMax = computed(() =>
     <Database />
     <h2>这里还没有聊天记录</h2>
     <p>同步抖音私信，或导入 ChatLab 文件，开始整理你的记忆。</p>
-    <RouterLink class="button primary" to="/sync">同步与导入</RouterLink>
+    <RouterLink class="button primary" to="/sync">记忆同步</RouterLink>
   </section>
   <template v-else>
     <div class="tabs row">
-      <button v-for="(t, i) in tabs" :key="t" :aria-pressed="tab === i" @click="tab = i">{{ t }}</button>
+      <button
+        v-for="([label, hint], i) in tabs"
+        :key="label"
+        :title="hint"
+        :aria-pressed="tab === i"
+        @click="tab = i"
+      >{{ label }}</button>
     </div>
     <template v-if="tab === 0">
       <div class="overview">
@@ -200,7 +213,7 @@ const topicMax = computed(() =>
     <div v-else-if="tab === 2" class="two">
       <section class="panel">
         <div class="between">
-          <h2>分享主题</h2>
+          <h2>视频分享主题</h2>
           <div class="legend row"><i></i>发出<i></i>收到</div>
         </div>
         <div v-for="t in stats.topics" :key="t.name">

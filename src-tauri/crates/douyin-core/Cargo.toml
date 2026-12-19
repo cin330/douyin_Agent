@@ -2,7 +2,7 @@
 name = "douyin-core"
 version.workspace = true
 edition.workspace = true
-description = "抖音记忆助手 Rust 核心引擎（SQLite/FTS5、ETL、切块、Candle 向量化、混合检索、RAG 问答、统计与报告）"
+description = "栖语 Rust 核心引擎（SQLite/FTS5、ETL、切块、Candle 向量化、混合检索、RAG 问答、统计与报告）"
 
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }

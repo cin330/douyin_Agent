@@ -103,7 +103,7 @@ fn ipc_config_overview_stats_profile_and_sessions_match_frontend_contract() {
     assert_eq!(st_json["contacts"][0]["replyMinutes"], 0);
     assert_eq!(st_json["contacts"][0]["name"], "林小夏");
 
-    let convs = sync::list_conversations_impl(&state).unwrap();
+    let convs = sync::list_cached_conversations_impl(&state).unwrap();
     assert_eq!(convs.len(), 1);
     assert_eq!(convs[0].name, "林小夏");
 

@@ -26,7 +26,8 @@ from core.config import ROOT_DIR, Paths, get_paths
 
 LAUNCHER_ENV = "DOUYIN_AGENT_LAUNCHER"  # 界面据此显示「退出程序」按钮
 START_TIMEOUT = 120  # 秒；第一次启动时杀毒软件会扫描新文件，可能比较慢
-APP_TITLE = "抖音记忆助手"
+APP_TITLE = "栖语"
+APP_ICON = str(ROOT_DIR / "frontend" / "public" / "icon-192.png")
 
 
 def state_file(paths: Paths) -> Path:
@@ -243,6 +244,7 @@ def _splash(startup: Startup) -> str:
     result = {"status": "waiting"}
     root = tk.Tk()
     root.title(APP_TITLE)
+    root.iconphoto(True, tk.PhotoImage(file=APP_ICON))
     root.resizable(False, False)
     root.attributes("-topmost", True)
     frame = ttk.Frame(root, padding=24)

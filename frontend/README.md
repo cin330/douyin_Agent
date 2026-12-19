@@ -1,4 +1,4 @@
-# 抖音记忆助手 · Vue 前端
+# 栖语 · Vue 前端
 
 使用 Vue 3、TypeScript、Vite、Pinia、Vue Router 和原生 CSS。浅色主题采用粉色，深色主题采用黑色。消息趋势按需加载 ECharts，热力图和联系人排行使用可操作的 HTML 按钮。界面保留蓝橙消息图例。
 
@@ -24,7 +24,7 @@ corepack pnpm dev:demo
 
 `pnpm --dir frontend dev` 严格监听桌面壳配置的 `http://localhost:5173`。由桌面端启动该命令时，独立预览可用上方的 `dev:demo` 避免竞争端口。两个端口均按运行环境选择桥接实现，端口本身不决定数据来源。若桌面环境只有 Corepack，需确保启动桌面壳的进程也能找到 `pnpm` 命令。
 
-构建目录为 `frontend/dist`，使用哈希路由。桌面端窗口图标、安装包和快捷方式可复用 [app.ico](public/app.ico)，包含 16、24、32、48、64、128、256 像素。另有 [PNG 图标](public/icon-512.png)。现有 Windows Inno Setup 构建脚本复制同一份 ICO。Tauri 打包配置由桌面端维护。
+构建目录为 `frontend/dist`，使用哈希路由。栖语的[头像原图](../docs/brand/qiyu-heroine.png)用于桌面端、聊天头像和网页图标。桌面端窗口图标、安装包和快捷方式共用 [app.ico](public/app.ico)，包含 16、24、32、48、64、128、256 像素。另有 [PNG 图标](public/icon-512.png)。现有 Windows Inno Setup 构建脚本复制同一份 ICO。Tauri 打包配置由桌面端维护。
 
 [bridge.ts](src/api/bridge.ts) 集中处理 Tauri 命令、Channel 与窗口拖放。参数和返回类型见 [types.ts](src/api/types.ts)，虚构返回示例见 [demo.ts](src/api/demo.ts)。检测到桌面环境后禁用演示模块。命令暂缺时保留可用数据并给出中文提示。
 
@@ -42,7 +42,7 @@ corepack pnpm dev:demo
 
 ### Stage 0 与 Stage 2 联调记录
 
-- 首次打开 `#/memory` 时，有数据的库只调用 `get_overview` 和 `get_stats`，空库只调用 `get_overview`。核验只读性时应先完成数据库快照比对，再打开「智能对话」或点击「读取历史对话」。这两个入口会触发 `list_sessions`，宿主可能在此时迁移旧历史。
+- 首次打开 `#/memory` 时，有数据的库只调用 `get_overview` 和 `get_stats`，空库只调用 `get_overview`。核验只读性时应先完成数据库快照比对，再打开「栖语 AI」或点击「读取历史对话」。这两个入口会触发 `list_sessions`，宿主可能在此时迁移旧历史。
 - 切换服务地址且未填写新密钥时，若本机仍保存密钥，前端会在请求模型列表或测试连接前拦截。选择移除密钥后需确认保存，提交 `hasKey: false`。宿主也应在实际发起请求前核对保存密钥对应的服务地址，防止并发修改配置后误用凭据。
 - 同步提交独立 ID 数组，搜索和全选均以完整名称匹配。没有联系人限制的问答省略 `contacts`。对话技能为空表示使用默认设置。联系人卡片的回复时长按宿主返回的中位数展示，0 表示数据不足或舍入为零，界面显示短横线。
 - 现有 20 条命令尚未约定自定义技能列表、本地模型下载状态、凭据管理器状态及清库操作。前端未自行调用未约定的命令。桌面端与跨端验证可复用 [桌面接口测试](src/api/desktop.test.ts) 中的请求和事件样例。

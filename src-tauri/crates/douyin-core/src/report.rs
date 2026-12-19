@@ -1,5 +1,6 @@
 //! 离线单文件 HTML 年度报告生成器（与原 `core/report.py` 一致）。
 
+use crate::ai::router::{LlmRouter, LlmTask};
 use crate::charts::{self, escape_html, fmt_int};
 use crate::chunker::fmt_dt;
 use crate::config::Paths;
@@ -59,6 +60,38 @@ pub fn facts(s: &StatsReport) -> Vec<(String, String)> {
     out
 }
 
+pub async fn narrative_with_router(
+    s: &StatsReport,
+    paths: &Paths,
+    router: &LlmRouter,
+) -> Result<String> {
+    let tpl = fs::read_to_string(paths.prompts_dir().join("annual_report.md")).unwrap_or_else(|_| {
+        "根据以下 {period} 统计写一段温暖真诚的年度寄语。\n\n{stats}\n\n{facts}".to_string()
+    });
+    let facts_str = facts(s)
+        .into_iter()
+        .map(|(v, d)| format!("- {}：{}", v, d))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = tpl
+        .replace("{period}", &period_label(s))
+        .replace("{stats}", &stats_card(s, 8))
+        .replace("{facts}", &facts_str);
+    let text = router
+        .chat(
+            LlmTask::ReportNarrative,
+            &[ChatMessage::user(prompt)],
+            ChatOptions {
+                max_tokens: Some(1200),
+                json_mode: false,
+                temperature: None,
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(text.trim().to_string())
+}
+
 pub async fn narrative(s: &StatsReport, paths: &Paths, llm: &LlmClient) -> Result<String> {
     let tpl = fs::read_to_string(paths.prompts_dir().join("annual_report.md")).unwrap_or_else(|_| {
         "根据以下 {period} 统计写一段温暖真诚的年度寄语。\n\n{stats}\n\n{facts}".to_string()
@@ -79,6 +112,7 @@ pub async fn narrative(s: &StatsReport, paths: &Paths, llm: &LlmClient) -> Resul
                 max_tokens: Some(1200),
                 json_mode: false,
                 temperature: None,
+                ..Default::default()
             },
         )
         .await?;
@@ -115,7 +149,7 @@ fn relationship_table(s: &StatsReport, limit: usize) -> String {
         })
         .collect::<String>();
     format!(
-        r#"<figure class="viz-card"><h3>关系温度</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；回复时间取中位数，超过 12 小时的不算回复</p><div class='viz-table'><table><tr><th>聊天对象</th><th class='num'>我的消息占比</th><th class='num'>我主动开启</th><th class='num'>我回复</th><th class='num'>对方回复</th><th class='num'>最长连续</th></tr>{}</table></div></figure>"#,
+        r#"<figure class="viz-card"><h3>羁绊 · 关系分析</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；回复时间取中位数，超过 12 小时的不算回复</p><div class='viz-table'><table><tr><th>聊天对象</th><th class='num'>我的消息占比</th><th class='num'>我主动开启</th><th class='num'>我回复</th><th class='num'>对方回复</th><th class='num'>最长连续</th></tr>{}</table></div></figure>"#,
         rows
     )
 }
@@ -124,7 +158,7 @@ pub fn render_html(s: &StatsReport, story: Option<&str>) -> String {
     let t = &s.totals;
     let period = period_label(s);
     let mut body = Vec::new();
-    body.push(format!("<h1>我的抖音私信报告 · {}</h1>", escape_html(&period)));
+    body.push(format!("<h1>拾光 · {}</h1>", escape_html(&period)));
     body.push(format!(
         r#"<p class="muted">{} 个聊天对象 · 生成于 {} · 数据只在你的电脑上</p>"#,
         t.contacts,
@@ -213,7 +247,7 @@ pub fn render_html(s: &StatsReport, story: Option<&str>) -> String {
     body.push(relationship_table(s, 10));
 
     if !s.share_topics.is_empty() {
-        body.push("<h2>分享视频的口味</h2>".to_string());
+        body.push("<h2>同频 · 视频分享</h2>".to_string());
         let top_topics: Vec<_> = s.share_topics.iter().take(10).collect();
         let cats: Vec<String> = top_topics.iter().map(|x| x.topic.clone()).collect();
         let sent: Vec<f64> = top_topics.iter().map(|x| x.sent as f64).collect();
@@ -274,18 +308,18 @@ pub fn render_html(s: &StatsReport, story: Option<&str>) -> String {
     }
 
     body.push(
-        "<footer>由抖音记忆助手在本机生成。统计由代码计算；年度寄语由 AI 根据统计数字撰写。</footer>"
+        "<footer>由栖语在本机生成。统计由代码计算；年度寄语由 AI 根据统计数字撰写。</footer>"
             .to_string(),
     );
-    charts::page(&format!("我的抖音私信报告 · {}", period), &body.join(""))
+    charts::page(&format!("拾光 · {}", period), &body.join(""))
 }
 
 pub fn write_report(s: &StatsReport, paths: &Paths, story: Option<&str>) -> Result<PathBuf> {
     let out_dir = paths.reports();
     fs::create_dir_all(&out_dir)?;
     let filename = match s.range.year {
-        Some(y) => format!("年度报告-{}.html", y),
-        None => "全部聊天报告.html".to_string(),
+        Some(y) => format!("拾光-{}.html", y),
+        None => "拾光-全部.html".to_string(),
     };
     let target = out_dir.join(filename);
     let html = render_html(s, story);

@@ -28,7 +28,7 @@ uv run python scripts/check_env.py --api   # 浏览器通道应显示 msedge；-
 ## 3. 数据怎么办（`data/` 不在 git 里）
 
 **方案 A：在 Windows 上重新采集（推荐）**。这本身就是 Phase 5 要验证的事：
-`uv run douyin-agent ui` →「初始配置」填 Key →「导出与同步」扫码登录（会弹出 Edge）→ 采集 → 建库。
+`uv run douyin-agent ui` →「初始配置」填 Key →「记忆同步」扫码登录（会弹出 Edge）→ 采集 → 建库。
 
 **方案 B：把 Linux 上的数据搬过去**，省掉重新给视频归类、生成画像的时间和费用。先关闭界面和所有 `douyin-agent` 命令，再复制：
 
@@ -49,7 +49,7 @@ uv run python scripts/check_env.py --api   # 浏览器通道应显示 msedge；-
 - [x] `check_env.py` 全部通过，浏览器通道是 `msedge`
 - [x] `douyin-agent ui` 能打开界面，首次启动会自动打开浏览器
 - [x] 扫码登录：弹出 Edge、扫码成功
-- [x] 刷新会话列表 → 采集 1 个会话 → 建库 → 在「智能对话」提问，答案带出处
+- [x] 刷新会话列表 → 采集 1 个会话 → 建库 → 在「栖语 AI」提问，答案带出处
 - [x] 后台任务期间不会弹出黑色命令行窗口（`core/tasks.py` 用了 `CREATE_NO_WINDOW`）
 - [x] 遇到的报错都记到 `docs/spike-notes.md` 第 5 节
 

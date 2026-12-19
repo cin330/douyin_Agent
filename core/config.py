@@ -60,7 +60,7 @@ class Paths:
 
     @property
     def chat_history(self) -> Path:
-        """「智能对话」的聊天记录（core/chatlog.py），刷新、重启后接着聊。"""
+        """「栖语 AI」的聊天记录（core/chatlog.py），刷新、重启后接着聊。"""
         return self.data / "chat_history.json"
 
     @property
@@ -120,7 +120,7 @@ class RetrievalConfig(BaseModel):
 class AnswerConfig(BaseModel):
     # 问答和「按我的语气回复」的随机程度：高一点说话更自然、更有变化，太高容易说胡话
     temperature: float = 0.7
-    # 关掉的回答技能（技能文件名，不带 .md），在「智能对话」页的「回答技能」里勾选
+    # 关掉的回答技能（技能文件名，不带 .md），在「栖语 AI」页的「回答技能」里勾选
     disabled_skills: list[str] = Field(default_factory=list)
     # 对话记忆：最多带上最近几轮问答，总字数不超过 history_chars（太长的先丢最早的）
     history_turns: int = 8
@@ -194,6 +194,6 @@ def save_config(cfg: AppConfig, paths: Paths | None = None) -> None:
     # 先写临时文件再替换，避免写到一半崩溃留下坏文件
     tmp = paths.config.with_suffix(".yaml.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write("# 抖音记忆助手配置。只需要填 llm.api_key（DeepSeek 的 Key），其它保持默认即可。\n")
+        f.write("# 栖语配置。只需要填 llm.api_key（DeepSeek 的 Key），其它保持默认即可。\n")
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
     os.replace(tmp, paths.config)

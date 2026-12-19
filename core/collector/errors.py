@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 HINT_PREFIX = "💡 "
 
-LOGIN_INVALID = "抖音登录已失效：请到「导出与同步」重新扫码登录，然后再采集"
+LOGIN_INVALID = "抖音登录已失效：请到「记忆同步」重新扫码登录，然后再采集"
 PAGE_CHANGED = "私信页的会话列表没有加载出来：可能是网络慢，也可能是抖音页面改版了。请稍后再试，一直这样的话请更新程序"
 
 

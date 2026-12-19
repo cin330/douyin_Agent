@@ -27,7 +27,7 @@ from core.masking import Masker
 from core.stats import compute, stats_card
 
 MANUAL_HEADER = "## 手动补充"
-MANUAL_DEFAULT = f"{MANUAL_HEADER}\n\n（在这里写 AI 不知道或者说错的事，重新生成画像时这一节会原样保留）\n"
+MANUAL_DEFAULT = f"{MANUAL_HEADER}\n\n（在这里写 AI 不知道或者说错的事，重新生成心象时这一节会原样保留）\n"
 MAX_WINDOWS_PER_CONTACT = 24
 Progress = Callable[[str, int, int], None]
 
@@ -67,7 +67,7 @@ class ProfilePlan:
     def summary(self) -> str:
         chars = sum(len(w.text) for w in self.todo)
         lines = [
-            f"画像会覆盖 {len(self.contacts)} 个聊天对象：{'、'.join(c['name'] for c in self.contacts)}",
+            f"心象将涵盖 {len(self.contacts)} 个聊天对象：{'、'.join(c['name'] for c in self.contacts)}",
             f"共 {len(self.windows)} 段聊天窗口，其中 {len(self.cached)} 段已有缓存，这次需要提炼 {len(self.todo)} 段，"
             f"约 {chars / 10000:.1f} 万字",
             f"预计调用大模型约 {len(self.todo) + len(self.contacts) + 1} 次",
@@ -231,11 +231,11 @@ def build_profile(
         conn.commit()
         body = llm.chat([{"role": "user", "content": _prompt("profile_reduce").format(
             stats=stats, contacts="\n\n".join(contact_texts), samples=samples)}], temperature=0.3, max_tokens=4000).strip()
-        progress("总画像", 1, 1)
+        progress("汇总心象", 1, 1)
     finally:
         conn.close()
 
-    header = (f"# AI 眼中的你\n\n> 生成于 {datetime.now():%Y-%m-%d %H:%M}，依据 {len(plan.contacts)} 个聊天对象的记录。"
+    header = (f"# 心象\n\n> 生成于 {datetime.now():%Y-%m-%d %H:%M}，依据 {len(plan.contacts)} 个聊天对象的记录。"
               "可以直接修改这个文件；问答时 AI 会参考它。\n\n")
     # 先写临时文件再替换：任务被取消（直接结束进程）时，不会留下只写了一半、丢了「手动补充」的画像
     tmp = paths.profile.with_suffix(".md.tmp")

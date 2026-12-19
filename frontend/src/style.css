@@ -236,11 +236,11 @@ aside {
   margin-bottom: 35px;
 }
 .brand img {
-  width: 35px;
+  width: 40px;
 }
 .brand strong {
-  font-size: 17px;
-  letter-spacing: -0.5px;
+  font-size: 20px;
+  letter-spacing: 0.12em;
   white-space: nowrap;
 }
 .brand button {
@@ -343,6 +343,10 @@ nav a.active {
 .storage .row {
   gap: 8px;
   margin-bottom: 6px;
+}
+.storage b {
+  font-size: 12px;
+  white-space: nowrap;
 }
 .storage i {
   border-radius: 50%;
@@ -1312,8 +1316,7 @@ iframe {
 .app-avatar {
   flex: none;
   aspect-ratio: 1;
-  border-radius: 28%;
-  box-shadow: 0 0 0 1px #16244114;
+  object-fit: contain;
 }
 
 

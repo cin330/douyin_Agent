@@ -1,4 +1,4 @@
-"""我的记忆库：统计图表、个人画像（查看 / 编辑 / 生成）、年度报告、清空数据。"""
+"""记忆空间：统计图表、个人画像（查看 / 编辑 / 生成）、年度报告、清空数据。"""
 import html
 import shutil
 from datetime import datetime
@@ -12,7 +12,7 @@ from core.stats import WEEKDAYS
 paths = ui.paths()
 cfg = ui.config()
 
-st.title("我的记忆库")
+st.title("记忆空间")
 ui.task_area()
 if not ui.need_data():
     st.stop()
@@ -48,7 +48,7 @@ CHIP_CSS = (".chips{display:flex;flex-wrap:wrap;gap:8px}.chips span{background:v
             "font-size:14px;color:var(--text-secondary)}.fact b{display:block;color:var(--text-primary);font-size:18px}")
 
 tab_overview, tab_rel, tab_share, tab_expr, tab_profile, tab_report = st.tabs(
-    ["聊天概览", "关系温度", "分享视频", "表达方式", "AI 眼中的你", "年度报告"])
+    ["聊天概览", "羁绊", "同频", "表达方式", "心象", "拾光"])
 
 with tab_overview:
     months = s["monthly"]
@@ -76,7 +76,7 @@ with tab_share:
             ui.chart(f"<style>{CHIP_CSS}</style><figure class='viz-card'><h3>你最常转发的作者</h3>"
                      + chips(s["share_authors_top"]) + "</figure>")
     else:
-        st.info("还没有分享视频的主题数据。填好大模型 Key 后在「导出与同步」点「重新建库」即可归类。")
+        st.info("还没有分享视频的主题数据。填好大模型 Key 后在「记忆同步」点「重新建库」即可归类。")
 
 with tab_expr:
     if s["emoji_top"]:
@@ -91,7 +91,7 @@ with tab_expr:
 
 @st.fragment
 def profile_section() -> None:
-    st.caption("AI 根据你的聊天记录总结的画像，问答时会参考它。可以直接修改；「手动补充」一节在重新生成时会保留。")
+    st.caption("心象是栖语 AI 根据聊天记录生成的个人画像，回答问题时会参考它。可以直接修改；「手动补充」一节在重新生成时会保留。")
     if paths.profile.exists():
         text = paths.profile.read_text(encoding="utf-8")
         if st.toggle("编辑模式"):
@@ -103,31 +103,33 @@ def profile_section() -> None:
             with st.container(border=True):
                 st.markdown(text)
     else:
-        st.info("还没有生成画像。")
+        st.info("还没有生成心象。")
 
-    with st.expander("生成 / 更新画像", expanded=not paths.profile.exists()):
+    with st.expander("生成 / 更新心象", expanded=not paths.profile.exists()):
         st.text(ui.profile_estimate())
         if not cfg.llm_ready:
             st.warning("需要先在「初始配置」填写大模型 API Key。")
         elif st.button("开始生成", type="primary"):
-            ui.start_task("生成个人画像", [["profile"]])
+            ui.start_task("生成心象", [["profile"]])
 
 
 @st.fragment
 def report_section() -> None:
-    st.caption("年度报告是一个独立的网页文件，包含上面所有图表和一段 AI 年度寄语（只把统计数字发给 AI）。")
+    st.caption("拾光是可离线浏览的年度报告，包含上面所有图表和一段 AI 年度寄语（只把统计数字发给 AI）。")
     years = info["years"] or [datetime.now().year]
     c1, c2 = st.columns([1, 2])
     ry = c1.selectbox("年份", years)
     ai = c2.toggle("让 AI 写年度寄语", value=cfg.llm_ready, disabled=not cfg.llm_ready)
-    if st.button("生成年度报告", type="primary"):
-        ui.start_task(f"生成 {ry} 年度报告", [["report", "--year", str(ry)] + ([] if ai else ["--no-ai"])])
-    report_file = paths.data / "reports" / f"年度报告-{ry}.html"
+    if st.button("生成拾光", type="primary"):
+        ui.start_task(f"生成拾光 · {ry}", [["report", "--year", str(ry)] + ([] if ai else ["--no-ai"])])
+    report_file = paths.data / "reports" / f"拾光-{ry}.html"
+    if not report_file.exists():  # 兼容更名前已生成的报告
+        report_file = report_file.with_name(f"年度报告-{ry}.html")
     if report_file.exists():
         st.caption(f"上次生成：{datetime.fromtimestamp(report_file.stat().st_mtime):%Y-%m-%d %H:%M}")
         c1, c2, _ = st.columns([1, 1, 3])
         # 点下载时才读文件；下载不需要刷新页面
-        c1.download_button("下载报告", report_file.read_bytes, file_name=report_file.name, mime="text/html",
+        c1.download_button("下载拾光", report_file.read_bytes, file_name=f"拾光-{ry}.html", mime="text/html",
                            width="stretch", on_click="ignore")
         if c2.button("在浏览器中打开", width="stretch"):
             from core.launcher import open_in_browser
@@ -137,7 +139,7 @@ def report_section() -> None:
 
 @st.fragment
 def clear_section() -> None:
-    st.write("删除本机上导入的聊天记录、知识库、画像和报告。API Key 等设置和已下载的模型会保留。")
+    st.write("删除本机上导入的聊天记录、知识库、心象和拾光报告。API Key 等设置和已下载的模型会保留。")
     logout = st.checkbox("同时退出抖音登录（删除浏览器登录状态）")
     confirm = st.text_input("输入「删除」两个字确认")
     if st.button("永久删除", type="primary", disabled=confirm != "删除"):
@@ -156,7 +158,7 @@ def clear_section() -> None:
                 elif target.exists():
                     target.unlink()
             st.cache_data.clear()
-            st.session_state.pop("chat", None)  # 「智能对话」里还显示着的对话也清掉
+            st.session_state.pop("chat", None)  # 「栖语 AI」里还显示着的对话也清掉
             st.success("已删除。")
             st.rerun()  # 整页刷新：图表、侧边栏的数字都要清掉
 

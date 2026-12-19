@@ -69,7 +69,7 @@ def relationship_table(s: dict, limit: int = 10) -> str:
         for c in s["contacts"][:limit]
     )
     return (
-        '<figure class="viz-card"><h3>关系温度</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；'
+        '<figure class="viz-card"><h3>羁绊 · 关系分析</h3><p class="viz-sub">「主动开启」= 沉默 6 小时以上后先发消息；'
         "回复时间取中位数，超过 12 小时的不算回复</p><div class='viz-table'><table>"
         "<tr><th>聊天对象</th><th class='num'>我的消息占比</th><th class='num'>我主动开启</th>"
         f"<th class='num'>我回复</th><th class='num'>对方回复</th><th class='num'>最长连续</th></tr>{rows}</table></div></figure>"
@@ -81,7 +81,7 @@ def render(s: dict, story: str | None = None) -> str:
     t = s["totals"]
     period = _period(s)
     body = [
-        f"<h1>我的抖音私信报告 · {e(period)}</h1>",
+        f"<h1>拾光 · {e(period)}</h1>",
         f'<p class="muted">{t["contacts"]} 个聊天对象 · 生成于 {time.strftime("%Y-%m-%d %H:%M")} · 数据只在你的电脑上</p>',
         f'<div class="hero">{t["messages"]:,}</div><p class="muted">条私信消息</p>',
         charts.stat_tiles([
@@ -116,7 +116,7 @@ def render(s: dict, story: str | None = None) -> str:
     body.append(relationship_table(s))
 
     if s["share_topics"]:
-        body.append("<h2>分享视频的口味</h2>")
+        body.append("<h2>同频 · 视频分享</h2>")
         topics = s["share_topics"][:10]
         body.append(charts.grouped_hbar(
             "分享视频的主题", [x["topic"] for x in topics],
@@ -135,14 +135,14 @@ def render(s: dict, story: str | None = None) -> str:
         chips = "".join(f"<span>{e(w)}<small>{n}</small></span>" for w, n in s["words_top"])
         body.append(f'<figure class="viz-card"><h3>你的高频词</h3><p class="viz-sub">只统计你自己发的文字，'
                     f'去掉了「的、了、吗」这类常见词</p><div class="chips">{chips}</div></figure>')
-    body.append("<footer>由抖音记忆助手在本机生成。统计由代码计算；年度寄语由 AI 根据统计数字撰写。</footer>")
-    return charts.page(f"我的抖音私信报告 · {period}", "".join(body))
+    body.append("<footer>由栖语在本机生成。统计由代码计算；年度寄语由 AI 根据统计数字撰写。</footer>")
+    return charts.page(f"拾光 · {period}", "".join(body))
 
 
 def write(s: dict, paths: Paths, story: str | None = None) -> Path:
     out_dir = paths.data / "reports"
     out_dir.mkdir(parents=True, exist_ok=True)
     year = s["range"].get("year")
-    target = out_dir / (f"年度报告-{year}.html" if year else "全部聊天报告.html")
+    target = out_dir / (f"拾光-{year}.html" if year else "拾光-全部.html")
     target.write_text(render(s, story), encoding="utf-8")
     return target

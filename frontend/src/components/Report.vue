@@ -35,7 +35,7 @@ async function save() {
   busy.value = true
   try {
     await bridge.exportReport(selected)
-    app.toast(demo ? '已开始下载演示报告' : selected + ' 年度报告已导出到本机报告目录。')
+    app.toast(demo ? '已开始下载拾光演示报告' : '拾光 · ' + selected + ' 已导出到本机报告目录。')
   } catch (e) {
     app.toast(failure(e))
   } finally {
@@ -46,7 +46,7 @@ async function save() {
 <template>
   <section class="panel">
     <div class="between">
-      <h2>{{ year != null ? year + ' 年度报告' : '年度报告' }}</h2>
+      <h2>{{ year != null ? '拾光 · ' + year : '拾光' }}</h2>
       <button class="primary" :disabled="year == null || !html || busy" @click="save">
         <Download />导出离线 HTML
       </button>
@@ -54,12 +54,12 @@ async function save() {
     <iframe
       v-if="html"
       sandbox=""
-      title="年度报告预览"
+      title="拾光预览"
       :srcdoc="
         `<meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; style-src 'unsafe-inline'; img-src data:&quot;>` +
         html
       "
     ></iframe>
-    <p v-else>{{ error || '正在准备年度报告…' }}</p>
+    <p v-else>{{ error || '正在准备拾光…' }}</p>
   </section>
 </template>

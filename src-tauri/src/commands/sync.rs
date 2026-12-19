@@ -37,21 +37,19 @@ pub async fn login_impl(state: &AppState, cookie: Option<String>) -> Result<(), 
         return Err(fatal);
     }
     if out.exit_code != 0 {
-        return Err(out
-            .hints
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| format!("扫码登录未完成（退出码 {}）", out.exit_code)));
+        return Err(out.failure_message(&format!("扫码登录未完成（退出码 {}）", out.exit_code)));
     }
     Ok(())
 }
 
-pub fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+fn merge_with_db_conversations(
+    state: &AppState,
+    primary: Vec<collector::CollectorConversation>,
+) -> Vec<ContactDto> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    // 1. 优先展示最近一次刷新得到的抖音会话列表
-    for c in collector::cached_conversations(&state.paths) {
+    for c in primary {
         if seen.insert(c.name.clone()) {
             out.push(ContactDto {
                 id: c.id,
@@ -60,7 +58,6 @@ pub fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, Stri
         }
     }
 
-    // 2. 补充本地数据库里已导入的联系人
     if let Ok(Some(conn)) = db::open_readonly(&state.paths) {
         if db::table_exists(&conn, "conversations").unwrap_or(false) {
             if let Ok(mut stmt) =
@@ -81,7 +78,22 @@ pub fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, Stri
             }
         }
     }
-    Ok(out)
+    out
+}
+
+/// 仅合并本地缓存（`conversations.json`）与 SQLite 已导入会话（不触发外部采集进程）。
+pub fn list_cached_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+    let cached = collector::cached_conversations(&state.paths);
+    Ok(merge_with_db_conversations(state, cached))
+}
+
+/// 主动调用采集器 `worker.py list --out` 拉取实时抖音会话列表，并与本地库去重合并。
+/// 失败时返回明确中文错误，前端保持原有列表不丢失并提示重试。
+pub async fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+    let fresh = collector::refresh_conversations(&state.paths, None)
+        .await
+        .map_err(|e| e.to_user_message())?;
+    Ok(merge_with_db_conversations(state, fresh))
 }
 
 type EmitFn = Arc<Mutex<Box<dyn FnMut(TaskProgressEvent) + Send>>>;
@@ -216,7 +228,7 @@ fn make_stage_cb(emit: EmitFn, tid: String, base: f64, span: f64) -> ProgressCal
         let hint = match phase {
             Some("fts_ready") => Some("关键词索引已就绪，现在即可查看统计与关键词检索".to_string()),
             Some("embedding") => {
-                Some("后台向量构建中，已完成部分语义检索，可继续浏览记忆库".to_string())
+                Some("后台向量构建中，已完成部分语义检索，可继续浏览记忆空间".to_string())
             }
             _ => None,
         };
@@ -247,6 +259,11 @@ async fn execute_task(
 ) -> Result<(), CoreError> {
     match req {
         TaskStartRequestDto::Sync { ids, incremental } => {
+            if ids.is_empty() {
+                return Err(CoreError::Collector(
+                    "请至少选择一个要同步的会话".to_string(),
+                ));
+            }
             push_progress(
                 &emit,
                 &tid,
@@ -268,28 +285,62 @@ async fn execute_task(
                 })
                 .collect();
 
-            let args = collector::build_export_args(&names, &paths.raw_jsonl(), incremental);
-            let out =
-                collector::run_worker(&paths, &args, Some(cancel.clone()), |_| {}, |_| {}).await?;
-            let latest_hint = out.hints.last().cloned();
+            // 1. 先执行 extract 拉取抖音消息到本地采集库
+            let extract_args = collector::build_extract_args(&names, incremental);
+            let extract_out = collector::run_worker(
+                &paths,
+                &extract_args,
+                Some(cancel.clone()),
+                |_| {},
+                |_| {},
+            )
+            .await?;
+            let latest_hint = extract_out.hints.last().cloned();
 
-            if let Some(fatal) = out.fatal_hint {
+            if let Some(fatal) = extract_out.fatal_hint.clone() {
                 return Err(CoreError::Collector(fatal));
             }
-            if out.exit_code != 0 {
-                return Err(CoreError::Collector(
-                    out.hints.into_iter().next().unwrap_or_else(|| {
-                        format!("采集子进程异常退出（退出码 {}）", out.exit_code)
-                    }),
-                ));
+            if extract_out.exit_code != 0 {
+                return Err(CoreError::Collector(extract_out.failure_message(
+                    &format!("采集子进程异常退出（退出码 {}）", extract_out.exit_code),
+                )));
             }
+
+            // 2. 再执行 export 导出 ChatLab JSONL 到 raw_jsonl/
+            push_progress(
+                &emit,
+                &tid,
+                "running",
+                "正在导出 ChatLab 聊天记录…",
+                42.0,
+                latest_hint.clone(),
+                Some("importing"),
+            );
+            let export_args = collector::build_export_args(&names, &paths.raw_jsonl());
+            let export_out = collector::run_worker(
+                &paths,
+                &export_args,
+                Some(cancel.clone()),
+                |_| {},
+                |_| {},
+            )
+            .await?;
+            if let Some(fatal) = export_out.fatal_hint.clone() {
+                return Err(CoreError::Collector(fatal));
+            }
+            if export_out.exit_code != 0 {
+                return Err(CoreError::Collector(export_out.failure_message(
+                    &format!("导出聊天记录失败（退出码 {}）", export_out.exit_code),
+                )));
+            }
+
             push_progress(
                 &emit,
                 &tid,
                 "running",
                 "正在导入新采集的消息…",
-                50.0,
-                latest_hint,
+                55.0,
+                export_out.hints.last().cloned().or(latest_hint),
                 Some("importing"),
             );
             let raw_dir = paths.raw_jsonl();
@@ -312,6 +363,7 @@ async fn execute_task(
                     classify_videos: true,
                     embedder: Some(embedder),
                     llm: None,
+                    router: None,
                     cancel: Some(cancel),
                     on_progress: Some(cb),
                 },
@@ -399,7 +451,7 @@ async fn execute_task(
                 &emit,
                 &tid,
                 "running",
-                "正在分析聊天记录并生成画像…",
+                "正在分析聊天记录并生成心象…",
                 10.0,
                 None,
                 None,
@@ -484,8 +536,10 @@ pub async fn login(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn list_conversations(state: tauri::State<'_, AppState>) -> Result<Vec<ContactDto>, String> {
-    list_conversations_impl(&state)
+pub async fn list_conversations(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ContactDto>, String> {
+    list_conversations_impl(&state).await
 }
 
 #[cfg(feature = "desktop")]
@@ -518,18 +572,18 @@ pub fn start_task(
 ) -> Result<String, String> {
     use tauri_plugin_notification::NotificationExt;
     let task_label = match &req {
-        TaskStartRequestDto::Sync { .. } => "同步与建库",
+        TaskStartRequestDto::Sync { .. } => "记忆同步与建库",
         TaskStartRequestDto::Import { .. } => "文件导入与建库",
         TaskStartRequestDto::Build => "知识库索引更新",
-        TaskStartRequestDto::Profile => "个人画像生成",
+        TaskStartRequestDto::Profile => "心象生成",
     };
     spawn_task(&state, req, move |ev| {
         if ev.status == "done" {
             let _ = app
                 .notification()
                 .builder()
-                .title(format!("抖音记忆助手 · {}已完成", task_label))
-                .body("可回到主窗口查看最新记忆库与统计结果。")
+                .title(format!("栖语 · {}已完成", task_label))
+                .body("可回到记忆空间查看最新结果。")
                 .show();
         } else if ev.status == "error" {
             let reason = ev
@@ -540,7 +594,7 @@ pub fn start_task(
             let _ = app
                 .notification()
                 .builder()
-                .title(format!("抖音记忆助手 · {}未完成", task_label))
+                .title(format!("栖语 · {}未完成", task_label))
                 .body(reason)
                 .show();
         }

@@ -180,9 +180,9 @@ const mock: AppBridge = {
   },
   async getReport(year) {
     const data = stats(year)
-    return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>${year} 年度报告（演示）</title>
+    return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>拾光 · ${year}（演示）</title>
    <style>body{margin:auto;padding:7%;max-width:750px;font:16px/1.8 system-ui;color:#30232c;background:linear-gradient(#ffe1ee,white)}b{color:#b92360}section{display:flex;align-items:end;height:160px;gap:2%}div{flex:1;text-align:center;color:#806372;font-size:12px}i{display:block;background:#3987e5;border-radius:5px}@media(prefers-color-scheme:dark){html{background:#131313}body{color:#eee;background:linear-gradient(#29191f,#131313)}b{color:#ffa3c4}div{color:#bbb}}</style>
-   <small>抖音记忆助手 · 演示数据</small><h1>${year}，写在对话里的时光</h1>
+   <small>栖语 · 拾光 · 演示数据</small><h1>${year}，写在对话里的时光</h1>
    <p>这一年，你在 <b>${data.totals.activeDays}</b> 天里，与 <b>${data.totals.contacts}</b> 位朋友交换了 <b>${data.totals.messages.toLocaleString()}</b> 条消息，分享了 <b>${data.totals.shares}</b> 次视频。</p>
    <h3>每月消息</h3><section>${data.monthly.map((m, i) => `<div title="${m.mine + m.theirs} 条"><i style="height:${(m.mine + m.theirs) / 120}px"></i>${i + 1}月</div>`).join('')}</section>
    <h3>最常联系的人</h3>${data.contacts
@@ -194,7 +194,7 @@ const mock: AppBridge = {
   async exportReport(year) {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob([await mock.getReport(year)], { type: 'text/html' }))
-    a.download = year + '-记忆年度报告-演示.html'
+    a.download = `拾光-${year}-演示.html`
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 3000)
   },
@@ -260,12 +260,12 @@ const mock: AppBridge = {
         else builtAt = Date.now() / 1000
       }
       if (req.kind === 'profile') {
-        const steps = ['提取聊天片段', '总结聊天习惯', '撰写个人画像']
+        const steps = ['提取聊天片段', '总结聊天习惯', '生成心象']
         emit({
           taskId,
           progress: clamped,
           status: done ? 'done' : 'running',
-          step: done ? '个人画像已生成' : steps[Math.min(2, Math.floor(clamped / 34))]!,
+          step: done ? '心象已生成' : steps[Math.min(2, Math.floor(clamped / 34))]!,
           remaining: done ? undefined : '约 ' + Math.ceil((100 - clamped) / 16) + ' 秒',
         })
         return
@@ -279,7 +279,7 @@ const mock: AppBridge = {
             : 'embedding'
       const processed = Math.round((clamped / 100) * totalChunks)
       const step = done
-        ? '本地记忆库已全部就绪'
+        ? '记忆空间已全部就绪'
         : phase === 'importing'
           ? req.kind === 'sync'
             ? '正在同步抖音会话'
@@ -301,7 +301,7 @@ const mock: AppBridge = {
           phase === 'fts_ready'
             ? '已可查看统计与关键词检索'
             : phase === 'embedding'
-              ? '已完成部分语义检索，你可以继续浏览记忆库'
+              ? '已完成部分语义检索，你可以继续浏览记忆空间'
               : undefined,
       })
     }, 120)

@@ -2,7 +2,7 @@
 
 use crate::config::Paths;
 use crate::db;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,7 +53,10 @@ fn now_secs() -> i64 {
 
 /// 一次性将旧版 `data/chat_history.json` 导入 `chat_sessions` / `chat_messages`。
 ///
-/// 幂等保护：通过 `meta.chat_history_migrated` 标记避免重复导入或用户清空后反复回填。
+/// 安全保证：
+/// - 读取或 JSON 解析失败时返回错误，绝不写入 `MIGRATED_KEY`，待源文件修复后下次启动可自动重试；
+/// - 写库前先生成 `chat_history.json.bak` 与 WAL 安全的数据库一致性快照 `app.db.before-chat-migrate.bak`（备份失败立即中止）；
+/// - 整段导入与成功标记包在同一 `SAVEPOINT` 事务内，任一步异常自动完整回滚。
 pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<bool> {
     if db::get_meta(conn, MIGRATED_KEY)?.is_some() {
         return Ok(false);
@@ -62,20 +65,20 @@ pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<b
     if !path.exists() {
         return Ok(false);
     }
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(_) => {
-            db::set_meta(conn, MIGRATED_KEY, "1")?;
-            return Ok(false);
-        }
-    };
-    let val: Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => {
-            db::set_meta(conn, MIGRATED_KEY, "1")?;
-            return Ok(false);
-        }
-    };
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        CoreError::Import(format!(
+            "读取旧版对话记录 {} 失败：{}",
+            path.display(),
+            e
+        ))
+    })?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| {
+        CoreError::Import(format!(
+            "旧版对话记录 {} JSON 格式损坏（未标记已迁移，修复后重启可重试）：{}",
+            path.display(),
+            e
+        ))
+    })?;
     let items = val
         .get("messages")
         .and_then(Value::as_array)
@@ -103,10 +106,22 @@ pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<b
         return Ok(false);
     }
 
-    // 迁移前保留一份只读备份（不覆盖已有备份），方便异常时手工回退
+    // 迁移前强制完成源文件与数据库一致性备份（不覆盖已有备份），失败则中止迁移
     let backup_path = path.with_extension("json.bak");
     if !backup_path.exists() {
-        let _ = fs::copy(&path, &backup_path);
+        fs::copy(&path, &backup_path).map_err(|e| {
+            CoreError::Import(format!(
+                "迁移前备份旧对话文件 {} 失败：{}",
+                backup_path.display(),
+                e
+            ))
+        })?;
+    }
+    if paths.db().exists() {
+        let db_bak = paths.data.join("app.db.before-chat-migrate.bak");
+        if !db_bak.exists() {
+            db::backup_to(&paths.db(), &db_bak)?;
+        }
     }
 
     let now = now_secs();
@@ -429,12 +444,67 @@ mod tests {
         assert_eq!(sessions[0].messages.len(), 2);
         assert_eq!(sessions[0].messages[1].ids, vec!["chk1"]);
 
-        // 再次调用不会重复导入
+        // 再次调用不会重复导入，且迁移前备份均已创建
+        assert!(paths.chat_history().with_extension("json.bak").exists());
+        assert!(paths.data.join("app.db.before-chat-migrate.bak").exists());
         assert!(!migrate_legacy_chat_history(&conn, &paths).unwrap());
 
         // 清空会话后重启，仍不会把旧文件重新导入回来
         delete_session(&conn, &sessions[0].id).unwrap();
         assert!(!migrate_legacy_chat_history(&conn, &paths).unwrap());
         assert!(list_sessions(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_legacy_json_does_not_mark_migrated_and_succeeds_after_repair() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+        fs::write(paths.chat_history(), "{broken json").unwrap();
+
+        let conn = db::connect(&paths).unwrap();
+        assert!(migrate_legacy_chat_history(&conn, &paths).is_err());
+        assert!(db::get_meta(&conn, MIGRATED_KEY).unwrap().is_none());
+
+        // 修复旧 JSON 后再次执行迁移应成功
+        fs::write(
+            paths.chat_history(),
+            r#"{"version":1,"messages":[{"role":"user","content":"修复后的消息"}]}"#,
+        )
+        .unwrap();
+        assert!(migrate_legacy_chat_history(&conn, &paths).unwrap());
+        assert_eq!(
+            db::get_meta(&conn, MIGRATED_KEY).unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(list_sessions(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_rolls_back_atomically_on_write_error() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+        fs::write(
+            paths.chat_history(),
+            r#"{"version":1,"messages":[{"role":"user","content":"第一条"},{"role":"assistant","content":"第二条"}]}"#,
+        )
+        .unwrap();
+
+        let conn = db::connect(&paths).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER abort_second_msg BEFORE INSERT ON chat_messages
+             WHEN NEW.seq = 1
+             BEGIN
+               SELECT RAISE(ABORT, 'simulated write failure');
+             END;",
+        )
+        .unwrap();
+
+        assert!(migrate_legacy_chat_history(&conn, &paths).is_err());
+        assert!(db::get_meta(&conn, MIGRATED_KEY).unwrap().is_none());
+        assert!(list_sessions(&conn).unwrap().is_empty());
+        let msg_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chat_messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(msg_count, 0);
     }
 }

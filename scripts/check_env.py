@@ -90,7 +90,7 @@ def api_check():
 
 
 def main():
-    print("== 抖音记忆助手 环境自检 ==")
+    print("== 栖语 环境自检 ==")
     results = [
         check("Python 版本", py_version),
         check("SQLite FTS5 全文检索", fts5),

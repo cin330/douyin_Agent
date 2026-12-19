@@ -50,6 +50,9 @@ describe('桌面 IPC 隔离与概览', () => {
         ['get_stats', { year: 2026 }],
       ])
       expect(wrapper.find('.hero').text()).toContain('2,304')
+      expect(wrapper.findAll('nav a').map((link) => link.text())).toEqual([
+        '记忆空间', '栖语 AI', '记忆同步', '模型设置',
+      ])
       expect(wrapper.text()).toContain('详细统计尚不可用')
       expect(wrapper.text()).not.toContain('演示数据')
       await wrapper.get('.load-history').trigger('click')
