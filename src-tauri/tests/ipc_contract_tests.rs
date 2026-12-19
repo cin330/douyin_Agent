@@ -101,12 +101,13 @@ async fn ipc_config_overview_stats_profile_and_sessions_match_frontend_contract(
     assert_eq!(ov_json["conversations"], 1);
     assert!(ov_json.get("builtAt").is_some());
 
-    let st = memory::get_stats_impl(&state, None).unwrap();
+    let st = memory::get_stats_impl(&state, None, None, None, None).unwrap();
     let st_json = serde_json::to_value(&st).unwrap();
     assert_eq!(st_json["totals"]["messages"], 2);
     assert_eq!(st_json["totals"]["activeDays"], 1);
     assert_eq!(st_json["contacts"][0]["replyMinutes"], 0);
     assert_eq!(st_json["contacts"][0]["name"], "林小夏");
+    assert_eq!(st_json["availableContacts"].as_array().unwrap().len(), 1);
 
     // 未登录且无采集缓存时，会话列表为空（不把仅导入的本地联系人误当作可同步会话）
     let convs_empty = sync::list_conversations_impl(&state).await.unwrap();
@@ -124,10 +125,14 @@ async fn ipc_config_overview_stats_profile_and_sessions_match_frontend_contract(
     assert_eq!(convs[0].name, "散步搭子,二组");
     assert_eq!(convs[1].name, "林小夏");
 
-    // 3. 画像保存与读取
-    memory::save_profile_impl(&state, "# 测试画像".into()).unwrap();
-    let prof = memory::get_profile_impl(&state).unwrap();
+    // 3. 画像保存与读取（全员全时段兼容旧版 my_profile.md 镜像）
+    memory::save_profile_impl(&state, "# 测试画像".into(), Some("备注A".into()), None, None)
+        .unwrap();
+    let prof = memory::get_profile_impl(&state, None, None).unwrap();
     assert_eq!(prof.text, "# 测试画像");
+    assert_eq!(prof.manual_notes, "备注A");
+    assert!(prof.exists);
+    assert!(fs::read_to_string(paths.profile()).unwrap().contains("备注A"));
 
     // 4. 会话列表与删除（含损坏旧历史返回错误且不写迁移标记）
     fs::write(paths.chat_history(), "{invalid json").unwrap();
@@ -185,6 +190,140 @@ async fn ipc_ask_stream_emits_exactly_one_error_when_db_fails() {
         .filter(|e| matches!(e, StreamEvent::Error { .. }))
         .count();
     assert_eq!((dones, errs), (0, 1));
+}
+
+#[test]
+fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+    use douyin_agent_desktop_lib::commands::TaskStartRequestDto;
+    use douyin_core::db;
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let state = AppState::new(paths.clone());
+
+    let conn = db::connect(&paths).unwrap();
+    conn.execute_batch(
+        "INSERT INTO conversations(id, name, type, msg_count) VALUES
+            ('c_a', '小满', 'private', 3),
+            ('c_b', '小满', 'private', 2),
+            ('c_c', '圈外人', 'private', 1);",
+    )
+    .unwrap();
+    let ts2025 = Local
+        .with_ymd_and_hms(2025, 6, 15, 21, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let ts2024 = Local
+        .with_ymd_and_hms(2024, 6, 15, 21, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let mut batch = String::new();
+    for (id, cid, is_me, ts, content) in [
+        ("m1", "c_a", 0, ts2025, "A的2025消息1"),
+        ("m2", "c_a", 1, ts2025, "我秒回A"),
+        ("m3", "c_a", 1, ts2024, "A的2024旧消息"),
+        ("m4", "c_b", 0, ts2025, "B的2025消息"),
+        ("m5", "c_b", 1, ts2024, "B的2024旧消息"),
+        ("m6", "c_c", 0, ts2025, "C的2025圈外消息"),
+    ] {
+        batch.push_str(&format!(
+            "INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) \
+             VALUES ('{}', '{}', 'u', '对方', {}, {}, 0, 'text', '{}');\n",
+            id, cid, is_me, ts, content
+        ));
+    }
+    conn.execute_batch(&batch).unwrap();
+    drop(conn);
+
+    // 1. 圈子保存与重载
+    let group = memory::save_contact_group_impl(
+        &state,
+        None,
+        "同名好友圈".into(),
+        vec!["c_b".into(), "c_a".into()],
+    )
+    .unwrap();
+    assert_eq!(group.conv_ids, vec!["c_a", "c_b"]);
+    assert_eq!(memory::list_contact_groups_impl(&state).unwrap().len(), 1);
+
+    // 2. A + B · 2025 统计与原话下钻
+    let st_a = memory::get_stats_impl(&state, Some(2025), Some(vec!["c_a".into()]), None, None).unwrap();
+    let st_b = memory::get_stats_impl(&state, Some(2025), Some(vec!["c_b".into()]), None, None).unwrap();
+    let st_ab = memory::get_stats_impl(
+        &state,
+        Some(2025),
+        Some(vec!["c_a".into(), "c_b".into()]),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(st_ab.totals.messages, st_a.totals.messages + st_b.totals.messages);
+    assert_eq!(st_ab.totals.active_days, 1);
+    assert_eq!(st_a.contacts[0].my_reply_median_secs, Some(0));
+    assert_eq!(st_b.contacts[0].my_reply_median_secs, None);
+
+    let dt = Local.timestamp_opt(ts2025, 0).single().unwrap();
+    let slot = memory::get_slot_impl(
+        &state,
+        Some(2025),
+        dt.weekday().num_days_from_monday(),
+        dt.hour(),
+        Some(vec!["c_a".into(), "c_b".into()]),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(slot.len(), 3);
+    assert!(slot.iter().all(|m| !m.text.contains("圈外") && !m.text.contains("2024")));
+
+    // 显式空数组返回空结果且禁用生成
+    let st_empty = memory::get_stats_impl(&state, Some(2025), Some(vec![]), None, None).unwrap();
+    assert_eq!(st_empty.totals.messages, 0);
+    let prof_empty = memory::get_profile_impl(&state, Some(vec![]), Some(2025)).unwrap();
+    assert_eq!(prof_empty.scope_type, "empty");
+    assert!(!prof_empty.exists);
+
+    // 3. 写入旧版全员 my_profile.md，再保存圈子年度快照：交换顺序命中同一快照，且不覆盖旧文件
+    memory::save_profile_impl(&state, "# 全员旧版".into(), Some("全员备注".into()), None, None)
+        .unwrap();
+    memory::save_profile_impl(
+        &state,
+        "# A+B 2025".into(),
+        Some("圈子备注".into()),
+        Some(vec!["c_a".into(), "c_b".into()]),
+        Some(2025),
+    )
+    .unwrap();
+    let prof_ba = memory::get_profile_impl(
+        &state,
+        Some(vec!["c_b".into(), "c_a".into()]),
+        Some(2025),
+    )
+    .unwrap();
+    assert!(prof_ba.exists);
+    assert_eq!(prof_ba.text, "# A+B 2025");
+    assert_eq!(prof_ba.manual_notes, "圈子备注");
+    assert!(fs::read_to_string(paths.profile()).unwrap().contains("全员旧版"));
+
+    // 4. TaskStartRequestDto::Profile 兼容旧版与范围化 JSON
+    let legacy_req: TaskStartRequestDto = serde_json::from_str(r#"{"kind":"profile"}"#).unwrap();
+    assert!(matches!(legacy_req, TaskStartRequestDto::Profile { conv_ids: None, year: None }));
+    let scoped_req: TaskStartRequestDto =
+        serde_json::from_str(r#"{"kind":"profile","convIds":["c_a"],"year":2025}"#).unwrap();
+    assert!(matches!(
+        scoped_req,
+        TaskStartRequestDto::Profile {
+            conv_ids: Some(_),
+            year: Some(2025)
+        }
+    ));
+
+    memory::delete_contact_group_impl(&state, group.id).unwrap();
+    assert!(memory::list_contact_groups_impl(&state).unwrap().is_empty());
 }
 
 #[cfg(feature = "desktop")]

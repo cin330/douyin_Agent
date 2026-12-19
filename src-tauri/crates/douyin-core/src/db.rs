@@ -137,6 +137,29 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task ON llm_usage(task, tier);
+
+CREATE TABLE IF NOT EXISTS contact_groups (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    conv_ids_json TEXT NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS profiles (
+    id            TEXT PRIMARY KEY,
+    scope_type    TEXT NOT NULL,
+    scope_key     TEXT NOT NULL,
+    conv_ids_json TEXT NOT NULL,
+    year          INTEGER,
+    title         TEXT NOT NULL,
+    content_md    TEXT NOT NULL,
+    manual_notes  TEXT NOT NULL DEFAULT '',
+    updated_at    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_scope_year
+    ON profiles(scope_type, scope_key, year) WHERE year IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_scope_alltime
+    ON profiles(scope_type, scope_key) WHERE year IS NULL;
 "#;
 
 const MIGRATIONS: &[(&str, &str, &str)] = &[

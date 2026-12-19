@@ -96,6 +96,10 @@ where
             safe_emit(StreamEvent::Error {
                 message: e.to_user_message(),
             });
+        } else if !terminated {
+            safe_emit(StreamEvent::Error {
+                message: "问答意外中止，请重试".to_string(),
+            });
         }
         tasks.finish(&tid);
     });

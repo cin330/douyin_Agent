@@ -11,7 +11,7 @@ import ChatView from './views/ChatView.vue'
 import MarkdownStream from './components/MarkdownStream.vue'
 import { router } from './router'
 import { useChat } from './stores/chat'
-import { useApp, failure } from './stores/app'
+import { useApp, failure, formatReplyDuration } from './stores/app'
 import { bridge, type StreamEvent, type TaskProgressEvent, type StatsData } from './api/bridge'
 
 beforeEach(() => {
@@ -435,5 +435,46 @@ describe('页面交互与错误恢复', () => {
     } finally {
       HTMLDialogElement.prototype.showModal = origShow
     }
+  })
+  it('Phase 1 统一筛选、零秒回复展示、圈子预设与范围化心象草稿隔离', async () => {
+    expect(formatReplyDuration(null)).toBe('暂无数据')
+    expect(formatReplyDuration(undefined)).toBe('暂无数据')
+    expect(formatReplyDuration(0)).toBe('0 秒')
+    expect(formatReplyDuration(45)).toBe('45 秒')
+    expect(formatReplyDuration(180)).toBe('3 分钟')
+    expect(formatReplyDuration(5400)).toBe('1.5 小时')
+
+    const app = useApp()
+    await app.refresh()
+    expect(app.scopeMode).toBe('all')
+    expect(app.availableContacts.length).toBeGreaterThan(0)
+
+    // 显式空数组范围返回 0 条且不报错
+    await app.setScope('multi', [])
+    expect(app.stats?.totals.messages).toBe(0)
+    expect(app.error).toBe('')
+
+    // 单人范围加载双边指标与共同分享视频，并保存圈子预设
+    await app.setScope('single', ['0'])
+    expect(app.stats?.contacts).toHaveLength(1)
+    expect(app.stats?.commonShares?.length).toBeGreaterThan(0)
+
+    const savedGroup = await app.saveContactGroup('测试圈子', ['1', '0'])
+    expect(savedGroup.convIds).toEqual(['0', '1'])
+    await app.setScope('multi', savedGroup.convIds)
+    expect(app.scopeLabel).toContain('测试圈子')
+    await app.deleteContactGroup(savedGroup.id)
+    expect(app.contactGroups.some((g) => g.id === savedGroup.id)).toBe(false)
+
+    // 范围化心象：按范围隔离草稿与人工补充
+    await app.setScope('single', ['0'])
+    app.profileDraft = '小满草稿'
+    app.profileManualDraft = '小满备注'
+    await app.setScope('all')
+    expect(app.profileDraft).toBeUndefined()
+    expect(app.profileManualDraft).toBeUndefined()
+    await app.setScope('single', ['0'])
+    expect(app.profileDraft).toBe('小满草稿')
+    expect(app.profileManualDraft).toBe('小满备注')
   })
 })

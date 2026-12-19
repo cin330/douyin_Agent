@@ -25,6 +25,7 @@ use crate::retriever::{
     parse_iso_date, recent, resolve_contacts, search_enhanced, search_exact_messages,
     wants_earliest, wants_overview, Hit, SearchOptions, TimeBias,
 };
+use crate::scopes::{self, ProfileScope};
 use crate::skills::{load_skills, render_skills, select_skills, Skill};
 use crate::stats::{compute as compute_stats, stats_card, StatsFilter, WEEKDAYS};
 use chrono::{Datelike, Local};
@@ -161,6 +162,26 @@ fn build_focused_contact_context(
     }
     let mut sections = Vec::new();
 
+    // 明确选中单个联系人时，组合其专属心象（缺失时自动回退全员画像；切换联系人后自然清除上一人的专属上下文）
+    if conv_ids.len() == 1 {
+        if let Ok(Some(rec)) = scopes::get_single_contact_profile_for_agent(conn, &conv_ids[0]) {
+            let mut body = rec.content_md.trim().to_string();
+            if !rec.manual_notes.trim().is_empty() {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str(&format!("## 手动补充\n{}", rec.manual_notes.trim()));
+            }
+            if !body.is_empty() {
+                sections.push(format!(
+                    "### 与该联系人的专属心象（{}）\n{}",
+                    rec.title,
+                    take_chars(&body, 1800)
+                ));
+            }
+        }
+    }
+
     if let Ok(summaries) = load_contact_summaries(conn, conv_ids) {
         let mut lines = Vec::new();
         for info in summaries {
@@ -202,6 +223,22 @@ fn build_focused_contact_context(
     }
 }
 
+fn load_global_profile_text(conn: &Connection, paths: &Paths) -> Option<String> {
+    if let Ok(Some(rec)) = scopes::load_scoped_profile(Some(conn), paths, &ProfileScope::all(None)) {
+        let mut combined = rec.content_md.trim().to_string();
+        if !rec.manual_notes.trim().is_empty() {
+            if !combined.is_empty() {
+                combined.push_str("\n\n");
+            }
+            combined.push_str(&format!("## 手动补充\n{}", rec.manual_notes.trim()));
+        }
+        if !combined.is_empty() {
+            return Some(combined);
+        }
+    }
+    None
+}
+
 fn system_prompt(
     paths: &Paths,
     conn: &Connection,
@@ -213,11 +250,7 @@ fn system_prompt(
     let tpl = fs::read_to_string(paths.prompts_dir().join("answer_system.md")).unwrap_or_else(|_| {
         "你是栖语 AI，用户的私人记忆助手。\n{skills}\n\n## 画像\n{profile}\n\n## 统计\n{stats}".to_string()
     });
-    let profile = fs::read_to_string(paths.profile())
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| NO_PROFILE.to_string());
+    let profile = load_global_profile_text(conn, paths).unwrap_or_else(|| NO_PROFILE.to_string());
     let stats = db::get_meta(conn, "stats_card")?
         .unwrap_or_else(|| "（还没有统计数据，运行一次建库即可生成）".to_string());
     let time_line = current_time_banner(conn, include_groups);
@@ -293,8 +326,8 @@ pub fn build_messages(
     msgs
 }
 
-fn style_section(paths: &Paths) -> String {
-    let Ok(text) = fs::read_to_string(paths.profile()) else {
+fn style_section(conn: &Connection, paths: &Paths) -> String {
+    let Some(text) = load_global_profile_text(conn, paths) else {
         return NO_PROFILE.to_string();
     };
     let Some(start) = text.find("## 说话风格") else {
@@ -1540,7 +1573,7 @@ where
 
         let mut prompt = tpl
             .replace("{contact}", &contact_name)
-            .replace("{style}", &style_section(paths));
+            .replace("{style}", &style_section(&conn, paths));
 
         if prompt.contains("{recent}") || prompt.contains("{relationship}") {
             prompt = prompt

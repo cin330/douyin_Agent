@@ -1,5 +1,13 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
-import type { AppBridge, AppConfig, LlmConfig, StreamEvent, TaskProgressEvent } from './types'
+import type {
+  AppBridge,
+  AppConfig,
+  LlmConfig,
+  ProfileScopeOptions,
+  StatsFilterOptions,
+  StreamEvent,
+  TaskProgressEvent,
+} from './types'
 
 export type * from './types'
 export const demo = !isTauri() && !('__TAURI_INTERNALS__' in globalThis)
@@ -9,6 +17,21 @@ export function normalizeBaseUrl(raw: string) {
   let url = raw.trim().replace(/\/+$/, '')
   if (url && !/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(url)) url = 'https://' + url
   return url
+}
+
+function statsFilterArgs(opts?: StatsFilterOptions) {
+  const extra: Record<string, unknown> = {}
+  if (opts?.convIds !== undefined && opts.convIds !== null) extra.convIds = opts.convIds
+  if (opts?.since != null) extra.since = opts.since
+  if (opts?.until != null) extra.until = opts.until
+  return extra
+}
+
+function profileScopeArgs(opts?: ProfileScopeOptions) {
+  const extra: Record<string, unknown> = {}
+  if (opts?.convIds !== undefined && opts.convIds !== null) extra.convIds = opts.convIds
+  if (opts?.year !== undefined && opts.year !== null) extra.year = opts.year
+  return extra
 }
 
 // 宿主可能在未传密钥时回用旧配置。切换服务或清除密钥后，先保存再发起无密钥请求。
@@ -45,10 +68,19 @@ const desktop: AppBridge = {
     await checkStoredKey(cfg)
     return invoke('list_models', { cfg })
   },
-  getStats: (year) => invoke('get_stats', { year }),
-  getSlot: (year, weekday, hour) => invoke('get_slot', { year, weekday, hour }),
-  getProfile: () => invoke('get_profile'),
-  saveProfile: (text) => invoke('save_profile', { text }),
+  getStats: (year, opts) => invoke('get_stats', { year, ...statsFilterArgs(opts) }),
+  getSlot: (year, weekday, hour, opts) =>
+    invoke('get_slot', { year, weekday, hour, ...statsFilterArgs(opts) }),
+  getProfile: (opts) => invoke('get_profile', profileScopeArgs(opts)),
+  saveProfile: (text, opts) => {
+    const args: Record<string, unknown> = { text, ...profileScopeArgs(opts) }
+    if (opts?.manualNotes !== undefined) args.manualNotes = opts.manualNotes
+    return invoke('save_profile', args)
+  },
+  listContactGroups: () => invoke('list_contact_groups'),
+  saveContactGroup: (name, convIds, id) =>
+    invoke('save_contact_group', { ...(id ? { id } : {}), name, convIds }),
+  deleteContactGroup: (id) => invoke('delete_contact_group', { id }),
   getReport: (year) => invoke('get_report', { year }),
   exportReport: (year) => invoke('export_report', { year }),
   listSessions: () => invoke('list_sessions'),

@@ -136,6 +136,12 @@ pub fn migrate_legacy_chat_history(conn: &Connection, paths: &Paths) -> Result<b
     }
     if paths.db().exists() {
         let db_bak = paths.data.join("app.db.before-chat-migrate.bak");
+        if db_bak.is_dir() {
+            return Err(CoreError::Import(format!(
+                "迁移前备份数据库失败：{} 是同名目录；已中止迁移以保护原数据",
+                db_bak.display()
+            )));
+        }
         if !db_bak.exists() {
             db::backup_to(&paths.db(), &db_bak)?;
         }

@@ -15,9 +15,12 @@ use douyin_core::error::Result;
 use douyin_core::index::VectorStore;
 use douyin_core::llm::LlmClient;
 use douyin_core::loader::import_paths;
-use douyin_core::profiler::{build_profile, build_profile_with_router};
+use douyin_core::profiler::{
+    build_profile, build_profile_scoped_with_router, build_profile_with_router,
+};
 use douyin_core::report;
 use douyin_core::retriever::{get_chunk_context, search};
+use douyin_core::scopes::{load_scoped_profile, upsert_profile_record, ProfileScope};
 use douyin_core::stats::{compute as compute_stats, slot_messages, stats_card, StatsFilter};
 use serde_json::json;
 use std::fs;
@@ -1090,4 +1093,226 @@ async fn search_uses_fts5_without_invoking_embedder_when_vectors_empty() {
     .unwrap();
     assert!(!hits.is_empty());
     assert!(hits.iter().any(|h| h.text.contains("香山")));
+}
+
+struct ScopedInspectResponder {
+    captured_prompts: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Respond for ScopedInspectResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let all_text = body["messages"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["content"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        self.captured_prompts.lock().unwrap().push(all_text.clone());
+
+        if body.get("stream").and_then(|v| v.as_bool()) == Some(true) {
+            let sse = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({
+                    "choices": [{
+                        "delta": { "content": "好的，已经结合专属心象回答。" },
+                        "finish_reason": "stop"
+                    }]
+                })
+            );
+            return ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse);
+        }
+
+        let content = if body.get("response_format").is_some() {
+            r#"{"topics":["骑行"],"facts":["周末相约"],"tone":"轻松"}"#
+        } else {
+            "## 范围心象正文\n\n基于所选范围生成的真实摘要。"
+        };
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": content } }],
+            "usage": { "prompt_tokens": 80, "completion_tokens": 30, "total_tokens": 110 }
+        }))
+    }
+}
+
+#[tokio::test]
+async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses_into_agent() {
+    use chrono::{Local, TimeZone};
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ScopedInspectResponder {
+            captured_prompts: Arc::clone(&captured),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    paths.ensure().unwrap();
+    fs::write(paths.profile(), "# 旧版全员心象\n\n原始全员正文\n\n## 手动补充\n\n全局备注\n").unwrap();
+
+    let conn = db::connect(&paths).unwrap();
+    conn.execute_batch(
+        "INSERT INTO conversations(id, name, type, msg_count) VALUES
+            ('c_a', '同名小满', 'private', 2),
+            ('c_b', '同名小满', 'private', 2),
+            ('c_c', '圈外人C', 'private', 1);",
+    )
+    .unwrap();
+    let t2025 = Local
+        .with_ymd_and_hms(2025, 8, 20, 20, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let t2024 = Local
+        .with_ymd_and_hms(2024, 8, 20, 20, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    for (id, cid, is_me, ts, content) in [
+        ("m1", "c_a", 1, t2025, "周末一起去湖边骑车拍照"),
+        ("m2", "c_a", 0, t2024, "这是2024年跨年旧密语"),
+        ("m3", "c_b", 1, t2025, "周五晚上约火锅局"),
+        ("m4", "c_c", 0, t2025, "圈外人C的绝密话题"),
+    ] {
+        conn.execute(
+            "INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) \
+             VALUES (?1, ?2, 'u', '对方', ?3, ?4, 0, 'text', ?5)",
+            rusqlite::params![id, cid, is_me, ts, content],
+        )
+        .unwrap();
+    }
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "test-key".into();
+    cfg.llm.model = "main-test".into();
+    cfg.privacy.masking = false;
+    cfg.agent.enable_tools = false;
+
+    // 1. 生成「A + B · 2025」圈子心象：不得泄漏 C 或 2024 内容，不得覆盖 my_profile.md
+    let router1 = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let res1 = build_profile_scoped_with_router(
+        &paths,
+        Some(&cfg),
+        Some(vec!["c_a".into(), "c_b".into()]),
+        Some(2025),
+        router1,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res1.windows_new, 2);
+    {
+        let prompts = captured.lock().unwrap();
+        assert!(prompts.iter().all(|p| !p.contains("圈外人C的绝密话题")));
+        assert!(prompts.iter().all(|p| !p.contains("2024年跨年旧密语")));
+    }
+    assert!(
+        fs::read_to_string(paths.profile()).unwrap().contains("原始全员正文"),
+        "非全员全时段快照不得覆盖 my_profile.md"
+    );
+
+    // 2. 交换顺序「B + A · 2025」再次生成：应 100% 命中窗口缓存并复用同一快照记录
+    let router2 = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let res2 = build_profile_scoped_with_router(
+        &paths,
+        Some(&cfg),
+        Some(vec!["c_b".into(), "c_a".into()]),
+        Some(2025),
+        router2,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.windows_new, 0, "重复生成应命中窗口缓存");
+    assert_eq!(res1.path, res2.path, "交换顺序应命中同一条 profiles 记录");
+
+    let scope_ab = ProfileScope::from_input(Some(&["c_a".into(), "c_b".into()]), Some(2025));
+    let rec_ab = load_scoped_profile(Some(&conn), &paths, &scope_ab).unwrap().unwrap();
+    assert!(rec_ab.content_md.contains("范围心象正文"));
+
+    // 3. 写入单人 A 专属心象，验证栖语 AI 选中 A 时同时注入全员画像 + A 专属心象，切到 B 时清除 A 专属上下文
+    let scope_a = ProfileScope::from_input(Some(&["c_a".into()]), None);
+    upsert_profile_record(&conn, &scope_a, "我和A", "A专属特征：爱拍日落", "A人工备注：不吃香菜").unwrap();
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    captured.lock().unwrap().clear();
+    let llm_a = Arc::new(LlmClient::from_config(&cfg));
+    ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "s-a".into(),
+            question: "我和TA平时聊什么？".into(),
+            contacts: Some(vec!["c_a".into()]),
+            since_ts: None,
+            until_ts: None,
+            enabled_skills: None,
+            reply_in_style: false,
+        },
+        Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+        Some(llm_a),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    {
+        let prompts = captured.lock().unwrap();
+        let joined = prompts.join("\n");
+        assert!(joined.contains("原始全员正文"), "应同时保留全员画像");
+        assert!(joined.contains("A专属特征：爱拍日落"), "应注入选中联系人的专属心象");
+        assert!(joined.contains("A人工备注：不吃香菜"), "应注入选中联系人的人工备注");
+    }
+
+    captured.lock().unwrap().clear();
+    let llm_b = Arc::new(LlmClient::from_config(&cfg));
+    ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "s-b".into(),
+            question: "我和TA平时聊什么？".into(),
+            contacts: Some(vec!["c_b".into()]),
+            since_ts: None,
+            until_ts: None,
+            enabled_skills: None,
+            reply_in_style: false,
+        },
+        Some(emb),
+        Some(llm_b),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    {
+        let prompts = captured.lock().unwrap();
+        let joined = prompts.join("\n");
+        assert!(joined.contains("原始全员正文"), "无专属画像时应回退全员画像");
+        assert!(!joined.contains("A专属特征：爱拍日落"), "切换联系人后不得残留上一人的专属心象");
+    }
 }
