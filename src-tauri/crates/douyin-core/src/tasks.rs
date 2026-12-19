@@ -89,6 +89,19 @@ impl TaskManager {
         }
     }
 
+    /// 取消所有活跃任务（如从系统托盘退出程序时统一发出取消信号）。
+    pub fn cancel_all(&self) -> usize {
+        let Ok(reg) = self.inner.lock() else {
+            return 0;
+        };
+        let mut count = 0;
+        for token in reg.tokens.values() {
+            token.cancel();
+            count += 1;
+        }
+        count
+    }
+
     /// 当前是否存在正在运行的独占后台任务（采集 / 导入 / 建库 / 画像）。
     pub fn has_active_background_task(&self) -> bool {
         self.inner
@@ -123,5 +136,13 @@ mod tests {
         assert!(tok.is_cancelled());
         tm.finish(&id);
         assert!(!tm.has_active_background_task());
+
+        let (id2, tok2) = tm.begin_cancellable().unwrap();
+        let (id3, tok3) = tm.begin_exclusive().unwrap();
+        assert_eq!(tm.cancel_all(), 2);
+        assert!(tok2.is_cancelled());
+        assert!(tok3.is_cancelled());
+        tm.finish(&id2);
+        tm.finish(&id3);
     }
 }

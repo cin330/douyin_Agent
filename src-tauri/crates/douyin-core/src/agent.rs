@@ -871,6 +871,10 @@ where
     let mut terminated = false;
     let res = {
         let mut emit = |ev: StreamEvent| {
+            // 终态事件（done/error）只允许发送一次，之后的事件全部丢弃
+            if terminated {
+                return;
+            }
             if matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error { .. }) {
                 terminated = true;
             }

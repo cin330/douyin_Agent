@@ -170,9 +170,6 @@ pub async fn build(
     }
     report.seconds_videos = t_vid.elapsed().as_secs_f64();
 
-    let vectors = VectorStore::new(&conn);
-    let keywords = KeywordStore::new(&conn);
-
     // 2. 切块与增量对比（事务批量写入后立即释放内存，降低向量化阶段峰值内存）
     check_cancelled(&opts.cancel)?;
     {
@@ -208,6 +205,8 @@ pub async fn build(
         if !removed.is_empty() || !added.is_empty() {
             conn.execute_batch("SAVEPOINT build_chunks_sync")?;
             let sync_res: Result<()> = (|| {
+                let vectors = VectorStore::new(&conn);
+                let keywords = KeywordStore::new(&conn);
                 if !removed.is_empty() {
                     let mut del = conn.prepare("DELETE FROM chunks WHERE id = ?1")?;
                     for id in &removed {
@@ -282,15 +281,19 @@ pub async fn build(
     if total_todo == 0 {
         db::set_meta(&conn, "embedding_model", embedder.model_id())?;
     } else {
-        let mut page_stmt = conn.prepare(
+        const PAGE_SQL: &str =
             "SELECT id, text FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_vectors) \
-             ORDER BY length(text), id LIMIT ?1",
-        )?;
+             ORDER BY length(text), id LIMIT ?1";
         loop {
             check_cancelled(&opts.cancel)?;
-            let batch: Vec<(String, String)> = page_stmt
-                .query_map(params![stream_batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<std::result::Result<_, _>>()?;
+            // 语句在作用域内用完即释放，避免跨 await 持有 &Connection
+            let batch: Vec<(String, String)> = {
+                let mut page_stmt = conn.prepare_cached(PAGE_SQL)?;
+                let rows = page_stmt
+                    .query_map(params![stream_batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?;
+                rows
+            };
             if batch.is_empty() {
                 break;
             }
@@ -302,7 +305,11 @@ pub async fn build(
                     None => text.clone(),
                 })
                 .collect();
-            let emb_vecs = embedder.embed_documents(&texts, None)?;
+            // 向量化放到阻塞线程池执行，避免在桌面端异步运行时上阻塞/闪退
+            let emb = Arc::clone(&embedder);
+            let emb_vecs = tokio::task::spawn_blocking(move || emb.embed_documents(&texts, None))
+                .await
+                .map_err(|e| CoreError::Embedding(format!("向量化后台任务异常中止：{}", e)))??;
             if emb_vecs.len() != ids.len() {
                 return Err(CoreError::Embedding(format!(
                     "向量数量与输入切块不一致（输入 {}，返回 {}）",
@@ -310,7 +317,7 @@ pub async fn build(
                     emb_vecs.len()
                 )));
             }
-            vectors.upsert(&ids, &emb_vecs)?;
+            VectorStore::new(&conn).upsert(&ids, &emb_vecs)?;
             if let Some(m) = &mut masker {
                 m.save(&conn)?;
             }

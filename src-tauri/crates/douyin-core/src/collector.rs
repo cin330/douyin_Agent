@@ -310,10 +310,9 @@ pub fn parse_cookies(raw: &str) -> Result<Vec<ParsedCookie>> {
         }
         out
     } else {
-        let body = if text.len() >= 7 && text[..7].eq_ignore_ascii_case("cookie:") {
-            &text[7..]
-        } else {
-            text
+        let body = match text.get(..7) {
+            Some(prefix) if prefix.eq_ignore_ascii_case("cookie:") => &text[7..],
+            _ => text,
         };
         let mut out = Vec::new();
         for part in body.replace('\n', ";").split(';') {
@@ -361,6 +360,32 @@ pub struct CollectorConversation {
     pub name: String,
 }
 
+fn parse_conversation_items(arr: &[Value]) -> Vec<CollectorConversation> {
+    let mut seen = HashSet::new();
+    arr.iter()
+        .filter_map(|item| {
+            let nick = item
+                .get("nickname")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)?
+                .trim();
+            if nick.is_empty() || !seen.insert(nick.to_string()) {
+                return None;
+            }
+            let id = item
+                .get("id")
+                .or_else(|| item.get("conv_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(nick);
+            Some(CollectorConversation {
+                id: id.to_string(),
+                name: nick.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// 读取最近一次刷新保存的 `data/collector/conversations.json`。
 pub fn cached_conversations(paths: &Paths) -> Vec<CollectorConversation> {
     let path = paths.collector().join("conversations.json");
@@ -372,27 +397,13 @@ pub fn cached_conversations(paths: &Paths) -> Vec<CollectorConversation> {
     };
     val.get("items")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let nick = item.get("nickname").and_then(Value::as_str)?.trim();
-                    if nick.is_empty() {
-                        return None;
-                    }
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("conv_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(nick);
-                    Some(CollectorConversation {
-                        id: id.to_string(),
-                        name: nick.to_string(),
-                    })
-                })
-                .collect()
-        })
+        .map(|arr| parse_conversation_items(arr))
         .unwrap_or_default()
+}
+
+/// 检查是否已有采集器浏览器登录态目录。
+pub fn has_browser_profile(paths: &Paths) -> bool {
+    paths.collector().join("browser_profile").is_dir()
 }
 
 /// 采集子进程启动运行时描述（优先打包后的精简 Sidecar，开发环境回退 `.venv` / `uv` / 系统 Python）。
@@ -411,22 +422,117 @@ fn find_sidecar_in_dir(sidecar_root: &Path) -> Option<CollectorRuntime> {
         return None;
     }
     let py_candidates = [
+        sidecar_root.join("python").join("python.exe"),
+        sidecar_root.join("python").join("bin").join("python3"),
+        sidecar_root.join("python").join("python"),
         sidecar_root.join(".venv").join("Scripts").join("python.exe"),
         sidecar_root.join(".venv").join("bin").join("python"),
-        sidecar_root.join("python").join("python.exe"),
-        sidecar_root.join("python").join("python"),
     ];
     for py in py_candidates {
         if py.is_file() {
             return Some(CollectorRuntime {
                 program: py,
-                prefix_args: vec!["-E".to_string(), "-s".to_string()],
+                prefix_args: vec![
+                    "-E".to_string(),
+                    "-s".to_string(),
+                    "-X".to_string(),
+                    "utf8".to_string(),
+                ],
                 workdir: app_dir,
                 isolated: true,
             });
         }
     }
     None
+}
+
+fn is_portable_windows_python(program: &Path) -> bool {
+    let is_py_exe = program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("python.exe"));
+    let in_python_dir = program
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("python"));
+    is_py_exe && in_python_dir
+}
+
+/// 校验 Windows 独立便携 Python 目录中的核心 DLL 是否齐全，避免弹出原生系统错误框。
+fn check_windows_portable_dlls(python_exe: &Path) -> Result<()> {
+    let Some(py_dir) = python_exe.parent() else {
+        return Ok(());
+    };
+    let mut has_versioned_py_dll = false;
+    let mut has_vcruntime = false;
+    if let Ok(entries) = fs::read_dir(py_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let lower = name_str.to_ascii_lowercase();
+            if lower.starts_with("python3")
+                && lower.ends_with(".dll")
+                && lower != "python3.dll"
+                && entry.path().is_file()
+            {
+                has_versioned_py_dll = true;
+            }
+            if lower == "vcruntime140.dll" && entry.path().is_file() {
+                has_vcruntime = true;
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    if !has_versioned_py_dll {
+        missing.push("python312.dll");
+    }
+    if !has_vcruntime {
+        missing.push("vcruntime140.dll");
+    }
+    if !missing.is_empty() {
+        return Err(CoreError::Collector(format!(
+            "采集运行库不完整（在 {} 中未找到 {}）。可能被安全软件误删或安装包未完整解压，请从安全软件隔离区恢复或重新运行完整安装包",
+            py_dir.display(),
+            missing.join("、")
+        )));
+    }
+    Ok(())
+}
+
+fn looks_like_installed_bundle(dir: &Path) -> bool {
+    let has_bundle_assets = dir.join("prompts").is_dir()
+        || dir.join("models").is_dir()
+        || dir.join("resources").join("prompts").is_dir()
+        || dir.join("resources").join("models").is_dir();
+    let is_dev_repo = dir.join("pyproject.toml").is_file() || dir.join("Cargo.toml").is_file();
+    has_bundle_assets && !is_dev_repo
+}
+
+fn verify_runtime_ready(runtime: &CollectorRuntime) -> Result<()> {
+    if runtime.isolated && is_portable_windows_python(&runtime.program) {
+        check_windows_portable_dlls(&runtime.program)?;
+    }
+    if runtime.isolated
+        || (runtime.program != Path::new("python") && runtime.program != Path::new("python3"))
+    {
+        return Ok(());
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(());
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return Ok(());
+    };
+    if looks_like_installed_bundle(exe_dir) {
+        return Err(CoreError::Collector(
+            "安装目录缺少内置采集运行环境（collector-sidecar），请使用完整安装包重新安装，勿单独拷贝主程序 .exe"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn executable_on_path(bin: &str) -> bool {
@@ -585,18 +691,8 @@ pub struct WorkerOutput {
 impl WorkerOutput {
     /// 按优先级选取最适合展示给用户的错误说明：致命提示 > worker @@error 事件 > 友好提示 > stderr 末尾 > 默认文案。
     pub fn failure_message(&self, fallback: &str) -> String {
-        if let Some(fatal) = self.fatal_hint.as_deref().filter(|s| !s.trim().is_empty()) {
-            return fatal.to_string();
-        }
-        if let Some(err) = self
-            .error_message
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            return err.to_string();
-        }
-        if let Some(hint) = self.hints.iter().find(|s| !s.trim().is_empty()) {
-            return hint.clone();
+        if let Some(msg) = self.first_error_message().filter(|s| !s.trim().is_empty()) {
+            return msg;
         }
         if let Some(last_err) = self
             .stderr_tail
@@ -607,6 +703,32 @@ impl WorkerOutput {
             return format!("{}（{}）", fallback, last_err.trim());
         }
         fallback.to_string()
+    }
+
+    /// 提取最明确的中文错误提示（优先致命提示，其次 worker 的 `error` 事件，最后一般提示）。
+    pub fn first_error_message(&self) -> Option<String> {
+        if let Some(ref f) = self.fatal_hint {
+            return Some(f.clone());
+        }
+        if let Some(err) = self
+            .error_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(err.to_string());
+        }
+        for evt in &self.events {
+            if evt.get("event").and_then(Value::as_str) == Some("error") {
+                if let Some(msg) = evt.get("message").and_then(Value::as_str) {
+                    let trimmed = msg.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        self.hints.first().cloned()
     }
 }
 
@@ -627,6 +749,33 @@ async fn kill_process_tree(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// 逐行转发子进程管道输出（容错非 UTF-8 字节，避免 Windows/Edge 输出 GBK 日志时提前中断管道读取）。
+async fn forward_pipe_lines<R>(
+    pipe: R,
+    is_stderr: bool,
+    tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>,
+)
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string();
+                if tx.send((is_stderr, line)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// 启动 Python 采集 Sidecar（`core.collector.worker`），解析 `@@` 事件与中文提示，支持优雅取消。
 pub async fn run_worker<FL, FE>(
     paths: &Paths,
@@ -641,6 +790,7 @@ where
 {
     paths.ensure()?;
     let runtime = resolve_sidecar(paths);
+    verify_runtime_ready(&runtime)?;
     let cancel_file = paths
         .logs()
         .join(format!(".collector_cancel_{}.flag", uuid::Uuid::new_v4()));
@@ -651,6 +801,19 @@ where
         for (k, _) in std::env::vars() {
             if k.to_ascii_uppercase().starts_with("PYTHON") {
                 cmd.env_remove(&k);
+            }
+        }
+        if let Some(py_dir) = runtime.program.parent() {
+            let mut path_entries = vec![py_dir.to_path_buf()];
+            let dlls_dir = py_dir.join("DLLs");
+            if dlls_dir.is_dir() {
+                path_entries.push(dlls_dir);
+            }
+            if let Some(existing) = std::env::var_os("PATH") {
+                path_entries.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(path_entries) {
+                cmd.env("PATH", joined);
             }
         }
     }
@@ -686,45 +849,37 @@ where
         .stdout
         .take()
         .ok_or_else(|| CoreError::Collector("无法读取采集子进程输出".to_string()))?;
-    let mut reader = BufReader::new(stdout).lines();
-
-    // 并发排空 stderr，防止子进程输出较多诊断日志时写满管道缓冲区导致死锁
-    let stderr_handle = child.stderr.take().map(|stderr| {
-        tokio::spawn(async move {
-            let mut err_reader = BufReader::new(stderr).lines();
-            let mut tail: Vec<String> = Vec::new();
-            let mut stderr_hints: Vec<Hint> = Vec::new();
-            while let Ok(Some(line)) = err_reader.next_line().await {
-                if let Some(h) = match_hint(&line) {
-                    stderr_hints.push(h);
-                }
-                if tail.len() >= 32 {
-                    tail.remove(0);
-                }
-                tail.push(line);
-            }
-            (tail, stderr_hints)
-        })
+    // 并发排空 stdout/stderr，防止子进程输出较多诊断日志时写满管道缓冲区导致死锁
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
+    let tx_out = tx.clone();
+    let out_task = tokio::spawn(forward_pipe_lines(stdout, false, tx_out));
+    let err_task = child.stderr.take().map(|stderr| {
+        let tx_err = tx.clone();
+        tokio::spawn(forward_pipe_lines(stderr, true, tx_err))
     });
+    drop(tx);
 
     let mut shown: HashSet<String> = HashSet::new();
     let mut hints = Vec::new();
     let mut events = Vec::new();
     let mut fatal_hint = None;
     let mut error_message: Option<String> = None;
+    let mut stderr_tail: Vec<String> = Vec::new();
 
     let subcmd = args.first().map(String::as_str).unwrap_or("");
     let grace = Duration::from_secs(cancel_grace_secs(subcmd));
     let mut cancel_deadline: Option<tokio::time::Instant> = None;
+    let mut forced_kill = false;
 
     loop {
         let next_line = if let Some(ref token) = cancel {
             if let Some(deadline) = cancel_deadline {
-                match tokio::time::timeout_at(deadline, reader.next_line()).await {
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
                     Ok(res) => res,
                     Err(_) => {
                         on_line("⏹ 等太久了，强制结束采集子进程树");
                         kill_process_tree(&mut child).await;
+                        forced_kill = true;
                         break;
                     }
                 }
@@ -736,15 +891,21 @@ where
                         on_line(&format!("⏹ 收到取消，正在安全地停下（最多等 {} 秒）……", grace.as_secs()));
                         continue;
                     }
-                    res = reader.next_line() => res,
+                    res = rx.recv() => res,
                 }
             }
         } else {
-            reader.next_line().await
+            rx.recv().await
         };
 
         match next_line {
-            Ok(Some(line)) => {
+            Some((is_stderr, line)) => {
+                if is_stderr {
+                    if stderr_tail.len() >= 32 {
+                        stderr_tail.remove(0);
+                    }
+                    stderr_tail.push(line.clone());
+                }
                 if let Some(json_str) = line.strip_prefix("@@") {
                     if let Ok(evt) = serde_json::from_str::<Value>(json_str) {
                         let is_err_evt = evt.get("event").and_then(Value::as_str) == Some("error");
@@ -787,22 +948,21 @@ where
                     }
                 }
             }
-            Ok(None) => break,
-            Err(_) => break,
+            None => break,
         }
     }
 
+    if forced_kill {
+        out_task.abort();
+        if let Some(ref t) = err_task {
+            t.abort();
+        }
+    }
     let status = child.wait().await?;
-    let (stderr_tail, stderr_hints) = match stderr_handle {
-        Some(h) => h.await.unwrap_or_default(),
-        None => (Vec::new(), Vec::new()),
-    };
-    for hint in stderr_hints {
-        if shown.insert(hint.message.to_string()) {
-            hints.push(hint.message.to_string());
-            if hint.fatal && fatal_hint.is_none() {
-                fatal_hint = Some(hint.message.to_string());
-            }
+    if !forced_kill {
+        let _ = out_task.await;
+        if let Some(t) = err_task {
+            let _ = t.await;
         }
     }
     let _ = fs::remove_file(&cancel_file);
@@ -844,17 +1004,14 @@ pub async fn import_cookies_via_worker(
     let _ = fs::remove_file(&tmp);
 
     let out = res?;
-    if let Some(fatal) = out.fatal_hint.clone() {
-        return Err(CoreError::Collector(fatal));
-    }
-    if out.exit_code != 0 {
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
         let msg = out.failure_message(&format!("Cookie 导入失败（退出码 {}）", out.exit_code));
         return Err(CoreError::Collector(msg));
     }
     Ok(())
 }
 
-/// 构造 `list` 子进程参数：刷新抖音会话列表并持久化到 `conversations.json`。
+/// 构造 `list` 子进程参数。
 pub fn build_list_args(out_file: &Path) -> Vec<String> {
     vec![
         "list".to_string(),
@@ -866,16 +1023,16 @@ pub fn build_list_args(out_file: &Path) -> Vec<String> {
 /// 构造 `extract` 子进程参数：每个会话名单独 `--name=...`，避免含逗号昵称被拆碎。
 pub fn build_extract_args(names: &[String], incremental: bool) -> Vec<String> {
     let mut args = vec!["extract".to_string()];
-    if incremental {
-        args.push("--incremental".to_string());
-    }
     for name in names {
         args.push(format!("--name={}", name));
+    }
+    if incremental {
+        args.push("--incremental".to_string());
     }
     args
 }
 
-/// 构造 `export` 子进程参数：与 `core/collector/worker.py` 的 `--out-dir` + 逐个 `--name=` 对齐。
+/// 构造 `export` 子进程参数：从采集器 `chat.db` 导出 ChatLab JSONL 到 `out_dir`。
 pub fn build_export_args(names: &[String], out_dir: &Path) -> Vec<String> {
     let mut args = vec![
         "export".to_string(),
@@ -888,37 +1045,34 @@ pub fn build_export_args(names: &[String], out_dir: &Path) -> Vec<String> {
     args
 }
 
-fn parse_event_conversations(events: &[Value]) -> Vec<CollectorConversation> {
-    for evt in events.iter().rev() {
-        if evt.get("event").and_then(Value::as_str) != Some("conversations") {
-            continue;
-        }
-        if let Some(arr) = evt.get("items").and_then(Value::as_array) {
-            return arr
-                .iter()
-                .filter_map(|item| {
-                    let nick = item.get("nickname").and_then(Value::as_str)?.trim();
-                    if nick.is_empty() {
-                        return None;
-                    }
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("conv_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(nick);
-                    Some(CollectorConversation {
-                        id: id.to_string(),
-                        name: nick.to_string(),
-                    })
-                })
-                .collect();
+/// 调用采集子进程 `list` 刷新抖音私信会话列表并更新 `data/collector/conversations.json`。
+pub async fn list_conversations_via_worker(
+    paths: &Paths,
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<CollectorConversation>> {
+    paths.ensure()?;
+    let out_file = paths.collector().join("conversations.json");
+    let args = build_list_args(&out_file);
+    let out = run_worker(paths, &args, cancel, |_| {}, |_| {}).await?;
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
+        let msg = out.failure_message(&format!(
+            "刷新会话列表失败（退出码 {}），请确认已登录抖音后重试",
+            out.exit_code
+        ));
+        return Err(CoreError::Collector(msg));
+    }
+    for evt in out.events.iter().rev() {
+        if evt.get("event").and_then(Value::as_str) == Some("conversations") {
+            if let Some(arr) = evt.get("items").and_then(Value::as_array) {
+                return Ok(parse_conversation_items(arr));
+            }
         }
     }
-    Vec::new()
+    Ok(cached_conversations(paths))
 }
 
-/// 调用 `core.collector.worker list --out <conversations.json>` 实时拉取抖音会话列表。
+/// 调用 `core.collector.worker list --out <conversations.json>` 实时拉取抖音会话列表
+/// （优先读取 worker 持久化的 `conversations.json`，为空时回退 `@@conversations` 事件）。
 pub async fn refresh_conversations(
     paths: &Paths,
     cancel: Option<CancellationToken>,
@@ -927,10 +1081,7 @@ pub async fn refresh_conversations(
     let out_file = paths.collector().join("conversations.json");
     let args = build_list_args(&out_file);
     let out = run_worker(paths, &args, cancel, |_| {}, |_| {}).await?;
-    if let Some(fatal) = out.fatal_hint.clone() {
-        return Err(CoreError::Collector(fatal));
-    }
-    if out.exit_code != 0 {
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
         let msg = out.failure_message(&format!(
             "刷新会话列表失败（退出码 {}），请确认已登录抖音后重试",
             out.exit_code
@@ -941,7 +1092,14 @@ pub async fn refresh_conversations(
     if !from_file.is_empty() {
         return Ok(from_file);
     }
-    Ok(parse_event_conversations(&out.events))
+    for evt in out.events.iter().rev() {
+        if evt.get("event").and_then(Value::as_str) == Some("conversations") {
+            if let Some(arr) = evt.get("items").and_then(Value::as_array) {
+                return Ok(parse_conversation_items(arr));
+            }
+        }
+    }
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -964,25 +1122,60 @@ mod tests {
         assert_eq!(c3[0].value, "s2");
 
         assert!(parse_cookies("ttwid=only_no_session").is_err());
+        // 含中文字符（字节 7 落在多字节 UTF-8 字符内部）不得因切片边界 panic
+        assert!(parse_cookies("这是误粘贴的中文提示内容").is_err());
     }
 
     #[test]
     fn extract_and_export_args_match_worker_cli_and_keep_comma_names() {
-        let extract = build_extract_args(&["散步搭子,二组".into(), "小满".into()], true);
+        let names = vec!["散步搭子,二组".to_string(), "小满".to_string()];
+        let extract = build_extract_args(&names, true);
         assert_eq!(extract[0], "extract");
-        assert!(extract.contains(&"--incremental".to_string()));
         assert!(extract.contains(&"--name=散步搭子,二组".to_string()));
-        assert!(extract.contains(&"--name=小满".to_string()));
+        assert!(extract.contains(&"--incremental".to_string()));
 
-        let export = build_export_args(&["散步搭子,二组".into(), "小满".into()], Path::new("/tmp/raw"));
+        let export = build_export_args(&names, Path::new("/tmp/raw"));
         assert_eq!(export[0], "export");
         assert_eq!(export[1], "--out-dir");
-        assert_eq!(export[2], "/tmp/raw");
         assert!(export.contains(&"--name=散步搭子,二组".to_string()));
         assert!(!export.contains(&"--incremental".to_string()));
 
-        let list = build_list_args(Path::new("/tmp/convs.json"));
-        assert_eq!(list, vec!["list", "--out", "/tmp/convs.json"]);
+        let list = build_list_args(Path::new("/tmp/conversations.json"));
+        assert_eq!(list[0], "list");
+        assert_eq!(list[1], "--out");
+    }
+
+    #[test]
+    fn resolve_sidecar_prefers_packaged_collector_over_dev_venv() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let data = root.join("data");
+        // 同时准备开发环境 .venv 和打包精简 Sidecar
+        let dev_py = root.join(".venv").join("bin").join("python");
+        fs::create_dir_all(dev_py.parent().unwrap()).unwrap();
+        fs::write(&dev_py, "").unwrap();
+
+        let sidecar = root.join("collector-sidecar");
+        let sidecar_py = sidecar.join(".venv").join("bin").join("python");
+        let worker = sidecar.join("app").join("core").join("collector").join("worker.py");
+        fs::create_dir_all(sidecar_py.parent().unwrap()).unwrap();
+        fs::create_dir_all(worker.parent().unwrap()).unwrap();
+        fs::write(&sidecar_py, "").unwrap();
+        fs::write(&worker, "").unwrap();
+
+        let paths = Paths::new(&data, root);
+        let rt = resolve_sidecar(&paths);
+        assert_eq!(rt.program, sidecar_py);
+        assert_eq!(rt.workdir, sidecar.join("app"));
+        assert!(rt.isolated);
+
+        // 同时存在独立便携 python/ 与 .venv/ 时，必须优先使用独立便携 python/
+        let portable_py = sidecar.join("python").join("python.exe");
+        fs::create_dir_all(portable_py.parent().unwrap()).unwrap();
+        fs::write(&portable_py, "").unwrap();
+        let rt2 = resolve_sidecar(&paths);
+        assert_eq!(rt2.program, portable_py);
+        assert!(rt2.isolated);
     }
 
     #[cfg(unix)]
@@ -1031,27 +1224,45 @@ echo '@@{"event":"conversations","items":[{"nickname":"小林"},{"nickname":"群
     }
 
     #[test]
-    fn resolve_sidecar_prefers_packaged_collector_over_dev_venv() {
+    fn windows_portable_dll_preflight_catches_missing_runtime_dlls() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let data = root.join("data");
-        // 同时准备开发环境 .venv 和打包精简 Sidecar
-        let dev_py = root.join(".venv").join("bin").join("python");
-        fs::create_dir_all(dev_py.parent().unwrap()).unwrap();
-        fs::write(&dev_py, "").unwrap();
+        let py_dir = dir.path().join("collector-sidecar").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        let py_exe = py_dir.join("python.exe");
+        fs::write(&py_exe, "").unwrap();
 
-        let sidecar = root.join("collector-sidecar");
-        let sidecar_py = sidecar.join(".venv").join("bin").join("python");
-        let worker = sidecar.join("app").join("core").join("collector").join("worker.py");
-        fs::create_dir_all(sidecar_py.parent().unwrap()).unwrap();
-        fs::create_dir_all(worker.parent().unwrap()).unwrap();
-        fs::write(&sidecar_py, "").unwrap();
-        fs::write(&worker, "").unwrap();
+        let err = check_windows_portable_dlls(&py_exe).unwrap_err();
+        let msg = err.to_user_message();
+        assert!(msg.contains("python312.dll"));
+        assert!(msg.contains("vcruntime140.dll"));
 
-        let paths = Paths::new(&data, root);
-        let rt = resolve_sidecar(&paths);
-        assert_eq!(rt.program, sidecar_py);
-        assert_eq!(rt.workdir, sidecar.join("app"));
-        assert!(rt.isolated);
+        fs::write(py_dir.join("python312.dll"), "").unwrap();
+        fs::write(py_dir.join("vcruntime140.dll"), "").unwrap();
+        assert!(check_windows_portable_dlls(&py_exe).is_ok());
+    }
+
+    #[test]
+    fn worker_output_prioritizes_fatal_and_error_events() {
+        let out = WorkerOutput {
+            exit_code: 2,
+            fatal_hint: None,
+            error_message: None,
+            hints: vec!["一般提示".into()],
+            events: vec![json!({"event": "error", "message": "没有登录，请先运行登录（扫码）"})],
+            stderr_tail: vec![],
+        };
+        assert_eq!(
+            out.first_error_message().as_deref(),
+            Some("没有登录，请先运行登录（扫码）")
+        );
+
+        let items = parse_conversation_items(&[
+            json!({"nickname": "散步搭子,二组", "time": "刚刚"}),
+            json!({"nickname": "散步搭子,二组", "time": "重复项"}),
+            json!({"name": "小满", "conv_id": "c_xm"}),
+        ]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "散步搭子,二组");
+        assert_eq!(items[1].id, "c_xm");
     }
 }

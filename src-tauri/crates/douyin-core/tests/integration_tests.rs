@@ -895,3 +895,199 @@ async fn reranker_masks_remote_payloads_and_falls_back_cleanly_on_error() {
     .unwrap();
     assert!(!ans_fb.is_empty());
 }
+
+fn count_terminal_events(events: &[StreamEvent]) -> (usize, usize) {
+    let dones = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::Done { .. }))
+        .count();
+    let errs = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::Error { .. }))
+        .count();
+    (dones, errs)
+}
+
+#[tokio::test]
+async fn ask_stream_emits_single_terminal_event_on_db_error_http_error_and_cancel() {
+    let emb = Arc::new(FakeEmbedder::new());
+
+    // 1. 预先取消：必须仅发送 1 次 error，0 次 done
+    {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path(), repo_root());
+        let cfg = AppConfig::default();
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let mut events = Vec::new();
+        let res = ask_stream(
+            &paths,
+            Some(&cfg),
+            AskParams {
+                session_id: "s-cancel".into(),
+                question: "测试取消".into(),
+                ..Default::default()
+            },
+            Some(emb.clone()),
+            None,
+            Some(token),
+            |ev| events.push(ev),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(count_terminal_events(&events), (0, 1));
+    }
+
+    // 2. 数据库打开失败（app.db 是目录，早于 meta 阶段）：必须仅发送 1 次 error，不会让前端死等
+    {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path(), repo_root());
+        fs::create_dir_all(paths.db()).unwrap();
+        let cfg = AppConfig::default();
+        let mut events = Vec::new();
+        let res = ask_stream(
+            &paths,
+            Some(&cfg),
+            AskParams {
+                session_id: "s-db-err".into(),
+                question: "测试数据库失败".into(),
+                ..Default::default()
+            },
+            Some(emb.clone()),
+            None,
+            None,
+            |ev| events.push(ev),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(count_terminal_events(&events), (0, 1));
+    }
+
+    // 3. 上游大模型返回 500 错误：必须发送 meta 后仅发送 1 次 error，不重复发两次
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("upstream boom"))
+            .mount(&server)
+            .await;
+
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path(), repo_root());
+        let mut cfg = AppConfig::default();
+        cfg.llm.base_url = format!("{}/v1", server.uri());
+        cfg.llm.api_key = "sk-fake".to_string();
+        cfg.llm.model = "fake-chat".to_string();
+        let llm = Arc::new(LlmClient::new(cfg.llm.clone()));
+
+        let mut events = Vec::new();
+        let res = ask_stream(
+            &paths,
+            Some(&cfg),
+            AskParams {
+                session_id: "s-http-err".into(),
+                question: "测试上游失败".into(),
+                ..Default::default()
+            },
+            Some(emb.clone()),
+            Some(llm),
+            None,
+            |ev| events.push(ev),
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(matches!(events.first(), Some(StreamEvent::Meta { .. })));
+        assert_eq!(count_terminal_events(&events), (0, 1));
+    }
+
+    // 4. 按我的语气回复但联系人不存在：发送 meta 后仅发送 1 次 error，0 次 done
+    {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path(), repo_root());
+        let cfg = AppConfig::default();
+        let mut events = Vec::new();
+        let res = ask_stream(
+            &paths,
+            Some(&cfg),
+            AskParams {
+                session_id: "s-style-missing".into(),
+                question: "今晚吃什么".into(),
+                contacts: Some(vec!["不存在的联系人".into()]),
+                reply_in_style: true,
+                ..Default::default()
+            },
+            Some(emb),
+            None,
+            None,
+            |ev| events.push(ev),
+        )
+        .await;
+        assert!(res.is_ok());
+        assert!(matches!(events.first(), Some(StreamEvent::Meta { .. })));
+        assert_eq!(count_terminal_events(&events), (0, 1));
+    }
+}
+
+struct PanicQueryEmbedder;
+impl Embedder for PanicQueryEmbedder {
+    fn model_id(&self) -> &str {
+        "fake:panic-query"
+    }
+    fn is_remote(&self) -> bool {
+        false
+    }
+    fn embed_documents(
+        &self,
+        _texts: &[String],
+        _on_progress: Option<EmbedProgress<'_>>,
+    ) -> Result<Vec<Vec<f32>>> {
+        unreachable!("not used")
+    }
+    fn embed_query(&self, _text: &str) -> Result<Vec<f32>> {
+        Err(douyin_core::error::CoreError::Embedding(
+            "chunk_vectors 为空时不应调用向量查询".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn search_uses_fts5_without_invoking_embedder_when_vectors_empty() {
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let file = dir.path().join("wang.jsonl");
+    fs::write(&file, sample_jsonl()).unwrap();
+    import_paths(&[file], &paths, None, false).unwrap();
+
+    let cfg = AppConfig::default();
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(emb),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 清空 chunk_vectors，模拟仅完成 FTS5 关键词索引、尚未完成向量化的分阶段可用状态
+    let conn = db::connect(&paths).unwrap();
+    VectorStore::new(&conn).clear().unwrap();
+
+    let hits = search(
+        &conn,
+        &PanicQueryEmbedder,
+        "香山爬山",
+        &cfg.retrieval,
+        None,
+        None,
+        None,
+        Some(5),
+        None,
+    )
+    .unwrap();
+    assert!(!hits.is_empty());
+    assert!(hits.iter().any(|h| h.text.contains("香山")));
+}

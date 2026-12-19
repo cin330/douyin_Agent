@@ -5,7 +5,6 @@ use crate::state::AppState;
 use douyin_core::build::{build as core_build, BuildOptions, ProgressCallback};
 use douyin_core::collector;
 use douyin_core::config::{AppConfig, Paths};
-use douyin_core::db;
 use douyin_core::embedder::Embedder;
 use douyin_core::error::CoreError;
 use douyin_core::loader::import_paths;
@@ -33,23 +32,26 @@ pub async fn login_impl(state: &AppState, cookie: Option<String>) -> Result<(), 
     )
     .await
     .map_err(|e| e.to_user_message())?;
-    if let Some(fatal) = out.fatal_hint {
-        return Err(fatal);
-    }
-    if out.exit_code != 0 {
+    if out.fatal_hint.is_some() || out.exit_code != 0 {
         return Err(out.failure_message(&format!("扫码登录未完成（退出码 {}）", out.exit_code)));
     }
     Ok(())
 }
 
-fn merge_with_db_conversations(
-    state: &AppState,
-    primary: Vec<collector::CollectorConversation>,
-) -> Vec<ContactDto> {
+pub async fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
+    let items = if collector::has_browser_profile(&state.paths)
+        || std::env::var_os("DOUYIN_COLLECTOR_PYTHON").is_some()
+    {
+        collector::refresh_conversations(&state.paths, None)
+            .await
+            .map_err(|e| e.to_user_message())?
+    } else {
+        collector::cached_conversations(&state.paths)
+    };
+
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-
-    for c in primary {
+    for c in items {
         if seen.insert(c.name.clone()) {
             out.push(ContactDto {
                 id: c.id,
@@ -57,43 +59,7 @@ fn merge_with_db_conversations(
             });
         }
     }
-
-    if let Ok(Some(conn)) = db::open_readonly(&state.paths) {
-        if db::table_exists(&conn, "conversations").unwrap_or(false) {
-            if let Ok(mut stmt) =
-                conn.prepare("SELECT id, name FROM conversations ORDER BY msg_count DESC")
-            {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok(ContactDto {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                    })
-                }) {
-                    for c in rows.flatten() {
-                        if seen.insert(c.name.clone()) {
-                            out.push(c);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 仅合并本地缓存（`conversations.json`）与 SQLite 已导入会话（不触发外部采集进程）。
-pub fn list_cached_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
-    let cached = collector::cached_conversations(&state.paths);
-    Ok(merge_with_db_conversations(state, cached))
-}
-
-/// 主动调用采集器 `worker.py list --out` 拉取实时抖音会话列表，并与本地库去重合并。
-/// 失败时返回明确中文错误，前端保持原有列表不丢失并提示重试。
-pub async fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
-    let fresh = collector::refresh_conversations(&state.paths, None)
-        .await
-        .map_err(|e| e.to_user_message())?;
-    Ok(merge_with_db_conversations(state, fresh))
+    Ok(out)
 }
 
 type EmitFn = Arc<Mutex<Box<dyn FnMut(TaskProgressEvent) + Send>>>;
@@ -283,9 +249,13 @@ async fn execute_task(
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| id.clone())
                 })
+                .filter(|s| !s.trim().is_empty())
                 .collect();
+            if names.is_empty() {
+                return Err(CoreError::Collector("请至少选择一个要同步的会话".to_string()));
+            }
 
-            // 1. 先执行 extract 拉取抖音消息到本地采集库
+            // 1. 采集（extract）：拉取指定会话到本地采集器 chat.db（支持取消时优雅合并旧消息）
             let extract_args = collector::build_extract_args(&names, incremental);
             let extract_out = collector::run_worker(
                 &paths,
@@ -297,22 +267,22 @@ async fn execute_task(
             .await?;
             let latest_hint = extract_out.hints.last().cloned();
 
-            if let Some(fatal) = extract_out.fatal_hint.clone() {
-                return Err(CoreError::Collector(fatal));
-            }
-            if extract_out.exit_code != 0 {
+            if extract_out.fatal_hint.is_some() || extract_out.exit_code != 0 {
                 return Err(CoreError::Collector(extract_out.failure_message(
                     &format!("采集子进程异常退出（退出码 {}）", extract_out.exit_code),
                 )));
             }
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
 
-            // 2. 再执行 export 导出 ChatLab JSONL 到 raw_jsonl/
+            // 2. 导出（export）：将已采集会话转为 ChatLab v0.0.2 JSONL
             push_progress(
                 &emit,
                 &tid,
                 "running",
-                "正在导出 ChatLab 聊天记录…",
-                42.0,
+                "正在导出采集到的聊天记录…",
+                40.0,
                 latest_hint.clone(),
                 Some("importing"),
             );
@@ -325,14 +295,19 @@ async fn execute_task(
                 |_| {},
             )
             .await?;
-            if let Some(fatal) = export_out.fatal_hint.clone() {
-                return Err(CoreError::Collector(fatal));
-            }
-            if export_out.exit_code != 0 {
+            if export_out.fatal_hint.is_some() || export_out.exit_code != 0 {
                 return Err(CoreError::Collector(export_out.failure_message(
                     &format!("导出聊天记录失败（退出码 {}）", export_out.exit_code),
                 )));
             }
+            let exported_files: Vec<PathBuf> = export_out
+                .events
+                .iter()
+                .filter(|evt| evt.get("event").and_then(|v| v.as_str()) == Some("exported"))
+                .filter_map(|evt| evt.get("file").and_then(|v| v.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
 
             push_progress(
                 &emit,
@@ -343,8 +318,17 @@ async fn execute_task(
                 export_out.hints.last().cloned().or(latest_hint),
                 Some("importing"),
             );
-            let raw_dir = paths.raw_jsonl();
-            let _ = import_paths(&[raw_dir], &paths, Some(&cfg), false)?;
+            let import_targets = if exported_files.is_empty() {
+                vec![paths.raw_jsonl()]
+            } else {
+                exported_files
+            };
+            let (reports, _) = import_paths(&import_targets, &paths, Some(&cfg), false)?;
+            if let Some(err) = reports.iter().find_map(|r| r.error.clone()) {
+                if reports.iter().all(|r| r.error.is_some()) {
+                    return Err(CoreError::Import(err));
+                }
+            }
             push_progress(
                 &emit,
                 &tid,
@@ -479,7 +463,7 @@ where
     let tid = task_id.clone();
     let emit_fn: EmitFn = Arc::new(Mutex::new(Box::new(emit)));
 
-    tokio::spawn(async move {
+    crate::commands::spawn_bg(async move {
         let is_indexing = !matches!(req, TaskStartRequestDto::Profile);
         let result = execute_task(
             req,
@@ -564,13 +548,12 @@ pub async fn choose_files(app: tauri::AppHandle) -> Result<Vec<String>, String> 
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn start_task(
+pub async fn start_task(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     req: TaskStartRequestDto,
     on_progress: tauri::ipc::Channel<TaskProgressEvent>,
 ) -> Result<String, String> {
-    use tauri_plugin_notification::NotificationExt;
     let task_label = match &req {
         TaskStartRequestDto::Sync { .. } => "记忆同步与建库",
         TaskStartRequestDto::Import { .. } => "文件导入与建库",
@@ -579,24 +562,16 @@ pub fn start_task(
     };
     spawn_task(&state, req, move |ev| {
         if ev.status == "done" {
-            let _ = app
-                .notification()
-                .builder()
-                .title(format!("栖语 · {}已完成", task_label))
-                .body("可回到记忆空间查看最新结果。")
-                .show();
+            let title = format!("栖语 · {}已完成", task_label);
+            crate::notify_safe(&app, &title, "可回到记忆空间查看最新结果。");
         } else if ev.status == "error" {
+            let title = format!("栖语 · {}未完成", task_label);
             let reason = ev
                 .hint
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("请打开主窗口查看详细提示并重试。");
-            let _ = app
-                .notification()
-                .builder()
-                .title(format!("栖语 · {}未完成", task_label))
-                .body(reason)
-                .show();
+            crate::notify_safe(&app, &title, reason);
         }
         let _ = on_progress.send(ev);
     })

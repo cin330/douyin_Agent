@@ -118,14 +118,16 @@
 
 ## 6. 产物组成、打包验证与 CI/CD 状态
 
-### 6.1 已实测组件体积（Linux 构建与打包演练）
+### 6.1 已实测组件体积（Windows NSIS 正式构建 + Linux 对比）
 
 | 组件 | 实测体积 | 校验状态 |
 |---|---|---|
-| Rust 核心 CLI（`douyin-agent-rs`，Linux Release，已移除冗余 `candle-nn`/`candle-transformers`） | **`19.70 MB`**（`20,658,176 bytes`） | ✅ 编译 0 警告，20/20 测试通过 |
-| 预置 Candle 本地模型（`BAAI/bge-small-zh-v1.5` FP32 `safetensors` + `tokenizer.json` + `config.json`） | **`91.81 MB`** | ✅ `prepare_candle_model.py` 校验通过 |
-| 精简 Python 采集 Sidecar（`scripts/build_collector_sidecar.py`） | 代码树 **`0.24 MB`** + 精简虚拟环境（13 个依赖，零 `streamlit/numpy/onnx/jieba/openai`）**`271.14 MB`** = **`271.41 MB`**（未压缩） | ✅ Linux 实装构建 + `worker.py --help` 冒烟通过（`smoke_ok: true`） |
-| Windows Tauri NSIS 离线安装包（LZMA/Zstd 压缩）与 `--portable` 独立 Python Sidecar | 待 GitHub Actions `windows-latest` / Windows 实机出包 | ⏳ 见第 7 节 |
+| Windows Tauri 桌面主程序（`douyin-agent-desktop.exe`，Release） | **`25.39 MB`** | ✅ Run `49791976448` 出包，Windows 11 中文+空格路径实测通过 |
+| Windows 独立 CLI（`douyin-agent-rs-windows-x86_64.exe`，Release） | **`14.75 MB`**（`15,464,960 bytes`） | ✅ Windows 11 本机 Python↔Rust 100% 黄金对拍通过 |
+| Linux 核心 CLI（`douyin-agent-rs`，Linux Release） | **`19.70 MB`**（`20,658,176 bytes`） | ✅ 编译 0 警告，CI 测试全通过 |
+| 预置 Candle 本地模型（`BAAI/bge-small-zh-v1.5` FP32 `safetensors` + `tokenizer.json` + `config.json`） | **`91.81 MB`** | ✅ 已完整内嵌至安装包 `models/candle/`，离线校验通过 |
+| 精简便携 Python 采集 Sidecar（Windows `--portable`，独立 Python 3.12.14 + 13 包） | 安装后未压缩 **`168.44 MB`**（独立构建 `167.12 MB`，ZIP `61.17 MB`；Linux venv `271.41 MB`） | ✅ 中文+空格安装目录内隔离冒烟通过（`SIDECAR_SMOKE_OK`） |
+| **Windows Tauri v2 NSIS 离线安装包（`抖音记忆助手_0.2.0_x64-setup.exe`）** | **`91.95 MB`**（`96,417,000 bytes`；安装后目录总占用 `285.74 MB`） | ✅ 较旧版 ~230 MB 降低 **60%**；安装/单实例/只读升级/卸载保留 `data/` 全通过 |
 
 ### 6.2 自动化质量门禁与 GitHub Actions 工作流
 
@@ -145,10 +147,11 @@
 
 ---
 
-## 7. 待 Windows / 桌面真机验证项
+## 7. Windows 11 实机验收结果与剩余手工复验项
 
-由于本机为 Fedora Linux 44（未安装 `webkit2gtk-4.1-devel` 系统开发头文件，且非 Windows 环境），以下项目需在 GitHub Actions `windows-latest` 或 Windows 10/11 洁净虚拟机中完成最终验收：
+已在 Windows 11 x64 实机上使用 GitHub Actions Run `49791976448`（提交 `a5c290e`）产出的 `抖音记忆助手_0.2.0_x64-setup.exe` 与 `douyin-agent-rs-windows-x86_64.exe` 完成自动化实机验证：
 
-1. **Tauri `desktop` 特性与 NSIS 真实出包**：通过 `release.yml` 或本地 Windows `tauri build --bundles nsis` 验证 `tauri-plugin-single-instance`、`tauri-plugin-notification`、系统托盘、`hooks.nsh`（卸载保留 `data/`）及 `--portable` 独立 Python 采集 Sidecar 的压缩后真实安装包体积。
-2. **Windows 桌面冷启动与空闲内存**：实测 WebView2 冷启动到首屏可操作时间（目标 `< 0.5 s`）及主窗口空闲驻留内存。
-3. **Windows 10/11 洁净虚拟机全链路验收**：含中文与空格路径安装、无黑框、无 VC++ DLL 缺失、旧版 `data/` 原地升级零重建、重复启动唤醒单实例、采集中途取消不丢历史、后台任务运行时关窗最小化到托盘、卸载后 `data/` 完整保留。
+1. ✅ **Tauri `desktop` 特性与 NSIS 真实出包**：双平台 CI（Run `49791977530`）5/5 全绿；NSIS 离线安装包实测 **`91.95 MB`**，安装至含中文与空格路径后嵌套目录（`prompts/skills/`、`models/candle/`、`collector-sidecar/python/`）完整保留，便携 Sidecar 隔离冒烟通过。
+2. ✅ **Windows 桌面冷启动与空闲内存**：主程序首次冷启动至主窗口句柄就绪 **`1,038 ms`**（无黑框、无 VC++ DLL 缺失报错），主进程空闲工作集 **`87.82 MB`**；重复启动二次实例自动退出并唤醒单实例（`SINGLE_INSTANCE_OK=True`）。
+3. ✅ **旧库只读与卸载保留数据**：对虚构 WAL 旧库首次打开后内容 SHA-256 哈希 **0 变化**、`config.yaml` 自定义未知字段保留完好；执行 NSIS `uninstall.exe /S` 卸载后 `<安装目录>\data\` 完整保留。
+4. ⏳ **剩余需人工操作复验项**：无 WebView2 运行时的洁净虚拟机联网引导测试，以及真实/虚构环境下的 UI 交互目视复验（扫码登录、后台任务关窗最小化到托盘与 Windows 系统通知）。

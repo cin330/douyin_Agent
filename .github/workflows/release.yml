@@ -65,9 +65,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/resources/models | Out-Null
           Set-Content -Path src-tauri/resources/models/README.txt -Value "Lite installer: local embedding model downloads on demand." -Encoding UTF8
 
-      - name: 构建精简版 Python 采集 Sidecar（独立可搬家 Python 3.12）
+      - name: 构建精简版 Python 采集 Sidecar（独立可搬家 Python 3.12 + 完整运行库校验）
+        shell: pwsh
         run: |
           uv run python scripts/build_collector_sidecar.py --out src-tauri/resources/collector-sidecar --portable
+          foreach ($f in @('python.exe','python312.dll','python3.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            if (-not (Test-Path "src-tauri/resources/collector-sidecar/python/$f")) {
+              throw "Missing required sidecar runtime: $f"
+            }
+          }
 
       - name: 构建并检查 Vue 3 前端
         run: |
@@ -97,12 +103,69 @@ jobs:
           releaseDraft: false
           prerelease: false
 
+      - name: 统计各组件与安装包体积
+        shell: pwsh
+        run: |
+          function SizeMB($path) {
+            if (-not (Test-Path $path)) { return 0.0 }
+            $item = Get-Item $path
+            if (-not $item.PSIsContainer) { return [math]::Round($item.Length / 1MB, 2) }
+            $sum = (Get-ChildItem -Path $path -Recurse -File | Measure-Object Length -Sum).Sum
+            return [math]::Round(($sum ?? 0) / 1MB, 2)
+          }
+          $mainExe = Get-ChildItem -Path src-tauri/target/release -Filter "*.exe" -File | Sort-Object Length -Descending | Select-Object -First 1
+          $nsisExe = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe" -File | Select-Object -First 1
+          if (-not $nsisExe) { throw "未找到 NSIS 安装包" }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $build = $env:GITHUB_SHA.Substring(0, 7)
+            $name = ($nsisExe.BaseName -replace '-setup$', '') + "-$build-setup.exe"
+            $nsisExe = Rename-Item -LiteralPath $nsisExe.FullName -NewName $name -PassThru
+          }
+          $mainMb = if ($mainExe) { [math]::Round($mainExe.Length / 1MB, 2) } else { 0.0 }
+          $modelMb = SizeMB "src-tauri/resources/models"
+          $sidecarMb = SizeMB "src-tauri/resources/collector-sidecar"
+          $nsisMb = if ($nsisExe) { [math]::Round($nsisExe.Length / 1MB, 2) } else { 0.0 }
+          $lines = @(
+            "### Windows Tauri v2 NSIS 构建体积实测",
+            "| 组件 | 体积 |",
+            "| --- | --- |",
+            "| 主程序 ($($mainExe.Name)) | $mainMb MB |",
+            "| 预置 Candle 模型 | $modelMb MB |",
+            "| 精简采集 Sidecar（未压缩） | $sidecarMb MB |",
+            "| Windows NSIS 安装包 ($($nsisExe.Name)) | $nsisMb MB |"
+          )
+          $lines | ForEach-Object { Write-Host $_ }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
       - name: 上传 NSIS 安装包产物
         uses: actions/upload-artifact@v4
         with:
           name: 栖语-Tauri-NSIS-${{ inputs.installer_flavor || 'standard' }}
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      - name: 构建独立 douyin-cli（不打进桌面安装包，单独发布）
+        shell: pwsh
+        run: |
+          cargo build --release -p douyin-cli --manifest-path src-tauri/Cargo.toml
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item src-tauri/target/release/douyin-agent-rs.exe dist/douyin-agent-rs-windows-x86_64.exe -Force
+          $cliMb = [math]::Round((Get-Item dist/douyin-agent-rs-windows-x86_64.exe).Length / 1MB, 2)
+          "| 独立 CLI (douyin-agent-rs-windows-x86_64.exe) | $cliMb MB |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: 上传独立 CLI 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: DouyinAgent-CLI-Windows
+          path: dist/douyin-agent-rs-windows-x86_64.exe
+          if-no-files-found: error
+
+      - name: 将独立 CLI 附带到 GitHub Release（仅打标签时）
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" dist/douyin-agent-rs-windows-x86_64.exe --clobber
 
   legacy-windows-installer:
     name: 旧版 Python + Inno Setup 回退安装包（可选）

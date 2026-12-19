@@ -125,6 +125,10 @@ def run_eval(
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="检索质量评测（Hit@K / Recall@K / MRR）")
     parser.add_argument("--k", type=int, default=8, help="评测截断名次，默认 8（Recall@8）")
     parser.add_argument("--file", type=Path, default=None, help="评测题目 YAML 路径")

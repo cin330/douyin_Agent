@@ -509,6 +509,10 @@ def bench_rust_candle(
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="Candle 向量兼容性、检索质量与多规模性能基准工具")
     parser.add_argument(
         "--rust-bin",

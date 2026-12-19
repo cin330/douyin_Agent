@@ -21,14 +21,14 @@
 
 ## 2. 当前进度快照与待拍板项
 
-### 当前状态（截至 2026-12-16 18:25）
-- **Vue 前端（`frontend/`）**：已完成 Vite + Vue 3 + TS + Pinia 骨架、[bridge.ts](frontend/src/api/bridge.ts)、[types.ts](frontend/src/api/types.ts)、[demo.ts](frontend/src/api/demo.ts)、9 个业务组件与 4 大主页面（`SetupView` / `SyncView` / `MemoryView` / `ChatView`），通过 `type-check`、`test:unit`（28/28）与 `build`。
-- **Rust 后端（`src-tauri/`）**：已完成 `douyin-core`（22 个核心模块 + `keyring` 密钥托管 + `FastCandleBert` CPU 优化）、`douyin-cli`（含 `parity-prep`、压测协议 `embed --bench` 与 `search --bench-runs`）及 Tauri v2 桌面壳（20 个 IPC 命令、单实例、系统通知、托盘、图标与 NSIS 打包配置）；`--no-default-features` 20/20 测试通过、0 警告。
-- **跨端测试、评测与发布（泳道 C）**：已完成 Python↔Rust 100% 黄金对拍、Candle `64 / 512 / 3900` 块 × `uniform / mixed` 共 6 组多规模压测（3,900 块 `mixed` 达 **194.86 块/s**，反超 Python ONNX）、25 题 Recall@8/MRR 质量回归（0% 下降）、1 万/3 万条消息与 3,906 块混合检索压测、精简 Sidecar 实装冒烟、CI/Release/Benchmark 工作流升级以及 [docs/performance-report.md](docs/performance-report.md) 留档。
+### 当前状态（截至 2026-12-16 21:50）
+- **Vue 前端（`frontend/`）**：已完成 Vite + Vue 3 + TS + Pinia 骨架、[bridge.ts](frontend/src/api/bridge.ts)、[types.ts](frontend/src/api/types.ts)、[demo.ts](frontend/src/api/demo.ts)、9 个业务组件与 4 大主页面（`SetupView` / `SyncView` / `MemoryView` / `ChatView`），通过 Windows + Linux `type-check`、`test:unit`（30/30）与 `build`。
+- **Rust 后端（`src-tauri/`）**：已完成 `douyin-core`（22 个核心模块 + `keyring` 密钥托管 + `FastCandleBert` CPU 优化）、`douyin-cli`（独立发布 `douyin-agent-rs-windows-x86_64.exe` `14.75 MB`）及 Tauri v2 桌面壳（20 个 IPC 命令、单实例、系统通知、托盘、图标与 NSIS 打包配置）；Ubuntu + Windows 双平台 `desktop` 特性测试与跨语言对拍全绿。
+- **跨端测试、打包与 Windows 实机验收（泳道 C）**：GitHub Actions CI（Run `49791977530`）5/5 全绿，Windows NSIS 安装包工作流（Run `49791976448`）已产出 **`抖音记忆助手_0.2.0_x64-setup.exe`（`91.95 MB`）** 与独立 CLI（`14.75 MB`）；已在本机 Windows 11 完成含中文与空格路径安装、离线便携 Sidecar 隔离冒烟、真机冷启动（`1,038 ms`）/ 空闲内存（`87.82 MB`）、单实例防多开、旧版 WAL 库只读哈希 0 变化与卸载保留 `data/` 实测通过；详见 [docs/performance-report.md](docs/performance-report.md) 与 [docs/windows-tauri-acceptance.md](docs/windows-tauri-acceptance.md)。
 
-### 待人工拍板事项
-- [ ] **Vue UI 样式与组件库策略**：当前 [frontend/package.json](frontend/package.json) 未引入 Tailwind 或第三方 UI 组件库（仅装了 `@lucide/vue`、`echarts`、`marked`、`dompurify`）。需确认保持纯 CSS 自写，还是指定 Tailwind + shadcn-vue / Naive UI 等。
-- [ ] **Rust CLI（`douyin-cli`）发布形式**：确认是否随 `douyin-core` 同步提供命令行二进制（替代 Python Typer CLI，并作为自动化对拍测试入口）。
+### 已拍板与待拍板事项
+- [x] **Vue UI 样式与组件库策略**：已锁定为 **Tailwind CSS + shadcn-vue（Reka UI）**（按需轻量引入，保留现有浅粉/深黑设计语言与产物体积优势）。
+- [x] **Rust CLI（`douyin-cli`）发布形式**：已锁定为 **不打进桌面安装包，仅在 GitHub Releases 单独附带 CLI 二进制（`douyin-agent-rs-windows-x86_64.exe`）并作为 CI 对拍入口**。
 - [ ] **Stage 4 采集器最终选型**：待 Stage 4 WebView2 Spike 验证结果出来后再确认是否移除 Python / Playwright。
 
 ---
@@ -73,8 +73,8 @@
 - [x] 用 **Candle** 跑通 `BAAI/bge-small-zh-v1.5` 的文档与查询双路径向量化，核对分词器、查询前缀、截断、池化与 L2 归一化，并完成 `FastCandleBert` + `gemm` + `rayon` CPU 加速。
 
 **Vue 前端智能体**
-- [ ] 完善 `bridge.ts` 对桌面 IPC 与 demo 模式的隔离逻辑，跑通概览信息展示界面。
-- [ ] 保持 `pnpm --dir frontend type-check` 与 `pnpm --dir frontend build` 通过。
+- [x] 完善 `bridge.ts` 对桌面 IPC 与 demo 模式的隔离逻辑，跑通概览信息展示界面。
+- [x] 保持 `pnpm --dir frontend type-check` 与 `pnpm --dir frontend build` 通过（Windows + Ubuntu CI 均已通过，单测 30/30）。
 
 **跨端协调与验证**
 - [x] 新建纯虚构 ChatLab 样本生成器（[scripts/gen_fake_data.py](scripts/gen_fake_data.py)），用旧版 Python 引擎在临时目录生成标准旧库 `app.db`（WAL 模式）、`config.yaml`、`my_profile.md`、`chat_history.json` 与 10 题评测集。
@@ -133,14 +133,15 @@
 ### Stage 3 · 打包分发、CI/CD 与 Windows 洁净环境验收
 
 **跨端协调、打包与发布**
-- [x] **精简采集 Sidecar 打包清单与脚本**：经全量 AST 审计确认仅依赖 `playwright`、`httpx`、`cryptography`、`certifi`、`truststore`，已建立 [installer/collector-sidecar-requirements.txt](installer/collector-sidecar-requirements.txt) 与 [scripts/build_collector_sidecar.py](scripts/build_collector_sidecar.py)；Linux 实装构建 + 冒烟通过（代码 `0.24 MB` + 精简 venv `271.14 MB` = `271.41 MB`，`smoke_ok: true`），待 Windows `--portable` 打包验收。
-- [x] **Tauri NSIS 安装包配置与资源编排**：已配置 `src-tauri/tauri.conf.json`（图标、`prompts/` + Candle 模型 + 精简采集 Sidecar 打包资源、WebView2 静默引导、NSIS `hooks.nsh` 卸载保留 `data/`），并升级 [scripts/build_collector_sidecar.py](scripts/build_collector_sidecar.py) 支持 `--portable` 可搬家独立 Python 3.12 打包（避免 Windows `.venv` 绝对路径失效）。
-- [x] **升级 GitHub Actions**：已更新 [.github/workflows/ci.yml](.github/workflows/ci.yml)、[.github/workflows/release.yml](.github/workflows/release.yml)（自动构建 Tauri v2 NSIS Windows 离线安装包、统计各组件体积并发布到 Releases，保留 `build_legacy_python` 手动回退选项）及手动压测工作流 [.github/workflows/benchmark.yml](.github/workflows/benchmark.yml)。
-- [x] **体积与性能实测记录**：已完成多规模压测、Candle 6 组压测、25 题质量回归与单次混合检索延迟实测，详见 [docs/performance-report.md](docs/performance-report.md)（Windows NSIS 压缩后体积与 WebView2 冷启动待 Windows 实机补齐）。
-- [ ] **Windows 10/11 洁净虚拟机全链路验收**（对照 [docs/windows.md](docs/windows.md)）：
-  - 含中文和空格路径安装、无黑框启动、无 VC++ DLL 缺失报错；
-  - 旧版原地升级（不丢数据、不强行重算）；
-  - 重复启动防多开、完整新手流程（含采集中途取消不丢历史）、卸载后 `data/` 完好保留。
+- [x] **精简采集 Sidecar 打包清单与脚本**：经全量 AST 审计确认仅依赖 `playwright`、`httpx`、`cryptography`、`certifi`、`truststore`，已建立 [installer/collector-sidecar-requirements.txt](installer/collector-sidecar-requirements.txt) 与 [scripts/build_collector_sidecar.py](scripts/build_collector_sidecar.py)；Linux venv 实测 `271.41 MB`，Windows `--portable` 实测未压缩 **`167.12–168.44 MB`**（ZIP `61.17 MB`，中文空格路径搬家 + 隔离冒烟 `smoke_ok: true`）。
+- [x] **Tauri NSIS 安装包配置与资源编排**：已配置 `src-tauri/tauri.conf.json`（图标、`prompts/` + Candle 模型 + 精简采集 Sidecar 目录递归映射、WebView2 静默引导、NSIS `hooks.nsh` 卸载保留 `data/`），已由 Run `49791976448` 实测出包 **`91.95 MB`**。
+- [x] **升级 GitHub Actions**：已更新 [.github/workflows/ci.yml](.github/workflows/ci.yml)（Ubuntu + Windows 5/5 全绿）、[.github/workflows/release.yml](.github/workflows/release.yml)（自动构建 Tauri v2 NSIS 安装包、输出组件体积并独立构建 `douyin-cli`）及 [.github/workflows/benchmark.yml](.github/workflows/benchmark.yml)。
+- [x] **体积与性能实测记录**：已完成 Linux 多规模压测、Candle 6 组压测、25 题质量回归、混合检索延迟，以及 Windows 11 真实 NSIS 安装包体积、桌面冷启动与空闲内存实测，详见 [docs/performance-report.md](docs/performance-report.md)。
+- [ ] **Windows 10/11 洁净虚拟机全链路验收**（对照 [docs/windows-tauri-acceptance.md](docs/windows-tauri-acceptance.md) 与 [scripts/verify_windows_install.ps1](scripts/verify_windows_install.ps1)）：
+  - [x] 含中文和空格路径静默安装、无黑框启动、无 VC++ DLL 缺失报错、安装目录内便携 Sidecar 隔离冒烟；
+  - [x] 旧版 WAL 虚构库只读打开（内容 SHA-256 哈希 0 变化、`config.yaml` 未知字段保留）；
+  - [x] 重复启动单实例防多开（`SINGLE_INSTANCE_OK=True`）、卸载后 `data/` 完好保留（`VerifyUninstall` 通过）；
+  - [ ] 洁净无 WebView2 虚拟机验证联网引导与人工目视交互全链路（扫码/真实账号同步、托盘最小化、系统通知与 UI 操作复验）。
 - [x] **自动化隐私红线扫描脚本（[scripts/privacy_check.py](scripts/privacy_check.py)）**：已建立并完成当前仓库扫描通过（发布前需再次执行复核）。
 
 > **Stage 3 通过条件**：干净 Windows 环境离线安装 → 完整业务闭环 → 卸载保留数据全部通过，CI 全绿，性能与体积基准留档。
@@ -184,12 +185,12 @@ pnpm --dir frontend build
 
 | 指标 | 目标 / 预期 | 实测结果（标注机器/构建模式/样本规模，详见 [docs/performance-report.md](docs/performance-report.md)） |
 |---|---|---|
-| 主程序体积（含 Tauri + Rust） | — | `douyin-agent-rs`（Linux Release CLI，纯 Rust `candle-core` + `gemm` + SQLite + `jieba-rs`）：**`19.70 MB`**（已移除冗余 `candle-nn`/`candle-transformers`）；Windows Tauri 桌面端待测 |
+| 主程序体积（含 Tauri + Rust） | — | - Windows Tauri 桌面端（`douyin-agent-desktop.exe`，Release）：**`25.39 MB`**<br>- Windows 独立 CLI（`douyin-agent-rs-windows-x86_64.exe`，Release）：**`14.75 MB`**<br>- Linux Release CLI（`douyin-agent-rs`）：**`19.70 MB`** |
 | Candle 模型体积 | — | `BAAI/bge-small-zh-v1.5` FP32 实测 `91.81 MB`（`model.safetensors` `91.39 MB` + `tokenizer.json` `0.42 MB` + `config.json`）；量化版待评估 |
-| 精简采集 Sidecar 体积 | — | Linux 实装构建实测：代码树 `0.24 MB` + 精简 venv（13 包）`271.14 MB` = **`271.41 MB`**（未压缩，`smoke_ok: true`）；Windows `--portable` 压缩体积待 CI 实测 |
-| 完整 Windows 安装包大小 | 显著低于旧版 ~230 MB（Stage 4 后目标 ~30–40 MB） | 待 Windows NSIS 出包实测 |
-| 冷启动到首屏可操作 | `< 0.5 s` | 待 Windows Tauri 桌面端实测（注：Candle 模型冷加载实测 `171–193 ms`） |
-| 空闲 / 建库峰值内存 | 显著低于旧版 ~200 MB / ~700 MB | **Linux x86_64（i9-13900HX）CLI 实测**：<br>- 3,906 块混合检索进程峰值 RSS：`293.8 MB`（Python `294.4 MB`）<br>- 3,900 块 12 线程向量化压测峰值 RSS：Rust `795.5 MB`（`mixed`）/ `851.8 MB`（`uniform`），Python ONNX `794.2 MB` / `517.9 MB`<br>- Tauri 桌面空闲内存待 Windows 实测 |
+| 精简采集 Sidecar 体积 | — | - Windows `--portable`（独立 Python 3.12.14 + 13 包）：安装后未压缩 **`167.12–168.44 MB`**，ZIP 压缩 **`61.17 MB`**（中文+空格路径隔离冒烟 `smoke_ok: true`）<br>- Linux 精简 venv：`271.41 MB`（未压缩，`smoke_ok: true`） |
+| 完整 Windows 安装包大小 | 显著低于旧版 ~230 MB（Stage 4 后目标 ~30–40 MB） | **Windows 11 x64 NSIS 实测**：`抖音记忆助手_0.2.0_x64-setup.exe` = **`91.95 MB`**（`96,417,000 bytes`，含预置 Candle 模型与便携采集 Sidecar，较旧版降低 **60%**；安装后目录总占用 `285.74 MB`） |
+| 冷启动到首屏可操作 | `< 0.5 s`（目标） | **Windows 11 x64 安装版实测**：首次冷启动至主窗口句柄就绪 **`1,038 ms`**（`1.04 s`，含 WebView2 首次冷初始化；Candle 模型按需懒加载 `171–193 ms`） |
+| 空闲 / 建库峰值内存 | 显著低于旧版 ~200 MB / ~700 MB | - **Windows 11 x64 Tauri 桌面主进程空闲工作集实测**：**`87.82 MB`**（较旧版 Streamlit ~200 MB 降低 > 55%）<br>- **Linux x86_64（i9-13900HX）CLI 实测**：3,906 块混合检索峰值 RSS `293.8 MB`；3,900 块 12 线程向量化压测峰值 RSS `795.5 MB`（`mixed`）/ `851.8 MB`（`uniform`） |
 | 1 万 / 3 万条消息导入 + 统计耗时 | — | **Linux x86_64 32T（Python 3.12.16 vs Rust Release）**：<br>- **10,021 条 / 3,340 块**：导入 `186.7 → 148.6 ms`（**1.26×**）；切块 `130.8 → 74.7 ms`（**1.75×**）；全量统计 `1,190.4 → 76.7 ms`（**15.53×**）<br>- **30,021 条 / 10,006 块**：导入 `551.4 → 338.9 ms`（**1.63×**）；切块 `383.3 → 104.9 ms`（**3.65×**）；全量统计 `2,324.5 → 228.9 ms`（**10.16×**） |
 | 约 3,900 聊天块本地向量化耗时 | 合格 `≤ 78 s`（`≥ 50 块/s`）<br>理想 `≤ 39 s`（`≥ 100 块/s`） | **Linux x86_64（i9-13900HX），seed=`20261216`，`batch_size=16`，预热 2 轮 + 正式 5 轮中位数（含批量写 SQLite）**：<br>- `mixed 64`：Python `496.7 ms`（`128.9 块/s`）vs Rust **`763.7 ms`（`83.8 块/s`，RSS `383.8 MB`）**<br>- `mixed 512`：Python `2,857.5 ms`（`179.2 块/s`）vs Rust **`2,962.0 ms`（`172.9 块/s`，RSS `686.0 MB`）**<br>- **`mixed 3900`**：Python `20.85 s`（`187.1 块/s`）vs Rust **`20.01 s`（`194.9 块/s`，`padding_ratio=1.0019`，RSS `795.5 MB`）** ✅ 反超 Python<br>- **`uniform 3900`**：Python `22.62 s`（`172.4 块/s`）vs Rust **`21.20 s`（`183.9 块/s`，`padding_ratio=1.0000`，RSS `851.8 MB`）** ✅ 反超 Python<br>- **真实端到端 `douyin-agent-rs build`**（3,906 块含切块 + FTS5 + 向量化 + 分批提交）：**`29.19 s`** |
 | 统计页切换年份延迟 | `< 10 ms` | **同上环境 5 次均值**：1 万条 Python `352.9 ms` → Rust `46.2 ms`（**7.64×**）；3 万条 Python `942.2 ms` → Rust `125.3 ms`（**7.52×**；前端命中年份缓存后 `< 1 ms`） |

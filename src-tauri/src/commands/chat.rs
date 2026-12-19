@@ -9,9 +9,7 @@ use douyin_core::retriever::get_chunk_context as core_chunk_context;
 
 pub fn list_sessions_impl(state: &AppState) -> Result<Vec<ChatSession>, String> {
     let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
-    if let Err(e) = chatlog::migrate_legacy_chat_history(&conn, &state.paths) {
-        eprintln!("[chatlog] 跳过受损旧对话迁移（修复后重启将重试）：{}", e);
-    }
+    chatlog::migrate_legacy_chat_history(&conn, &state.paths).map_err(|e| e.to_user_message())?;
     chatlog::list_sessions(&conn).map_err(|e| e.to_user_message())
 }
 
@@ -72,32 +70,32 @@ where
         reply_in_style: req.reply_in_style,
     };
 
-    tokio::spawn(async move {
+    crate::commands::spawn_bg(async move {
         let mut terminated = false;
-        let res = {
-            let mut guarded_emit = |ev: StreamEvent| {
-                if matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error { .. }) {
-                    terminated = true;
-                }
-                emit(ev);
-            };
-            core_ask_stream(
-                &paths,
-                Some(&cfg),
-                params,
-                Some(embedder),
-                None,
-                Some(cancel),
-                &mut guarded_emit,
-            )
-            .await
-        };
-        if let Err(e) = res {
-            if !terminated {
-                emit(StreamEvent::Error {
-                    message: e.to_user_message(),
-                });
+        let mut safe_emit = |ev: StreamEvent| {
+            if terminated {
+                return;
             }
+            if matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error { .. }) {
+                terminated = true;
+            }
+            emit(ev);
+        };
+
+        let res = core_ask_stream(
+            &paths,
+            Some(&cfg),
+            params,
+            Some(embedder),
+            None,
+            Some(cancel),
+            &mut safe_emit,
+        )
+        .await;
+        if let Err(e) = res {
+            safe_emit(StreamEvent::Error {
+                message: e.to_user_message(),
+            });
         }
         tasks.finish(&tid);
     });
@@ -133,7 +131,7 @@ pub fn get_chunk_context(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn ask_stream(
+pub async fn ask_stream(
     state: tauri::State<'_, AppState>,
     req: AskRequestDto,
     on_event: tauri::ipc::Channel<StreamEvent>,

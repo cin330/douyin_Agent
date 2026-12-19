@@ -937,6 +937,10 @@ def build_legacy_data_dir(
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(description="生成纯虚构 ChatLab 测试样本与旧版数据目录")
     parser.add_argument("--out", type=Path, required=True, help="输出目录（建议使用临时目录，勿指向真实 data/）")
     parser.add_argument("--raw-only", action="store_true", help="仅生成 raw_jsonl/ 原始样本，不调用 Python 建库")
