@@ -1,6 +1,9 @@
 //! `douyin-core` 端到端离线集成测试（仅使用虚构 ChatLab 样本 + 模拟 Embedder + Wiremock 假大模型）。
 
-use douyin_core::agent::{ask_stream, cited_chunks, trim_history, AskParams, StreamEvent};
+use douyin_core::agent::{ask_stream, ask_stream_with_engines, cited_chunks, trim_history, AskParams, StreamEvent};
+use douyin_core::ai::reranker::ApiReranker;
+use douyin_core::ai::router::LlmRouter;
+use douyin_core::ai::usage::summarize_usage;
 use douyin_core::build::{build, BuildOptions};
 use douyin_core::chatlog::list_sessions;
 use douyin_core::config::{load_config, AppConfig, Paths};
@@ -10,7 +13,7 @@ use douyin_core::error::Result;
 use douyin_core::index::VectorStore;
 use douyin_core::llm::LlmClient;
 use douyin_core::loader::import_paths;
-use douyin_core::profiler::build_profile;
+use douyin_core::profiler::{build_profile, build_profile_with_router};
 use douyin_core::report;
 use douyin_core::retriever::{get_chunk_context, search};
 use douyin_core::stats::{compute as compute_stats, slot_messages, stats_card, StatsFilter};
@@ -515,4 +518,571 @@ async fn search_uses_fts5_without_invoking_embedder_when_vectors_empty() {
     .unwrap();
     assert!(!hits.is_empty());
     assert!(hits.iter().any(|h| h.text.contains("香山")));
+}
+
+fn second_contact_jsonl() -> String {
+    [
+        r#"{"_type":"header","meta":{"platform":"douyin","type":"private","name":"与小李的对话","convId":"c_li","ownerId":"u_me"}}"#,
+        r#"{"_type":"member","platformId":"u_me","accountName":"我"}"#,
+        r#"{"_type":"member","platformId":"u_li","accountName":"小李"}"#,
+        r#"{"_type":"message","platformMessageId":"l1","sender":"u_li","timestamp":1768000000,"type":0,"content":"周末去成都吃火锅不？"}"#,
+        r#"{"_type":"message","platformMessageId":"l2","sender":"u_me","timestamp":1768000060,"type":0,"content":"走起！你订好位子发我，火锅要鸳鸯锅哈哈哈"}"#,
+        r#"{"_type":"message","platformMessageId":"l3","sender":"u_li","timestamp":1768000120,"type":0,"content":"没问题，我新号 13912345678，到时候打这个"}"#,
+        r#"{"_type":"message","platformMessageId":"l4","sender":"u_me","timestamp":1768000180,"type":0,"content":"收到啦，周六见 [捂脸]"}"#,
+    ]
+    .join("\n")
+}
+
+struct ToolCallingResponder {
+    calls: AtomicUsize,
+}
+
+impl Respond for ToolCallingResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        if n == 0 {
+            assert!(
+                body.get("tools").and_then(|v| v.as_array()).is_some_and(|a| a.len() >= 5),
+                "首轮应携带本地 Agentic 工具定义"
+            );
+            let sys = body
+                .pointer("/messages/0/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert!(sys.contains("当前现实时间："), "system 应注入当前现实时间");
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_stats\",\"type\":\"function\",\"function\":{\"name\":\"get_contact_stats\",\"arguments\":\"{\\\"contacts\\\":[\\\"小李\\\"]}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_exact\",\"type\":\"function\",\"function\":{\"name\":\"search_exact_messages\",\"arguments\":\"{\\\"keyword\\\":\\\"火锅\\\",\\\"contacts\\\":[\\\"小李\\\"]}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"call_mem\",\"type\":\"function\",\"function\":{\"name\":\"search_memories\",\"arguments\":\"{\\\"query\\\":\\\"新号\\\",\\\"contacts\\\":[\\\"小李\\\"]}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse)
+        } else {
+            let msgs = body
+                .get("messages")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let tool_texts: String = msgs
+                .iter()
+                .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+                .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(tool_texts.contains("小李"), "工具结果应包含小李统计: {}", tool_texts);
+            assert!(tool_texts.contains("共精确命中 2 条"), "精确搜索应命中 2 条火锅: {}", tool_texts);
+            assert!(
+                !tool_texts.contains("13912345678"),
+                "工具返回结果必须经过脱敏，不能泄漏明文手机号: {}",
+                tool_texts
+            );
+            // 从工具结果里提取脱敏后的手机号占位符并带入最终回答，验证跨轮流式还原
+            let ph_start = tool_texts.find("[手机号").expect("工具结果应包含手机号脱敏占位符");
+            let ph_end = tool_texts[ph_start..].find(']').unwrap() + ph_start + 1;
+            let ph = &tool_texts[ph_start..ph_end];
+            let sse = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"你们提过2次火锅，小李新号是{}。\"}}}}]}}\n\n\
+                 data: [DONE]\n\n",
+                ph
+            );
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse)
+        }
+    }
+}
+
+#[tokio::test]
+async fn agentic_tool_calling_masks_outputs_updates_meta_and_restores_placeholders() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ToolCallingResponder {
+            calls: AtomicUsize::new(0),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let f1 = dir.path().join("wang.jsonl");
+    let f2 = dir.path().join("li.jsonl");
+    fs::write(&f1, sample_jsonl()).unwrap();
+    fs::write(&f2, second_contact_jsonl()).unwrap();
+    import_paths(&[f1, f2], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".to_string();
+    cfg.llm.model = "fake-agent".to_string();
+    cfg.privacy.masking = true;
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(emb.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let llm = Arc::new(LlmClient::new(cfg.llm.clone()));
+    let mut events = Vec::new();
+    let ans = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-tool".to_string(),
+            question: "先看看小王，再帮我查下小李提过几次火锅以及他的新号".to_string(),
+            contacts: Some(vec!["小王".to_string()]),
+            ..Default::default()
+        },
+        Some(emb),
+        Some(llm),
+        None,
+        |ev| events.push(ev),
+    )
+    .await
+    .unwrap();
+
+    assert!(ans.contains("13912345678"), "工具阶段新产生的占位符也应被流式还原: {}", ans);
+    let metas: Vec<usize> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            StreamEvent::Meta { sources, .. } => Some(sources.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        metas.len() >= 2 && *metas.last().unwrap() > metas[0],
+        "工具新增片段后应推送更新后的 Meta 事件: {:?}",
+        metas
+    );
+    assert!(matches!(events.last(), Some(StreamEvent::Done { .. })));
+}
+
+struct RejectToolsResponder {
+    calls: AtomicUsize,
+}
+
+impl Respond for RejectToolsResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        if n == 0 && body.get("tools").is_some() {
+            return ResponseTemplate::new(400).set_body_json(json!({
+                "error": { "message": "this model does not support tools" }
+            }));
+        }
+        assert!(body.get("tools").is_none(), "降级重试时不应再带 tools");
+        let sys = body
+            .pointer("/messages/0/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            sys.contains("当前聚焦对象的专属背景") && sys.contains("小王"),
+            "未手选联系人时应从问句自动识别小王并注入专属背景"
+        );
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"降级回答成功[1]。\"}}]}\n\ndata: [DONE]\n\n")
+    }
+}
+
+#[tokio::test]
+async fn agent_auto_downgrades_when_provider_rejects_tools_and_detects_contact() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(RejectToolsResponder {
+            calls: AtomicUsize::new(0),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let f1 = dir.path().join("wang.jsonl");
+    fs::write(&f1, sample_jsonl()).unwrap();
+    import_paths(&[f1], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".to_string();
+    cfg.llm.model = "legacy-no-tools".to_string();
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(emb.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let llm = Arc::new(LlmClient::new(cfg.llm.clone()));
+    let ans = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-downgrade".to_string(),
+            question: "我和小王上次约去哪里爬山？".to_string(),
+            contacts: None,
+            ..Default::default()
+        },
+        Some(emb),
+        Some(llm.clone()),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(ans, "降级回答成功[1]。");
+    assert!(!llm.supports_tools(), "400 降级后应缓存该客户端不支持 tools");
+}
+
+struct StylePromptInspector;
+impl Respond for StylePromptInspector {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let sys = body
+            .pointer("/messages/0/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(sys.contains("最近正在聊的上下文"), "语气回复应包含最近双人上下文: {}", sys);
+        assert!(sys.contains("对方：") && sys.contains("我回："), "语气回复应包含历史问答对: {}", sys);
+        assert!(sys.contains("关系背景"), "语气回复应包含关系背景: {}", sys);
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"1. （自然接话）走起，老地方见\"}}]}\n\ndata: [DONE]\n\n")
+    }
+}
+
+#[tokio::test]
+async fn style_reply_injects_recent_dialogue_pairs_and_always_emits_error_on_cancel() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(StylePromptInspector)
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let f2 = dir.path().join("li.jsonl");
+    fs::write(&f2, second_contact_jsonl()).unwrap();
+    import_paths(&[f2], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".to_string();
+    cfg.llm.model = "fake-style".to_string();
+
+    let emb = Arc::new(FakeEmbedder::new());
+    let llm = Arc::new(LlmClient::new(cfg.llm.clone()));
+
+    let ans = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-style".to_string(),
+            question: "今晚还吃火锅不？".to_string(),
+            contacts: Some(vec!["小李".to_string()]),
+            reply_in_style: true,
+            ..Default::default()
+        },
+        Some(emb.clone()),
+        Some(llm.clone()),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(ans.contains("走起"));
+
+    // 验证提前取消 / 前置异常时一定发出 StreamEvent::Error，不让前端卡死
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let mut err_events = Vec::new();
+    let res = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-cancel".to_string(),
+            question: "测试提前取消".to_string(),
+            ..Default::default()
+        },
+        Some(emb),
+        Some(llm),
+        Some(cancel),
+        |ev| err_events.push(ev),
+    )
+    .await;
+    assert!(res.is_err());
+    assert!(
+        matches!(err_events.last(), Some(StreamEvent::Error { .. })),
+        "前置异常必须推送 StreamEvent::Error: {:?}",
+        err_events
+    );
+}
+
+struct DualModelAuditResponder {
+    fast_calls: Arc<AtomicUsize>,
+    main_calls: Arc<AtomicUsize>,
+}
+
+impl Respond for DualModelAuditResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let model = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if model.starts_with("fast-") {
+            self.fast_calls.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.main_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let sys = body
+            .pointer("/messages/0/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if sys.contains("固定分类") || sys.contains("短视频内容分类") || sys.contains("固定主题") {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "{\"items\":[{\"i\":1,\"topic\":\"旅行户外\",\"tags\":[\"爬山\"]}]}" } }],
+                "usage": { "prompt_tokens": 120, "completion_tokens": 20, "total_tokens": 140 }
+            }))
+        } else if body.get("response_format").is_some() {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": format!("{{\"summary\":\"{} 提炼结果\"}}", model) } }],
+                "usage": { "prompt_tokens": 300, "completion_tokens": 60, "total_tokens": 360 }
+            }))
+        } else {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": format!("由 {} 生成的总结", model) } }],
+                "usage": { "prompt_tokens": 200, "completion_tokens": 80, "total_tokens": 280 }
+            }))
+        }
+    }
+}
+
+#[tokio::test]
+async fn dual_model_routing_and_profile_cache_versioning_work_end_to_end() {
+    let server = MockServer::start().await;
+    let fast_calls = Arc::new(AtomicUsize::new(0));
+    let main_calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(DualModelAuditResponder {
+            fast_calls: Arc::clone(&fast_calls),
+            main_calls: Arc::clone(&main_calls),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let file = dir.path().join("wang.jsonl");
+    fs::write(&file, sample_jsonl()).unwrap();
+    import_paths(&[file], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-main".into();
+    cfg.llm.model = "main-pro".into();
+    cfg.fast_llm.enabled = true;
+    cfg.fast_llm.model = "fast-v1".into();
+
+    let emb = Arc::new(FakeEmbedder::new());
+    let b = build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: true,
+            embedder: Some(emb),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(b.videos_classified, 1);
+    assert_eq!(fast_calls.load(Ordering::SeqCst), 1, "视频归类应走 Fast 模型");
+    assert_eq!(main_calls.load(Ordering::SeqCst), 0, "视频归类不应消耗 Main 模型");
+
+    let router_v1 = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let p1 = build_profile_with_router(&paths, Some(&cfg), router_v1, None, None)
+        .await
+        .unwrap();
+    assert_eq!(p1.windows_new, 1);
+    assert!(fast_calls.load(Ordering::SeqCst) >= 3, "Map+联系人摘要应走 Fast");
+    assert_eq!(main_calls.load(Ordering::SeqCst), 1, "总画像 Reduce 应走 Main");
+
+    // 同一 Fast 模型再次生成画像，窗口摘要应 100% 命中缓存
+    let router_v1_again = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let p2 = build_profile_with_router(&paths, Some(&cfg), router_v1_again, None, None)
+        .await
+        .unwrap();
+    assert_eq!(p2.windows_new, 0, "相同模型应命中缓存");
+
+    // 切换 Fast 模型后，模型版本标签改变，窗口摘要应重新用新模型提炼
+    cfg.fast_llm.model = "fast-v2".into();
+    let router_v2 = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let p3 = build_profile_with_router(&paths, Some(&cfg), router_v2, None, None)
+        .await
+        .unwrap();
+    assert_eq!(p3.windows_new, 1, "切换快速模型后应按新版本重新提炼窗口缓存");
+
+    let conn = db::connect(&paths).unwrap();
+    let usage = summarize_usage(&conn, None).unwrap();
+    assert!(usage.by_tier["fast"].total_tokens > 0);
+    assert!(usage.by_tier["main"].total_tokens > 0);
+    assert!(usage.fast_token_share > 0.5);
+}
+
+struct MaskCheckingRerankResponder;
+impl Respond for MaskCheckingRerankResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let docs = body
+            .get("documents")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        // 严格核验：外发给远程 Reranker 的片段绝不能包含明文手机号
+        let joined = docs
+            .iter()
+            .filter_map(|d| d.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !joined.contains("13800138000"),
+            "远程 Reranker 请求必须强制脱敏，不能发送明文手机号: {}",
+            joined
+        );
+        // 把最后一个候选（视频/徒步路线）抬到第 1 名，验证精排确实生效
+        let last = docs.len().saturating_sub(1);
+        ResponseTemplate::new(200).set_body_json(json!({
+            "results": [
+                { "index": last, "relevance_score": 0.99 },
+                { "index": 0, "relevance_score": 0.42 }
+            ]
+        }))
+    }
+}
+
+#[tokio::test]
+async fn reranker_masks_remote_payloads_and_falls_back_cleanly_on_error() {
+    let llm_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(SseResponder)
+        .mount(&llm_server)
+        .await;
+
+    let rr_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/rerank"))
+        .respond_with(MaskCheckingRerankResponder)
+        .mount(&rr_server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let f1 = dir.path().join("wang.jsonl");
+    let f2 = dir.path().join("li.jsonl");
+    fs::write(&f1, sample_jsonl()).unwrap();
+    fs::write(&f2, second_contact_jsonl()).unwrap();
+    import_paths(&[f1, f2], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", llm_server.uri());
+    cfg.llm.api_key = "sk-fake".into();
+    cfg.llm.model = "fake-main".into();
+    cfg.answer.agent_tools = false;
+    cfg.reranker.enabled = true;
+    cfg.reranker.base_url = format!("{}/v1", rr_server.uri());
+    cfg.reranker.api_key = "sk-rr".into();
+    cfg.reranker.candidate_count = 10;
+    cfg.reranker.top_n = 2;
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(emb.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. 正常精排：脱敏校验通过，返回精排后的 top_n = 2 个来源
+    let router = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
+    let rr = Arc::new(ApiReranker::new(cfg.reranker.clone()));
+    let mut events_ok = Vec::new();
+    let ans = ask_stream_with_engines(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-rr-ok".into(),
+            question: "我们聊过的徒步路线和香山安排是什么？".into(),
+            ..Default::default()
+        },
+        Some(emb.clone()),
+        Some(router.clone()),
+        Some(rr),
+        None,
+        |ev| events_ok.push(ev),
+    )
+    .await
+    .unwrap();
+    assert!(!ans.is_empty());
+    let meta_sources = events_ok.iter().find_map(|ev| match ev {
+        StreamEvent::Meta { sources, .. } => Some(sources.len()),
+        _ => None,
+    });
+    assert!(meta_sources.unwrap_or(0) <= 2);
+
+    // 2. 精排服务 503 异常：应自动回退原始排序，问答不受阻断
+    let bad_rr_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/rerank"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("rerank unavailable"))
+        .mount(&bad_rr_server)
+        .await;
+    let mut bad_rr_cfg = cfg.reranker.clone();
+    bad_rr_cfg.base_url = format!("{}/v1", bad_rr_server.uri());
+    let bad_rr = Arc::new(ApiReranker::new(bad_rr_cfg));
+    let ans_fb = ask_stream_with_engines(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-rr-fb".into(),
+            question: "我们约去哪里爬山吃火锅？".into(),
+            ..Default::default()
+        },
+        Some(emb),
+        Some(router),
+        Some(bad_rr),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(!ans_fb.is_empty());
 }

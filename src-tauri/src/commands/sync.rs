@@ -348,6 +348,7 @@ async fn execute_task(
                     classify_videos: true,
                     embedder: Some(embedder),
                     llm: None,
+                    router: None,
                     cancel: Some(cancel),
                     on_progress: Some(cb),
                 },

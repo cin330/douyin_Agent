@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokenizers::{Tokenizer, TruncationParams};
 
 pub const CANDLE_VERSION: &str = "0.8.4";
@@ -35,6 +35,18 @@ pub trait Embedder: Send + Sync {
     ) -> Result<Vec<Vec<f32>>>;
     /// 单条查询向量化。
     fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
+    /// 当前是否已常驻内存权重（用于资源监控与空闲卸载）。
+    fn is_loaded(&self) -> bool {
+        false
+    }
+    /// 立即释放已驻留的模型权重内存（下次调用时按需重新加载）。
+    fn unload(&self) -> bool {
+        false
+    }
+    /// 若距上次使用已超过 `timeout` 则自动释放模型权重（`timeout == 0` 表示不自动释放）。
+    fn unload_if_idle(&self, _timeout: Duration) -> bool {
+        false
+    }
 }
 
 /// 单次批量向量化的分阶段耗时与 Token 统计（用于 `docs/candle-bench-protocol.md` 压测协议）。
@@ -986,12 +998,13 @@ pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Res
     run_blocking_future(download_all)
 }
 
-/// 纯 Rust Candle 本地向量化器。
+/// 纯 Rust Candle 本地向量化器（支持按需加载与空闲超时自动释放权重内存）。
 pub struct CandleEmbedder {
     model_id: String,
     cfg: EmbeddingConfig,
     model_dir: PathBuf,
     engine: Mutex<Option<Arc<CandleEngine>>>,
+    last_used: Mutex<Option<Instant>>,
 }
 
 impl CandleEmbedder {
@@ -1002,6 +1015,7 @@ impl CandleEmbedder {
             cfg: cfg.embedding.clone(),
             model_dir,
             engine: Mutex::new(None),
+            last_used: Mutex::new(None),
         }
     }
 
@@ -1021,11 +1035,18 @@ impl CandleEmbedder {
             cfg,
             model_dir: model_dir.into(),
             engine: Mutex::new(None),
+            last_used: Mutex::new(None),
         }
     }
 
     pub fn model_dir(&self) -> &Path {
         &self.model_dir
+    }
+
+    fn touch_used(&self) {
+        if let Ok(mut g) = self.last_used.lock() {
+            *g = Some(Instant::now());
+        }
     }
 
     /// 显式预加载模型并返回加载耗时（毫秒），便于基准测试分离冷加载与推理耗时。
@@ -1051,7 +1072,9 @@ impl CandleEmbedder {
     ) -> Result<(Vec<Vec<f32>>, EmbedProfileRun)> {
         let eng = self.get_engine()?;
         let bs = batch_size.unwrap_or(self.cfg.batch_size).max(1);
-        eng.embed_profiled(texts, bs)
+        let res = eng.embed_profiled(texts, bs)?;
+        self.touch_used();
+        Ok(res)
     }
 
     fn get_engine(&self) -> Result<Arc<CandleEngine>> {
@@ -1060,11 +1083,13 @@ impl CandleEmbedder {
             .lock()
             .map_err(|_| CoreError::Embedding("模型锁异常".to_string()))?;
         if let Some(eng) = guard.as_ref() {
+            self.touch_used();
             return Ok(Arc::clone(eng));
         }
         ensure_candle_model_files(&self.cfg, &self.model_dir)?;
         let eng = Arc::new(CandleEngine::load_from_dir(&self.model_dir)?);
         *guard = Some(Arc::clone(&eng));
+        self.touch_used();
         Ok(eng)
     }
 }
@@ -1078,6 +1103,40 @@ impl Embedder for CandleEmbedder {
         false
     }
 
+    fn is_loaded(&self) -> bool {
+        self.engine.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    fn unload(&self) -> bool {
+        let dropped = self
+            .engine
+            .lock()
+            .map(|mut g| g.take().is_some())
+            .unwrap_or(false);
+        if dropped {
+            if let Ok(mut ts) = self.last_used.lock() {
+                *ts = None;
+            }
+        }
+        dropped
+    }
+
+    fn unload_if_idle(&self, timeout: Duration) -> bool {
+        if timeout.is_zero() {
+            return false;
+        }
+        let idle = self
+            .last_used
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|t| t.elapsed() >= timeout);
+        if !idle {
+            return false;
+        }
+        self.unload()
+    }
+
     fn embed_documents(
         &self,
         texts: &[String],
@@ -1089,6 +1148,7 @@ impl Embedder for CandleEmbedder {
         let engine = self.get_engine()?;
         let bs = self.cfg.batch_size.max(1);
         let (vecs, _) = engine.embed_profiled(texts, bs)?;
+        self.touch_used();
         if let Some(cb) = on_progress.as_deref_mut() {
             cb(texts.len(), texts.len());
         }
@@ -1099,6 +1159,7 @@ impl Embedder for CandleEmbedder {
         let engine = self.get_engine()?;
         let owned = [text.to_string()];
         let (mut vecs, _) = engine.embed_profiled(&owned, 1)?;
+        self.touch_used();
         vecs.pop()
             .ok_or_else(|| CoreError::Embedding("查询向量化返回空结果".to_string()))
     }

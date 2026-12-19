@@ -292,14 +292,99 @@ impl Default for LlmConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct FastLlmConfig {
+    /// 默认关闭，保持旧版单模型完全兼容；开启后由路由自动承担视频归类、画像窗口提炼等轻量任务
+    pub enabled: bool,
+    /// 留空时默认沿用主模型 `llm.base_url`
+    pub base_url: String,
+    /// 托管于系统凭据管理器；留空且 `base_url` 与主模型相同时沿用主模型 Key
+    pub api_key: String,
+    pub model: String,
+    pub thinking: bool,
+    pub temperature: f32,
+    pub max_concurrency: usize,
+    /// 默认关闭：禁止低成本批量任务在快速模型失败时默认回退到昂贵主力模型
+    pub fallback_to_main: bool,
+    /// 即使显式开启回退，单次任务也受最大回退次数限制，防止无限走主力模型
+    pub max_fallbacks: usize,
+    /// 是否允许跨服务商回退（默认关闭，防止未经同意把数据切往其他服务商）
+    pub allow_cross_provider_fallback: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for FastLlmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            thinking: false,
+            temperature: 0.1,
+            max_concurrency: 4,
+            fallback_to_main: false,
+            max_fallbacks: 3,
+            allow_cross_provider_fallback: false,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RerankerConfig {
+    /// 默认关闭；远程精排会将脱敏后的候选记忆发给外部服务，需用户显式启用
+    pub enabled: bool,
+    /// 供应商协议："api"（BGE-reranker-v2-m3 / SiliconFlow / OpenAI 兼容 /rerank）或 "jina"
+    pub provider: String,
+    pub base_url: String,
+    /// 托管于系统凭据管理器
+    pub api_key: String,
+    pub model: String,
+    pub candidate_count: usize,
+    pub top_n: usize,
+    pub timeout_ms: u64,
+    /// 失败/超时时的回退策略："original_ranking"
+    pub fallback: String,
+    /// 发送给远程精排服务前强制脱敏（默认 true）
+    pub require_masking: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for RerankerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "api".to_string(),
+            base_url: "https://api.siliconflow.cn/v1".to_string(),
+            api_key: String::new(),
+            model: "BAAI/bge-reranker-v2-m3".to_string(),
+            candidate_count: 20,
+            top_n: 6,
+            timeout_ms: 3000,
+            fallback: "original_ranking".to_string(),
+            require_masking: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct EmbeddingConfig {
     pub provider: String,
     pub local_model: String,
+    /// 推理精度预留字段："fp32"（默认）或后续 Phase 1.5 的 "int8"
+    pub precision: String,
     pub hf_endpoint: String,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
     pub batch_size: usize,
+    /// 本地向量模型空闲释放超时时间（秒）；默认 300 秒（5 分钟），设为 0 表示常驻不自动释放
+    pub idle_timeout_secs: u64,
     /// 可选自定义本地模型目录（留空则使用默认缓存目录）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_dir: Option<String>,
@@ -312,11 +397,13 @@ impl Default for EmbeddingConfig {
         Self {
             provider: "local".to_string(),
             local_model: "BAAI/bge-small-zh-v1.5".to_string(),
+            precision: "fp32".to_string(),
             hf_endpoint: "https://hf-mirror.com".to_string(),
             base_url: "https://api.siliconflow.cn/v1".to_string(),
             api_key: String::new(),
             model: "BAAI/bge-m3".to_string(),
             batch_size: 16,
+            idle_timeout_secs: 300,
             model_dir: None,
             extra: BTreeMap::new(),
         }
@@ -351,6 +438,10 @@ pub struct RetrievalConfig {
     pub keyword_k: usize,
     pub final_k: usize,
     pub rrf_k: usize,
+    /// Small-to-Big：送给大模型前，围绕命中块前后各补全的相邻消息条数
+    pub context_expand_messages: usize,
+    /// 纯向量命中且无关键词命中时的最低余弦相似度阈值（用于过滤明显噪声）
+    pub min_vector_score: f32,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -362,6 +453,8 @@ impl Default for RetrievalConfig {
             keyword_k: 20,
             final_k: 8,
             rrf_k: 60,
+            context_expand_messages: 4,
+            min_vector_score: 0.28,
             extra: BTreeMap::new(),
         }
     }
@@ -374,6 +467,10 @@ pub struct AnswerConfig {
     pub disabled_skills: Vec<String>,
     pub history_turns: usize,
     pub history_chars: usize,
+    /// 是否启用 Agentic 本地工具调用（模型不支持时自动降级为增强单轮 RAG）
+    pub agent_tools: bool,
+    /// 单次问答允许的最大本地工具调用轮次
+    pub max_tool_rounds: usize,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -385,6 +482,8 @@ impl Default for AnswerConfig {
             disabled_skills: Vec::new(),
             history_turns: 8,
             history_chars: 8000,
+            agent_tools: true,
+            max_tool_rounds: 3,
             extra: BTreeMap::new(),
         }
     }
@@ -447,11 +546,19 @@ impl Default for CollectorConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+fn default_ai_mode() -> String {
+    "balanced".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
+    /// 用户级 AI 模式预设："light" | "balanced"（默认）| "deep" | "local_privacy"
+    pub ai_mode: String,
     pub llm: LlmConfig,
+    pub fast_llm: FastLlmConfig,
     pub embedding: EmbeddingConfig,
+    pub reranker: RerankerConfig,
     pub chunk: ChunkConfig,
     pub retrieval: RetrievalConfig,
     pub answer: AnswerConfig,
@@ -465,15 +572,101 @@ pub struct AppConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            ai_mode: default_ai_mode(),
+            llm: LlmConfig::default(),
+            fast_llm: FastLlmConfig::default(),
+            embedding: EmbeddingConfig::default(),
+            reranker: RerankerConfig::default(),
+            chunk: ChunkConfig::default(),
+            retrieval: RetrievalConfig::default(),
+            answer: AnswerConfig::default(),
+            profile: ProfileConfig::default(),
+            privacy: PrivacyConfig::default(),
+            collector: CollectorConfig::default(),
+            owner_id: None,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 impl AppConfig {
+    pub fn is_local_privacy_mode(&self) -> bool {
+        self.ai_mode.eq_ignore_ascii_case("local_privacy")
+    }
+
     pub fn llm_ready(&self) -> bool {
+        if self.is_local_privacy_mode() && !is_local_url(&self.llm.base_url) {
+            return false;
+        }
         !self.llm.api_key.trim().is_empty() || is_local_url(&self.llm.base_url)
     }
 
+    /// 解析生效的快速模型配置；未启用、缺少模型名或本地隐私模式下指向远端时返回 `None`。
+    pub fn effective_fast_llm(&self) -> Option<LlmConfig> {
+        if !self.fast_llm.enabled || self.fast_llm.model.trim().is_empty() {
+            return None;
+        }
+        let base_url = if self.fast_llm.base_url.trim().is_empty() {
+            self.llm.base_url.trim().to_string()
+        } else {
+            self.fast_llm.base_url.trim().to_string()
+        };
+        if self.is_local_privacy_mode() && !is_local_url(&base_url) {
+            return None;
+        }
+        let same_provider =
+            crate::providers::normalize_base_url(&base_url)
+                == crate::providers::normalize_base_url(&self.llm.base_url);
+        let api_key = if !self.fast_llm.api_key.trim().is_empty() {
+            self.fast_llm.api_key.trim().to_string()
+        } else if same_provider {
+            self.llm.api_key.trim().to_string()
+        } else {
+            String::new()
+        };
+        if api_key.is_empty() && !is_local_url(&base_url) {
+            return None;
+        }
+        Some(LlmConfig {
+            base_url,
+            api_key,
+            model: self.fast_llm.model.trim().to_string(),
+            thinking: self.fast_llm.thinking,
+            temperature: self.fast_llm.temperature,
+            max_concurrency: self.fast_llm.max_concurrency.max(1),
+            extra: self.fast_llm.extra.clone(),
+        })
+    }
+
+    pub fn fast_llm_ready(&self) -> bool {
+        self.effective_fast_llm().is_some()
+    }
+
+    pub fn reranker_ready(&self) -> bool {
+        if !self.reranker.enabled || self.reranker.model.trim().is_empty() {
+            return false;
+        }
+        if self.reranker.provider.eq_ignore_ascii_case("off") {
+            return false;
+        }
+        let local = is_local_url(&self.reranker.base_url);
+        if self.is_local_privacy_mode() && !local {
+            return false;
+        }
+        !self.reranker.api_key.trim().is_empty() || local
+    }
+
     pub fn embedding_ready(&self) -> bool {
-        self.embedding.provider == "local"
-            || !self.embedding.api_key.trim().is_empty()
-            || is_local_url(&self.embedding.base_url)
+        if self.embedding.provider == "local" {
+            return true;
+        }
+        if self.is_local_privacy_mode() && !is_local_url(&self.embedding.base_url) {
+            return false;
+        }
+        !self.embedding.api_key.trim().is_empty() || is_local_url(&self.embedding.base_url)
     }
 
     pub fn is_ready(&self) -> bool {
@@ -484,7 +677,9 @@ impl AppConfig {
     pub fn redacted(&self) -> Self {
         let mut copy = self.clone();
         copy.llm.api_key.clear();
+        copy.fast_llm.api_key.clear();
         copy.embedding.api_key.clear();
+        copy.reranker.api_key.clear();
         copy
     }
 }
@@ -539,6 +734,22 @@ pub fn load_config_with_store(paths: &Paths, store: &dyn SecretStore) -> Result<
                 }
             }
         }
+        if cfg.fast_llm.api_key.trim().is_empty() {
+            let acc = secret_account(paths, "fast_llm_api_key");
+            if let Ok(Some(secret)) = store.get_secret(&acc) {
+                if !secret.trim().is_empty() {
+                    cfg.fast_llm.api_key = secret;
+                }
+            }
+        }
+        if cfg.reranker.api_key.trim().is_empty() {
+            let acc = secret_account(paths, "reranker_api_key");
+            if let Ok(Some(secret)) = store.get_secret(&acc) {
+                if !secret.trim().is_empty() {
+                    cfg.reranker.api_key = secret;
+                }
+            }
+        }
     }
 
     Ok(cfg)
@@ -559,7 +770,7 @@ pub fn save_config_with_store(
     let default = AppConfig::default();
     let portable = is_portable_mode(paths);
 
-    // 1. 尝试托管 llm.api_key 与 embedding.api_key 到系统凭据管理器
+    // 1. 尝试托管 llm / fast_llm / embedding / reranker 密钥到系统凭据管理器
     let llm_key_on_disk = persist_secret(
         paths,
         store,
@@ -567,12 +778,26 @@ pub fn save_config_with_store(
         "llm_api_key",
         cfg.llm.api_key.trim(),
     );
+    let fast_llm_key_on_disk = persist_secret(
+        paths,
+        store,
+        portable,
+        "fast_llm_api_key",
+        cfg.fast_llm.api_key.trim(),
+    );
     let emb_key_on_disk = persist_secret(
         paths,
         store,
         portable,
         "embedding_api_key",
         cfg.embedding.api_key.trim(),
+    );
+    let reranker_key_on_disk = persist_secret(
+        paths,
+        store,
+        portable,
+        "reranker_api_key",
+        cfg.reranker.api_key.trim(),
     );
 
     // 2. 读取磁盘已有映射，确保不会丢弃未识别字段
@@ -624,10 +849,28 @@ pub fn save_config_with_store(
     }
     root.insert(Value::String("llm".into()), Value::Mapping(llm_map));
 
-    // embedding 区块：将落盘版本中的 api_key 替换为实际需落盘的值（keyring 成功时为空）
+    // fast_llm / embedding / reranker 区块：keyring 成功托管时落盘 api_key 为空
+    if cfg.ai_mode != default.ai_mode {
+        root.insert(
+            Value::String("ai_mode".into()),
+            Value::String(cfg.ai_mode.clone()),
+        );
+    } else {
+        root.remove(Value::String("ai_mode".into()));
+    }
+
+    let mut fast_for_disk = cfg.fast_llm.clone();
+    fast_for_disk.api_key = fast_llm_key_on_disk;
+    update_section(&mut root, "fast_llm", &fast_for_disk, &default.fast_llm)?;
+
     let mut emb_for_disk = cfg.embedding.clone();
     emb_for_disk.api_key = emb_key_on_disk;
     update_section(&mut root, "embedding", &emb_for_disk, &default.embedding)?;
+
+    let mut reranker_for_disk = cfg.reranker.clone();
+    reranker_for_disk.api_key = reranker_key_on_disk;
+    update_section(&mut root, "reranker", &reranker_for_disk, &default.reranker)?;
+
     update_section(&mut root, "chunk", &cfg.chunk, &default.chunk)?;
     update_section(&mut root, "retrieval", &cfg.retrieval, &default.retrieval)?;
     update_section(&mut root, "answer", &cfg.answer, &default.answer)?;
@@ -646,7 +889,7 @@ pub fn save_config_with_store(
 
     let body = serde_yaml::to_string(&Value::Mapping(root))?;
     let content = format!(
-        "# 抖音记忆助手配置。API Key 默认托管于系统凭据管理器；便携模式或回退时可写于此处。\n{}",
+        "# 栖语配置。API Key 默认托管于系统凭据管理器；便携模式或回退时可写于此处。\n{}",
         body
     );
 
@@ -816,5 +1059,56 @@ mod tests {
         assert!(mem.map.lock().unwrap().is_empty());
         let loaded2 = load_config_with_store(&paths2, &mem).unwrap();
         assert_eq!(loaded2.llm.api_key, "sk-portable");
+    }
+
+    #[test]
+    fn fast_llm_and_reranker_secrets_isolate_providers_and_respect_local_privacy() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+        let store = MemorySecretStore::default();
+
+        let mut cfg = AppConfig::default();
+        cfg.llm.base_url = "https://api.deepseek.com".into();
+        cfg.llm.api_key = "sk-main-only".into();
+        cfg.llm.model = "deepseek-reasoner".into();
+
+        // 同厂商：未单独填 fast_llm.api_key 时可继承主模型密钥
+        cfg.fast_llm.enabled = true;
+        cfg.fast_llm.model = "deepseek-chat".into();
+        let eff_same = cfg.effective_fast_llm().expect("同厂商应自动继承密钥");
+        assert_eq!(eff_same.api_key, "sk-main-only");
+        assert_eq!(eff_same.base_url, "https://api.deepseek.com");
+
+        // 跨厂商：未填 fast_llm.api_key 时绝不沿用主模型密钥
+        cfg.fast_llm.base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".into();
+        assert!(cfg.effective_fast_llm().is_none());
+
+        // 填入独立 fast_llm & reranker 密钥并落盘，应走系统凭据管理器且不写明文
+        cfg.fast_llm.api_key = "sk-fast-secret".into();
+        cfg.reranker.enabled = true;
+        cfg.reranker.api_key = "sk-rerank-secret".into();
+        assert!(cfg.fast_llm_ready());
+        assert!(cfg.reranker_ready());
+
+        save_config_with_store(&cfg, &paths, &store).unwrap();
+        let yaml = fs::read_to_string(paths.config()).unwrap();
+        assert!(!yaml.contains("sk-main-only"));
+        assert!(!yaml.contains("sk-fast-secret"));
+        assert!(!yaml.contains("sk-rerank-secret"));
+
+        let reloaded = load_config_with_store(&paths, &store).unwrap();
+        assert_eq!(reloaded.fast_llm.api_key, "sk-fast-secret");
+        assert_eq!(reloaded.reranker.api_key, "sk-rerank-secret");
+
+        let exported = export_redacted_yaml(&reloaded).unwrap();
+        assert!(!exported.contains("sk-fast-secret"));
+        assert!(!exported.contains("sk-rerank-secret"));
+
+        // local_privacy 模式禁止远端 LLM / Fast LLM / Reranker
+        let mut priv_cfg = reloaded;
+        priv_cfg.ai_mode = "local_privacy".into();
+        assert!(!priv_cfg.llm_ready());
+        assert!(!priv_cfg.fast_llm_ready());
+        assert!(!priv_cfg.reranker_ready());
     }
 }

@@ -1,8 +1,9 @@
-//! 抖音记忆助手 Rust 核心引擎（`douyin-core`）。
+//! 栖语 Rust 核心引擎（`douyin-core`）。
 //!
 //! 业务逻辑独立于桌面窗口框架与 CLI，可独立编译与单元测试。
 
 pub mod agent;
+pub mod ai;
 pub mod build;
 pub mod charts;
 pub mod chatlog;

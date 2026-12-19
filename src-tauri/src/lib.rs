@@ -118,6 +118,18 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _tray = tray_builder.build(app)?;
+
+            // 后台定期回收空闲超时的本地 Candle 向量模型权重，降低桌面端常驻内存占用
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let state = app_handle.state::<state::AppState>();
+                    let _ = state.evict_idle_embedder();
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
