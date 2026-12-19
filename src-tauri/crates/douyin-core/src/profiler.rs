@@ -799,13 +799,18 @@ pub async fn build_profile_scoped_with_router(
     }
 
     let title = resolve_scope_title(Some(&conn), &scope, cfg.privacy.include_groups);
+    let heading = if scope.is_all_time_global() {
+        "心象"
+    } else {
+        title.as_str()
+    };
     let scope_note = match scope.year {
         Some(y) => format!("{} 年 · {} 个聊天对象", y, plan.contacts.len()),
         None => format!("全部时间 · {} 个聊天对象", plan.contacts.len()),
     };
     let header = format!(
         "# {}\n\n> 生成于 {}，依据 {} 的记录。可以直接修改，重新生成时「人工补充」将独立保留。\n\n",
-        title,
+        heading,
         Local::now().format("%Y-%m-%d %H:%M"),
         scope_note
     );
