@@ -1196,7 +1196,6 @@ async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses
     cfg.llm.api_key = "test-key".into();
     cfg.llm.model = "main-test".into();
     cfg.privacy.masking = false;
-    cfg.agent.enable_tools = false;
 
     // 1. 生成「A + B · 2025」圈子心象：不得泄漏 C 或 2024 内容，不得覆盖 my_profile.md
     let router1 = Arc::new(LlmRouter::from_config(&cfg, Some(&paths)));
@@ -1260,7 +1259,7 @@ async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses
     .unwrap();
 
     captured.lock().unwrap().clear();
-    let llm_a = Arc::new(LlmClient::from_config(&cfg));
+    let llm_a = Arc::new(LlmClient::new(cfg.llm.clone()));
     ask_stream(
         &paths,
         Some(&cfg),
@@ -1289,7 +1288,7 @@ async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses
     }
 
     captured.lock().unwrap().clear();
-    let llm_b = Arc::new(LlmClient::from_config(&cfg));
+    let llm_b = Arc::new(LlmClient::new(cfg.llm.clone()));
     ask_stream(
         &paths,
         Some(&cfg),
