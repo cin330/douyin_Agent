@@ -10,6 +10,7 @@ import typer
 from core import db
 from core.config import get_paths, load_config, save_config
 
+
 def _configure_stdio() -> None:
     # Windows 控制台默认 GBK/cp1252，输出中文或 emoji（含 --help 渲染）会抛 UnicodeEncodeError
     for stream in (sys.stdout, sys.stderr):

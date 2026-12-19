@@ -22,6 +22,7 @@ pub mod profiler;
 pub mod providers;
 pub mod report;
 pub mod retriever;
+pub mod scopes;
 pub mod skills;
 pub mod stats;
 pub mod tasks;

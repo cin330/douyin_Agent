@@ -20,14 +20,53 @@ export interface Contact {
   id: string
   name: string
 }
+export interface AvailableContact extends Contact {
+  messages: number
+  isGroup: boolean
+}
+export interface ContactGroup {
+  id: string
+  name: string
+  convIds: string[]
+  updatedAt: number
+}
+export interface CommonShare {
+  itemId: string
+  title: string
+  author: string
+  topic: string
+  countMine: number
+  countTheirs: number
+}
 export interface Rank extends Contact {
   messages: number
   mine: number
   activeDays: number
   replyMinutes: number
+  isGroup?: boolean
+  charsMine?: number
+  charsTheirs?: number
+  myStarts?: number
+  theirStarts?: number
+  myReplyMedianSecs?: number | null
+  theirReplyMedianSecs?: number | null
+  myReplySamples?: number
+  theirReplySamples?: number
+  sharesSent?: number
+  sharesReceived?: number
+  longestStreak?: number
 }
 export interface StatsData {
-  totals: { messages: number; contacts: number; activeDays: number; shares: number }
+  totals: {
+    messages: number
+    mine?: number
+    theirs?: number
+    charsMine?: number
+    charsTheirs?: number
+    contacts: number
+    activeDays: number
+    shares: number
+  }
   monthly: { month: string; mine: number; theirs: number }[]
   heatmap: number[][]
   contacts: Rank[]
@@ -35,6 +74,26 @@ export interface StatsData {
   authors: [string, number][]
   words: [string, number][]
   emoji: [string, number][]
+  commonShares?: CommonShare[]
+  availableContacts?: AvailableContact[]
+}
+export interface StatsFilterOptions {
+  convIds?: string[] | null
+  since?: number | null
+  until?: number | null
+}
+export interface ProfileScopeOptions {
+  convIds?: string[] | null
+  year?: number | null
+}
+export interface ProfileData {
+  text: string
+  manualNotes?: string
+  estimate: string
+  title?: string
+  scopeType?: 'all' | 'single' | 'multi' | 'empty' | string
+  updatedAt?: number | null
+  exists?: boolean
 }
 export interface Original {
   sender: string
@@ -79,8 +138,10 @@ export type StreamEvent =
 export type TaskStartRequest =
   | { kind: 'sync'; ids: string[]; incremental: boolean }
   | { kind: 'import'; paths: string[] }
-  | { kind: 'build' | 'profile' }
+  | { kind: 'build' }
+  | { kind: 'profile'; convIds?: string[] | null; year?: number | null }
 export type IndexPhase = 'importing' | 'imported' | 'fts_ready' | 'embedding' | 'ready'
+export type ScopeMode = 'all' | 'single' | 'multi'
 
 export interface TaskProgressEvent {
   taskId: string
@@ -100,10 +161,21 @@ export interface AppBridge {
   saveConfig(cfg: AppConfig): Promise<void>
   testLlmConnection(cfg: LlmConfig): Promise<{ ok: boolean; message: string }>
   listModels(cfg: LlmConfig): Promise<string[]>
-  getStats(year: number | null): Promise<StatsData>
-  getSlot(year: number | null, weekday: number, hour: number): Promise<Original[]>
-  getProfile(): Promise<{ text: string; estimate: string }>
-  saveProfile(text: string): Promise<void>
+  getStats(year: number | null, opts?: StatsFilterOptions): Promise<StatsData>
+  getSlot(
+    year: number | null,
+    weekday: number,
+    hour: number,
+    opts?: StatsFilterOptions,
+  ): Promise<Original[]>
+  getProfile(opts?: ProfileScopeOptions): Promise<ProfileData>
+  saveProfile(
+    text: string,
+    opts?: ProfileScopeOptions & { manualNotes?: string },
+  ): Promise<void>
+  listContactGroups(): Promise<ContactGroup[]>
+  saveContactGroup(name: string, convIds: string[], id?: string): Promise<ContactGroup>
+  deleteContactGroup(id: string): Promise<void>
   getReport(year: number): Promise<string>
   exportReport(year: number): Promise<void>
   listSessions(): Promise<Session[]>

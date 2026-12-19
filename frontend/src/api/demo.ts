@@ -1,4 +1,15 @@
-import type { AppBridge, AppConfig, Session, StatsData, Original } from './types'
+import type {
+  AppBridge,
+  AppConfig,
+  AvailableContact,
+  ContactGroup,
+  Original,
+  ProfileData,
+  ProfileScopeOptions,
+  Session,
+  StatsData,
+  StatsFilterOptions,
+} from './types'
 
 // 浏览器只演示交互，不访问磁盘、登录凭据或外部服务。
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -19,28 +30,107 @@ const names = [
 const conversations = names.map((name, i) => ({ id: String(i), name }))
 const scales: Record<number, number> = { 2026: 1, 2025: 0.73, 2024: 0.46 }
 const years = Object.keys(scales).map(Number).reverse()
-function stats(year: number | null): StatsData {
+const contactWeights = [24680, 18632, 12584, 9860, 7425, 5506, 4912, 4563, 3980, 3670, 3228, 3000]
+const availableContactsList: AvailableContact[] = conversations.map((c, i) => ({
+  ...c,
+  messages: contactWeights[i]!,
+  isGroup: c.name.includes('计划') || c.name.includes('二组'),
+}))
+
+function normalizeIds(ids?: string[] | null): string[] | null {
+  if (ids == null) return null
+  return [...new Set(ids.map((s) => s.trim()).filter(Boolean))].sort()
+}
+
+function profileScopeKey(opts?: ProfileScopeOptions): string {
+  const norm = normalizeIds(opts?.convIds)
+  const y = opts?.year ?? 'all'
+  if (norm === null) return `all:${y}`
+  if (!norm.length) return `empty:${y}`
+  return `${norm.length === 1 ? 'single' : 'multi'}:${norm.join(',')}:${y}`
+}
+
+function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
+  const selectedIds = normalizeIds(opts?.convIds)
+  if (selectedIds !== null && selectedIds.length === 0) {
+    return {
+      totals: {
+        messages: 0,
+        mine: 0,
+        theirs: 0,
+        charsMine: 0,
+        charsTheirs: 0,
+        contacts: 0,
+        activeDays: 0,
+        shares: 0,
+      },
+      monthly: [],
+      heatmap: Array.from({ length: 7 }, () => Array(24).fill(0)),
+      contacts: [],
+      topics: [],
+      authors: [],
+      words: [],
+      emoji: [],
+      commonShares: [],
+      availableContacts: availableContactsList,
+    }
+  }
+
   const range = year ? [year] : [...years].reverse()
-  const monthly = range.flatMap((y) =>
+  const baseMonthly = range.flatMap((y) =>
     [6280, 8420, 7340, 10520, 9280, 11745, 15320, 12840, 9725, 12350, 14760, 8510].map((n, i) => {
-      const amount = Math.round(n * scales[y] * (y === 2026 ? 1 : 1 + Math.sin(i + y) * 0.22))
+      const amount = Math.round(n * scales[y]! * (y === 2026 ? 1 : 1 + Math.sin(i + y) * 0.22))
       const mine = Math.round(amount * (0.55 + 0.06 * Math.sin(i + y)))
       return { month: y + '-' + String(i + 1).padStart(2, '0'), mine, theirs: amount - mine }
     }),
   )
+  const totalWeight = contactWeights.reduce((a, b) => a + b, 0)
+  const selectedSet = selectedIds ? new Set(selectedIds) : null
+  const scopeFactor = selectedSet
+    ? conversations.reduce((acc, c, i) => acc + (selectedSet.has(c.id) ? contactWeights[i]! : 0), 0) /
+      totalWeight
+    : 1
+
+  const monthly = baseMonthly.map((m) => {
+    const mine = Math.round(m.mine * scopeFactor)
+    const theirs = Math.round(m.theirs * scopeFactor)
+    return { month: m.month, mine, theirs }
+  })
   const messages = monthly.reduce((n, m) => n + m.mine + m.theirs, 0)
+  const mineTotal = monthly.reduce((n, m) => n + m.mine, 0)
+  const theirsTotal = messages - mineTotal
   const scale = messages / 127090
   const count = (n: number) => Math.round(n * scale)
-  const contacts = conversations.map((contact, i) => {
-    const total = count([24680, 18632, 12584, 9860, 7425, 5506, 4912, 4563, 3980, 3670, 3228, 3000][i]!)
-    return {
-      ...contact,
-      messages: total,
-      mine: Math.round(total * (0.51 + 0.1 * Math.sin(i))),
-      activeDays: Math.round((265 - 13 * i) * range.length * 0.92),
-      replyMinutes: 3 + i * 2,
-    }
-  })
+
+  const contacts = conversations
+    .map((contact, i) => {
+      if (selectedSet && !selectedSet.has(contact.id)) return null
+      const baseTotal = Math.round(contactWeights[i]! * (baseMonthly.reduce((a, b) => a + b.mine + b.theirs, 0) / 127090))
+      const mine = Math.round(baseTotal * (0.51 + 0.1 * Math.sin(i)))
+      const theirs = baseTotal - mine
+      const replySecs = i === 0 ? 180 : 120 + i * 95
+      return {
+        ...contact,
+        messages: baseTotal,
+        mine,
+        activeDays: Math.round((265 - 13 * i) * range.length * 0.92),
+        replyMinutes: Math.round(replySecs / 60),
+        isGroup: availableContactsList[i]!.isGroup,
+        charsMine: mine * 14,
+        charsTheirs: theirs * 13,
+        myStarts: Math.max(1, Math.round(baseTotal / 48)),
+        theirStarts: Math.max(1, Math.round(baseTotal / 54)),
+        myReplyMedianSecs: replySecs,
+        theirReplyMedianSecs: replySecs + 45,
+        myReplySamples: Math.max(4, Math.round(baseTotal / 30)),
+        theirReplySamples: Math.max(4, Math.round(baseTotal / 32)),
+        sharesSent: Math.round(baseTotal * 0.03),
+        sharesReceived: Math.round(baseTotal * 0.025),
+        longestStreak: Math.max(3, 42 - i * 3),
+      }
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+
   const weights = Array.from({ length: 168 }, (_, k) => {
     const hour = k % 24
     const base = [
@@ -55,11 +145,20 @@ function stats(year: number | null): StatsData {
     left -= n
     return n
   })
+  const activeDaysBase = year ? { 2026: 328, 2025: 306, 2024: 254 }[year]! : 888
+  const activeDays = selectedSet
+    ? Math.min(activeDaysBase, Math.max(...contacts.map((c) => c.activeDays), 0))
+    : activeDaysBase
+
   return {
     totals: {
       messages,
-      contacts: year ? Math.round(86 * scales[year]) : 119,
-      activeDays: year ? { 2026: 328, 2025: 306, 2024: 254 }[year]! : 888,
+      mine: mineTotal,
+      theirs: theirsTotal,
+      charsMine: mineTotal * 14,
+      charsTheirs: theirsTotal * 13,
+      contacts: selectedSet ? contacts.length : year ? Math.round(86 * scales[year]!) : 119,
+      activeDays,
       shares: count(6342),
     },
     monthly,
@@ -75,8 +174,31 @@ function stats(year: number | null): StatsData {
       (s, i) => [s, count(1680 - 148 * i)],
     ),
     emoji: ['😂', '🥰', '👍', '🥳', '🤩', '🥹', '😆', '🤝'].map((s, i) => [s, count(830 - i * 93)]),
+    commonShares:
+      selectedSet && selectedSet.size === 1
+        ? [
+            {
+              itemId: 'demo-v1',
+              title: '傍晚湖边骑行看橘子海日落',
+              author: '追光日记',
+              topic: '旅行风景',
+              countMine: 2,
+              countTheirs: 1,
+            },
+            {
+              itemId: 'demo-v2',
+              title: '藏在巷子里的手工酸种面包店',
+              author: '一口云朵',
+              topic: '美食探店',
+              countMine: 1,
+              countTheirs: 2,
+            },
+          ]
+        : [],
+    availableContacts: availableContactsList,
   }
 }
+
 const source = { sender: names[0]!, time: '2026-11-07 20:15', chunkId: 'lake' }
 const answer = '你和**小满**约好周六去湖边骑车，下午四点在南门碰头，顺路拍日落。[1]'
 let sessions: Session[] = [
@@ -130,22 +252,55 @@ let cfg: AppConfig = {
   privacy: { masking: true, includeGroups: false },
   embedding: { model: 'BAAI/bge-small-zh-v1.5', directory: '' },
 }
-const initialProfile =
-  '## 热爱记录的行动派\n\n你喜欢和朋友分享路上的风景，也乐于把随口一提的想法变成具体的周末计划。\n\n### 聊天风格\n\n- 习惯用简短的句子表达关心。\n- 喜欢在晚上分享音乐和旅行视频。\n\n### 手动补充\n\n喜欢骑行和摄影。'
-let profile = initialProfile
+
+const initialProfileBody =
+  '## 热爱记录的行动派\n\n你喜欢和朋友分享路上的风景，也乐于把随口一提的想法变成具体的周末计划。\n\n### 聊天风格\n\n- 习惯用简短的句子表达关心。\n- 喜欢在晚上分享音乐和旅行视频。'
+const profileStore = new Map<string, { text: string; manualNotes: string; updatedAt: number; title: string }>([
+  [
+    'all:all',
+    {
+      text: initialProfileBody,
+      manualNotes: '喜欢骑行和摄影。',
+      updatedAt: Math.floor(Date.parse('2026-12-15T19:32:00') / 1000),
+      title: '全员心象',
+    },
+  ],
+])
+let contactGroups: ContactGroup[] = [
+  {
+    id: 'demo-g1',
+    name: '周末出游搭子',
+    convIds: ['0', '1', '3'],
+    updatedAt: Math.floor(Date.parse('2026-12-15T19:32:00') / 1000),
+  },
+]
+
+function scopeTitle(opts?: ProfileScopeOptions): string {
+  const norm = normalizeIds(opts?.convIds)
+  const suffix = opts?.year ? ` · ${opts.year}年` : ''
+  if (norm === null) return `全员心象${suffix}`
+  if (!norm.length) return '未选择对象'
+  const picked = norm.map((id) => conversations.find((c) => c.id === id)?.name ?? id)
+  if (picked.length === 1) return `我和${picked[0]}${suffix}`
+  return `${picked.slice(0, 3).join('、')}${picked.length > 3 ? ` 等 ${picked.length} 人` : ''}${suffix}`
+}
+
 let builtAt = Date.parse('2026-12-15T19:32:00') / 1000
 const running = new Map<string, () => void>()
 const mock: AppBridge = {
   async getOverview() {
     return { messages: stats(null).totals.messages, conversations: 119, vectors: 9820, builtAt, years }
   },
-  async getStats(year) {
-    return stats(year)
+  async getStats(year, opts) {
+    return stats(year, opts)
   },
-  async getSlot(year, weekday, hour) {
+  async getSlot(year, weekday, hour, opts) {
+    const norm = normalizeIds(opts?.convIds)
+    if (norm !== null && norm.length === 0) return []
+    const sender = norm?.length ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender) : source.sender
     const date = new Date(year ?? 2026, 0, 1)
     date.setDate(1 + ((weekday + 8 - date.getDay()) % 7))
-    return originals(0, 6).map((o, i) => ({
+    return originals(0, 6, sender).map((o, i) => ({
       ...o,
       hit: false,
       time: date.toLocaleDateString('zh-CN') + ' ' + String(hour).padStart(2, '0') + ':' + (15 + i),
@@ -172,11 +327,68 @@ const mock: AppBridge = {
     await wait(460)
     return { ok: true, message: '演示连接成功，未请求真实接口。' }
   },
-  async getProfile() {
-    return { text: profile, estimate: '约 12,600 Token · 演示不计费' }
+  async getProfile(opts): Promise<ProfileData> {
+    const norm = normalizeIds(opts?.convIds)
+    if (norm !== null && norm.length === 0) {
+      return {
+        text: '',
+        manualNotes: '',
+        estimate: '请先选择至少一位联系人，再生成心象',
+        title: '未选择对象',
+        scopeType: 'empty',
+        updatedAt: null,
+        exists: false,
+      }
+    }
+    const key = profileScopeKey(opts)
+    const scopeType = norm === null ? 'all' : norm.length === 1 ? 'single' : 'multi'
+    const stored = profileStore.get(key)
+    const title = stored?.title ?? scopeTitle(opts)
+    const estimate =
+      scopeType === 'single'
+        ? '共 6 段聊天窗口，其中 4 段命中缓存，需新提炼 2 段 · 演示不计费'
+        : '共 18 段聊天窗口，其中 12 段命中缓存，需新提炼 6 段 · 演示不计费'
+    return {
+      text: stored?.text ?? '',
+      manualNotes: stored?.manualNotes ?? '',
+      estimate,
+      title,
+      scopeType,
+      updatedAt: stored?.updatedAt ?? null,
+      exists: !!stored,
+    }
   },
-  async saveProfile(text) {
-    profile = text
+  async saveProfile(text, opts) {
+    const norm = normalizeIds(opts?.convIds)
+    if (norm !== null && norm.length === 0) throw '未选择聊天对象，无法保存心象'
+    const key = profileScopeKey(opts)
+    const prev = profileStore.get(key)
+    profileStore.set(key, {
+      text,
+      manualNotes: opts?.manualNotes ?? prev?.manualNotes ?? '',
+      updatedAt: Math.floor(Date.now() / 1000),
+      title: scopeTitle(opts),
+    })
+  },
+  async listContactGroups() {
+    return structuredClone(contactGroups)
+  },
+  async saveContactGroup(name, convIds, id) {
+    const trimmed = name.trim()
+    const norm = normalizeIds(convIds) ?? []
+    if (!trimmed) throw '圈子名称不能为空'
+    if (!norm.length) throw '请至少选择一位联系人再保存为圈子'
+    const item: ContactGroup = {
+      id: id || crypto.randomUUID(),
+      name: trimmed,
+      convIds: norm,
+      updatedAt: Math.floor(Date.now() / 1000),
+    }
+    contactGroups = [item, ...contactGroups.filter((g) => g.id !== item.id)]
+    return structuredClone(item)
+  },
+  async deleteContactGroup(id) {
+    contactGroups = contactGroups.filter((g) => g.id !== id)
   },
   async getReport(year) {
     const data = stats(year)
@@ -252,12 +464,18 @@ const mock: AppBridge = {
       if (done) {
         clearInterval(timer)
         running.delete(taskId)
-        if (req.kind === 'profile')
-          profile =
-            initialProfile.split('### 手动补充')[0] +
-            '### 手动补充' +
-            (profile.split('### 手动补充')[1] ?? '')
-        else builtAt = Date.now() / 1000
+        if (req.kind === 'profile') {
+          const opts = { convIds: req.convIds, year: req.year }
+          const key = profileScopeKey(opts)
+          const prev = profileStore.get(key)
+          const title = scopeTitle(opts)
+          profileStore.set(key, {
+            text: `# ${title}\n\n${initialProfileBody}`,
+            manualNotes: prev?.manualNotes ?? '',
+            updatedAt: Math.floor(Date.now() / 1000),
+            title,
+          })
+        } else builtAt = Date.now() / 1000
       }
       if (req.kind === 'profile') {
         const steps = ['提取聊天片段', '总结聊天习惯', '生成心象']

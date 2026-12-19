@@ -79,12 +79,28 @@ pub struct RankDto {
     pub mine: i64,
     pub active_days: i64,
     pub reply_minutes: i64,
+    pub is_group: bool,
+    pub chars_mine: i64,
+    pub chars_theirs: i64,
+    pub my_starts: i64,
+    pub their_starts: i64,
+    pub my_reply_median_secs: Option<i64>,
+    pub their_reply_median_secs: Option<i64>,
+    pub my_reply_samples: usize,
+    pub their_reply_samples: usize,
+    pub shares_sent: i64,
+    pub shares_received: i64,
+    pub longest_streak: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsTotalsDto {
     pub messages: i64,
+    pub mine: i64,
+    pub theirs: i64,
+    pub chars_mine: i64,
+    pub chars_theirs: i64,
     pub contacts: i64,
     pub active_days: i64,
     pub shares: i64,
@@ -108,6 +124,26 @@ pub struct TopicDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CommonShareDto {
+    pub item_id: String,
+    pub title: String,
+    pub author: String,
+    pub topic: String,
+    pub count_mine: i64,
+    pub count_theirs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableContactDto {
+    pub id: String,
+    pub name: String,
+    pub messages: i64,
+    pub is_group: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatsDataDto {
     pub totals: StatsTotalsDto,
     pub monthly: Vec<MonthlyDto>,
@@ -117,6 +153,8 @@ pub struct StatsDataDto {
     pub authors: Vec<(String, i64)>,
     pub words: Vec<(String, i64)>,
     pub emoji: Vec<(String, i64)>,
+    pub common_shares: Vec<CommonShareDto>,
+    pub available_contacts: Vec<AvailableContactDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +172,12 @@ pub struct OriginalDto {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDto {
     pub text: String,
+    pub manual_notes: String,
     pub estimate: String,
+    pub title: String,
+    pub scope_type: String,
+    pub updated_at: Option<i64>,
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,5 +208,11 @@ pub enum TaskStartRequestDto {
         paths: Vec<String>,
     },
     Build,
-    Profile,
+    #[serde(rename_all = "camelCase")]
+    Profile {
+        #[serde(default)]
+        conv_ids: Option<Vec<String>>,
+        #[serde(default)]
+        year: Option<i32>,
+    },
 }

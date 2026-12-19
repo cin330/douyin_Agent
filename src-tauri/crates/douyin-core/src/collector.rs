@@ -1045,32 +1045,6 @@ pub fn build_export_args(names: &[String], out_dir: &Path) -> Vec<String> {
     args
 }
 
-/// 调用采集子进程 `list` 刷新抖音私信会话列表并更新 `data/collector/conversations.json`。
-pub async fn list_conversations_via_worker(
-    paths: &Paths,
-    cancel: Option<CancellationToken>,
-) -> Result<Vec<CollectorConversation>> {
-    paths.ensure()?;
-    let out_file = paths.collector().join("conversations.json");
-    let args = build_list_args(&out_file);
-    let out = run_worker(paths, &args, cancel, |_| {}, |_| {}).await?;
-    if out.fatal_hint.is_some() || out.exit_code != 0 {
-        let msg = out.failure_message(&format!(
-            "刷新会话列表失败（退出码 {}），请确认已登录抖音后重试",
-            out.exit_code
-        ));
-        return Err(CoreError::Collector(msg));
-    }
-    for evt in out.events.iter().rev() {
-        if evt.get("event").and_then(Value::as_str) == Some("conversations") {
-            if let Some(arr) = evt.get("items").and_then(Value::as_array) {
-                return Ok(parse_conversation_items(arr));
-            }
-        }
-    }
-    Ok(cached_conversations(paths))
-}
-
 /// 调用 `core.collector.worker list --out <conversations.json>` 实时拉取抖音会话列表
 /// （优先读取 worker 持久化的 `conversations.json`，为空时回退 `@@conversations` 事件）。
 pub async fn refresh_conversations(

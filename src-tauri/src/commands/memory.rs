@@ -1,41 +1,62 @@
-//! MemoryView 对应 IPC 服务与 Tauri 命令：只读概览、精确统计、热力图下钻、画像与离线年度报告。
+//! MemoryView 对应 IPC 服务与 Tauri 命令：只读概览、统一范围统计、热力图下钻、圈子预设、范围化心象与离线年度报告。
 
 use crate::commands::{
-    MonthlyDto, OriginalDto, ProfileDto, RankDto, StatsDataDto, StatsTotalsDto, TopicDto,
+    AvailableContactDto, CommonShareDto, MonthlyDto, OriginalDto, ProfileDto, RankDto,
+    StatsDataDto, StatsTotalsDto, TopicDto,
 };
 use crate::state::AppState;
 use douyin_core::db::{self, OverviewData};
 use douyin_core::profiler;
 use douyin_core::report;
+use douyin_core::scopes::{self, ContactGroup, ProfileScope};
 use douyin_core::stats::{self, StatsFilter};
-use std::fs;
 
 pub fn get_overview_impl(state: &AppState) -> Result<OverviewData, String> {
     let cfg = state.load_config()?;
     db::read_overview(&state.paths, cfg.privacy.include_groups).map_err(|e| e.to_user_message())
 }
 
-pub fn get_stats_impl(state: &AppState, year: Option<i32>) -> Result<StatsDataDto, String> {
+pub fn get_stats_impl(
+    state: &AppState,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<StatsDataDto, String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
-        return Ok(empty_stats());
+        return Ok(empty_stats(vec![]));
     };
     if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
-        return Ok(empty_stats());
+        return Ok(empty_stats(vec![]));
     }
-    let rep = stats::compute(
-        &conn,
-        &StatsFilter {
-            year,
-            include_groups: cfg.privacy.include_groups,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_user_message())?;
+    let available_contacts = stats::list_available_contacts(&conn, cfg.privacy.include_groups)
+        .map_err(|e| e.to_user_message())?
+        .into_iter()
+        .map(|c| AvailableContactDto {
+            id: c.id,
+            name: c.name,
+            messages: c.messages,
+            is_group: c.is_group,
+        })
+        .collect::<Vec<_>>();
+
+    let filter = StatsFilter {
+        year,
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    let rep = stats::compute(&conn, &filter).map_err(|e| e.to_user_message())?;
 
     Ok(StatsDataDto {
         totals: StatsTotalsDto {
             messages: rep.totals.messages,
+            mine: rep.totals.mine,
+            theirs: rep.totals.theirs,
+            chars_mine: rep.totals.chars_mine,
+            chars_theirs: rep.totals.chars_theirs,
             contacts: rep.totals.contacts,
             active_days: rep.totals.active_days,
             shares: rep.totals.shares,
@@ -63,6 +84,18 @@ pub fn get_stats_impl(state: &AppState, year: Option<i32>) -> Result<StatsDataDt
                     .my_reply_median
                     .map(|s| ((s as f64) / 60.0).round() as i64)
                     .unwrap_or(0),
+                is_group: c.is_group,
+                chars_mine: c.chars_mine,
+                chars_theirs: c.chars_theirs,
+                my_starts: c.my_starts,
+                their_starts: c.their_starts,
+                my_reply_median_secs: c.my_reply_median,
+                their_reply_median_secs: c.their_reply_median,
+                my_reply_samples: c.my_reply_samples,
+                their_reply_samples: c.their_reply_samples,
+                shares_sent: c.shares_sent,
+                shares_received: c.shares_received,
+                longest_streak: c.longest_streak,
             })
             .collect(),
         topics: rep
@@ -77,13 +110,30 @@ pub fn get_stats_impl(state: &AppState, year: Option<i32>) -> Result<StatsDataDt
         authors: rep.share_authors_top,
         words: rep.words_top,
         emoji: rep.emoji_top,
+        common_shares: rep
+            .common_shares
+            .into_iter()
+            .map(|v| CommonShareDto {
+                item_id: v.item_id,
+                title: v.title,
+                author: v.author,
+                topic: v.topic,
+                count_mine: v.count_mine,
+                count_theirs: v.count_theirs,
+            })
+            .collect(),
+        available_contacts,
     })
 }
 
-fn empty_stats() -> StatsDataDto {
+fn empty_stats(available_contacts: Vec<AvailableContactDto>) -> StatsDataDto {
     StatsDataDto {
         totals: StatsTotalsDto {
             messages: 0,
+            mine: 0,
+            theirs: 0,
+            chars_mine: 0,
+            chars_theirs: 0,
             contacts: 0,
             active_days: 0,
             shares: 0,
@@ -95,6 +145,8 @@ fn empty_stats() -> StatsDataDto {
         authors: vec![],
         words: vec![],
         emoji: vec![],
+        common_shares: vec![],
+        available_contacts,
     }
 }
 
@@ -103,6 +155,9 @@ pub fn get_slot_impl(
     year: Option<i32>,
     weekday: u32,
     hour: u32,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<Vec<OriginalDto>, String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
@@ -111,15 +166,15 @@ pub fn get_slot_impl(
     if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
         return Ok(vec![]);
     }
-    let rows = stats::slot_messages(
-        &conn,
+    let filter = StatsFilter {
         year,
-        weekday,
-        hour,
-        cfg.privacy.include_groups,
-        30,
-    )
-    .map_err(|e| e.to_user_message())?;
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    let rows = stats::slot_messages_filtered(&conn, &filter, weekday, hour, 30)
+        .map_err(|e| e.to_user_message())?;
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
@@ -132,22 +187,104 @@ pub fn get_slot_impl(
         .collect())
 }
 
-pub fn get_profile_impl(state: &AppState) -> Result<ProfileDto, String> {
+pub fn get_profile_impl(
+    state: &AppState,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+) -> Result<ProfileDto, String> {
     let cfg = state.load_config()?;
-    let text = fs::read_to_string(state.paths.profile()).unwrap_or_default();
-    let estimate = match profiler::estimate(&state.paths, Some(&cfg)) {
+    let scope = ProfileScope::from_input(conv_ids.as_deref(), year);
+    if scope.is_empty() {
+        return Ok(ProfileDto {
+            text: String::new(),
+            manual_notes: String::new(),
+            estimate: "请先选择至少一位联系人，再生成心象".to_string(),
+            title: "未选择对象".to_string(),
+            scope_type: "empty".to_string(),
+            updated_at: None,
+            exists: false,
+        });
+    }
+    let conn = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())?;
+    let title = scopes::resolve_scope_title(conn.as_ref(), &scope, cfg.privacy.include_groups);
+    let rec = scopes::load_scoped_profile(conn.as_ref(), &state.paths, &scope)
+        .map_err(|e| e.to_user_message())?;
+    let estimate = match profiler::estimate_scoped(&state.paths, Some(&cfg), conv_ids.as_deref(), year)
+    {
         Ok(plan) if !plan.contacts.is_empty() => plan.summary(),
-        _ => "暂无聊天记录，导入并建库后可生成心象".to_string(),
+        _ => "当前筛选范围暂无聊天记录，导入或调整范围后可生成心象".to_string(),
     };
-    Ok(ProfileDto { text, estimate })
+    match rec {
+        Some(r) => Ok(ProfileDto {
+            text: r.content_md,
+            manual_notes: r.manual_notes,
+            estimate,
+            title: if r.title.is_empty() { title } else { r.title },
+            scope_type: scope.scope_type.as_str().to_string(),
+            updated_at: Some(r.updated_at),
+            exists: true,
+        }),
+        None => Ok(ProfileDto {
+            text: String::new(),
+            manual_notes: String::new(),
+            estimate,
+            title,
+            scope_type: scope.scope_type.as_str().to_string(),
+            updated_at: None,
+            exists: false,
+        }),
+    }
 }
 
-pub fn save_profile_impl(state: &AppState, text: String) -> Result<(), String> {
+pub fn save_profile_impl(
+    state: &AppState,
+    text: String,
+    manual_notes: Option<String>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+) -> Result<(), String> {
+    let cfg = state.load_config()?;
+    let scope = ProfileScope::from_input(conv_ids.as_deref(), year);
+    if scope.is_empty() {
+        return Err("未选择聊天对象，无法保存心象".to_string());
+    }
     state.paths.ensure().map_err(|e| e.to_user_message())?;
-    let tmp = state.paths.profile().with_extension("md.tmp");
-    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("保存心象失败：{}", e))?;
-    fs::rename(&tmp, state.paths.profile()).map_err(|e| format!("保存心象失败：{}", e))?;
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    let title = scopes::resolve_scope_title(Some(&conn), &scope, cfg.privacy.include_groups);
+    let (body, notes) = match manual_notes {
+        Some(n) => (text, n),
+        None => scopes::extract_body_and_manual(&text),
+    };
+    scopes::upsert_profile_record(&conn, &scope, &title, &body, &notes)
+        .map_err(|e| e.to_user_message())?;
+    if scope.is_all_time_global() {
+        scopes::mirror_global_profile(&state.paths, &body, &notes)
+            .map_err(|e| format!("心象已入库，但同步写入 my_profile.md 失败（可重试保存）：{}", e))?;
+    }
     Ok(())
+}
+
+pub fn list_contact_groups_impl(state: &AppState) -> Result<Vec<ContactGroup>, String> {
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    scopes::list_contact_groups(&conn).map_err(|e| e.to_user_message())
+}
+
+pub fn save_contact_group_impl(
+    state: &AppState,
+    id: Option<String>,
+    name: String,
+    conv_ids: Vec<String>,
+) -> Result<ContactGroup, String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    scopes::save_contact_group(&conn, id.as_deref(), &name, &conv_ids)
+        .map_err(|e| e.to_user_message())
+}
+
+pub fn delete_contact_group_impl(state: &AppState, id: String) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    scopes::delete_contact_group(&conn, &id).map_err(|e| e.to_user_message())
 }
 
 pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
@@ -196,8 +333,11 @@ pub fn get_overview(state: tauri::State<'_, AppState>) -> Result<OverviewData, S
 pub fn get_stats(
     state: tauri::State<'_, AppState>,
     year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<StatsDataDto, String> {
-    get_stats_impl(&state, year)
+    get_stats_impl(&state, year, conv_ids, since, until)
 }
 
 #[cfg(feature = "desktop")]
@@ -207,20 +347,56 @@ pub fn get_slot(
     year: Option<i32>,
     weekday: u32,
     hour: u32,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<Vec<OriginalDto>, String> {
-    get_slot_impl(&state, year, weekday, hour)
+    get_slot_impl(&state, year, weekday, hour, conv_ids, since, until)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn get_profile(state: tauri::State<'_, AppState>) -> Result<ProfileDto, String> {
-    get_profile_impl(&state)
+pub fn get_profile(
+    state: tauri::State<'_, AppState>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+) -> Result<ProfileDto, String> {
+    get_profile_impl(&state, conv_ids, year)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn save_profile(state: tauri::State<'_, AppState>, text: String) -> Result<(), String> {
-    save_profile_impl(&state, text)
+pub fn save_profile(
+    state: tauri::State<'_, AppState>,
+    text: String,
+    manual_notes: Option<String>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+) -> Result<(), String> {
+    save_profile_impl(&state, text, manual_notes, conv_ids, year)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn list_contact_groups(state: tauri::State<'_, AppState>) -> Result<Vec<ContactGroup>, String> {
+    list_contact_groups_impl(&state)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn save_contact_group(
+    state: tauri::State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    conv_ids: Vec<String>,
+) -> Result<ContactGroup, String> {
+    save_contact_group_impl(&state, id, name, conv_ids)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn delete_contact_group(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_contact_group_impl(&state, id)
 }
 
 #[cfg(feature = "desktop")]

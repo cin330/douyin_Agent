@@ -8,7 +8,7 @@ use douyin_core::config::{AppConfig, Paths};
 use douyin_core::embedder::Embedder;
 use douyin_core::error::CoreError;
 use douyin_core::loader::import_paths;
-use douyin_core::profiler::build_profile;
+use douyin_core::profiler::build_profile_scoped;
 use douyin_core::tasks::TaskProgressEvent;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -430,7 +430,7 @@ async fn execute_task(
             .await?;
             Ok(())
         }
-        TaskStartRequestDto::Profile => {
+        TaskStartRequestDto::Profile { conv_ids, year } => {
             push_progress(
                 &emit,
                 &tid,
@@ -441,7 +441,8 @@ async fn execute_task(
                 None,
             );
             let cb = make_stage_cb(Arc::clone(&emit), tid.clone(), 12.0, 86.0);
-            build_profile(&paths, Some(&cfg), None, Some(cancel), Some(cb)).await?;
+            build_profile_scoped(&paths, Some(&cfg), conv_ids, year, None, Some(cancel), Some(cb))
+                .await?;
             Ok(())
         }
     }
@@ -464,7 +465,7 @@ where
     let emit_fn: EmitFn = Arc::new(Mutex::new(Box::new(emit)));
 
     crate::commands::spawn_bg(async move {
-        let is_indexing = !matches!(req, TaskStartRequestDto::Profile);
+        let is_indexing = !matches!(req, TaskStartRequestDto::Profile { .. });
         let result = execute_task(
             req,
             paths,
@@ -558,7 +559,7 @@ pub async fn start_task(
         TaskStartRequestDto::Sync { .. } => "记忆同步与建库",
         TaskStartRequestDto::Import { .. } => "文件导入与建库",
         TaskStartRequestDto::Build => "知识库索引更新",
-        TaskStartRequestDto::Profile => "心象生成",
+        TaskStartRequestDto::Profile { .. } => "心象生成",
     };
     spawn_task(&state, req, move |ev| {
         if ev.status == "done" {

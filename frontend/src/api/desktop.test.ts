@@ -171,6 +171,26 @@ describe('请求参数和 Channel', () => {
       ['choose_files', {}],
     ])
   })
+  it('Phase 1 范围筛选、圈子管理与范围化心象透传约定参数名', async () => {
+    await bridge.getStats(2025, { convIds: ['c_a', 'c_b'] })
+    await bridge.getStats(null, { convIds: ['c_a'], since: 100, until: 200 })
+    await bridge.getSlot(2025, 2, 20, { convIds: ['c_a', 'c_b'] })
+    await bridge.getProfile({ convIds: ['c_a'], year: 2025 })
+    await bridge.saveProfile('正文', { manualNotes: '备注', convIds: ['c_a'], year: 2025 })
+    await bridge.listContactGroups()
+    await bridge.saveContactGroup('大学室友', ['c_a', 'c_b'], 'g1')
+    await bridge.deleteContactGroup('g1')
+    expect(calls.mock.calls).toEqual([
+      ['get_stats', { year: 2025, convIds: ['c_a', 'c_b'] }],
+      ['get_stats', { year: null, convIds: ['c_a'], since: 100, until: 200 }],
+      ['get_slot', { year: 2025, weekday: 2, hour: 20, convIds: ['c_a', 'c_b'] }],
+      ['get_profile', { convIds: ['c_a'], year: 2025 }],
+      ['save_profile', { text: '正文', manualNotes: '备注', convIds: ['c_a'], year: 2025 }],
+      ['list_contact_groups', {}],
+      ['save_contact_group', { id: 'g1', name: '大学室友', convIds: ['c_a', 'c_b'] }],
+      ['delete_contact_group', { id: 'g1' }],
+    ])
+  })
 })
 
 it('临时输入的密钥保留在同一服务，更换接口时立即清空', async () => {

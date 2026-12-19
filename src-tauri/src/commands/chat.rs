@@ -92,10 +92,13 @@ where
             &mut safe_emit,
         )
         .await;
-        if let Err(e) = res {
-            safe_emit(StreamEvent::Error {
+        match res {
+            Err(e) => safe_emit(StreamEvent::Error {
                 message: e.to_user_message(),
-            });
+            }),
+            Ok(_) => safe_emit(StreamEvent::Error {
+                message: "问答意外中止，请重试".to_string(),
+            }),
         }
         tasks.finish(&tid);
     });

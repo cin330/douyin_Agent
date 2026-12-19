@@ -13,10 +13,16 @@ use crate::error::{CoreError, Result};
 use crate::etl::{is_low_value, take_chars};
 use crate::llm::{ChatMessage, ChatOptions, LlmClient};
 use crate::masking::Masker;
-use crate::stats::{compute as compute_stats, stats_card, StatsFilter};
+use crate::scopes::{
+    self, load_scoped_profile, mirror_global_profile, resolve_scope_title, upsert_profile_record,
+    ProfileScope, ScopeType,
+};
+use crate::stats::{
+    append_filter_sql, compute as compute_stats, stats_card, year_range, StatsFilter,
+};
 use chrono::Local;
 use futures::stream::{self, StreamExt};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -25,7 +31,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
-pub const MANUAL_HEADER: &str = "## 手动补充";
+pub const MANUAL_HEADER: &str = scopes::MANUAL_HEADER;
 pub const MANUAL_DEFAULT: &str =
     "## 手动补充\n\n（在这里写 AI 不知道或者说错的事，重新生成心象时这一节会原样保留）\n";
 pub const MAX_WINDOWS_PER_CONTACT: usize = 24;
@@ -91,20 +97,33 @@ impl ProfilePlan {
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>()
             .join("、");
-        let mut lines = vec![
-            format!("心象将涵盖 {} 个聊天对象：{}", self.contacts.len(), names),
-            format!(
-                "共 {} 段聊天窗口，其中 {} 段已有缓存，这次需要提炼 {} 段，约 {:.1} 万字",
+        let mut lines = vec![format!(
+            "心象将涵盖 {} 个聊天对象：{}",
+            self.contacts.len(),
+            names
+        )];
+        if todo.is_empty() && !self.windows.is_empty() {
+            lines.push(format!(
+                "共 {} 段聊天窗口，已全部命中缓存（无需重新提炼窗口）",
+                self.windows.len()
+            ));
+            lines.push(format!(
+                "仅关系整理与最终汇总可能调用大模型（最多约 {} 次，已有联系人摘要也会尽量复用缓存）",
+                self.contacts.len() + 1
+            ));
+        } else {
+            lines.push(format!(
+                "共 {} 段聊天窗口，其中 {} 段命中缓存，需新提炼 {} 段（约 {:.1} 万字）",
                 self.windows.len(),
                 self.cached.len(),
                 todo.len(),
                 chars as f64 / 10000.0
-            ),
-            format!(
-                "预计调用大模型约 {} 次",
+            ));
+            lines.push(format!(
+                "加上关系整理与最终汇总，预计调用大模型约 {} 次",
                 todo.len() + self.contacts.len() + 1
-            ),
-        ];
+            ));
+        }
         if self.sampled_out > 0 {
             lines.push(format!(
                 "（聊天特别多的会话按时间均匀抽样，跳过了 {} 段）",
@@ -115,13 +134,26 @@ impl ProfilePlan {
     }
 }
 
-fn load_lines(conn: &Connection, conv_id: &str, contact: &str) -> Result<Vec<(i64, String)>> {
-    let mut stmt = conn.prepare(
+fn load_lines(
+    conn: &Connection,
+    conv_id: &str,
+    contact: &str,
+    range: Option<(i64, i64)>,
+) -> Result<Vec<(i64, String)>> {
+    let mut sql = String::from(
         "SELECT m.ts, m.is_me, m.sender_name, m.kind, m.content, v.topic
          FROM messages m LEFT JOIN shared_videos v ON v.item_id = m.item_id
-         WHERE m.conv_id = ?1 ORDER BY m.ts, m.id",
-    )?;
-    let rows = stmt.query_map(params![conv_id], |r| {
+         WHERE m.conv_id = ?1",
+    );
+    let mut args: Vec<SqlValue> = vec![SqlValue::Text(conv_id.to_string())];
+    if let Some((since, until)) = range {
+        sql.push_str(" AND m.ts >= ?2 AND m.ts <= ?3");
+        args.push(SqlValue::Integer(since));
+        args.push(SqlValue::Integer(until));
+    }
+    sql.push_str(" ORDER BY m.ts, m.id");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -220,18 +252,44 @@ pub fn make_plan_with_model_tag(
     cfg: &AppConfig,
     map_tag: &str,
 ) -> Result<ProfilePlan> {
+    make_plan_scoped(conn, cfg, map_tag, None, None)
+}
+
+/// 按统一范围（`conv_ids`）与年份（`year`）切窗前过滤并规划画像任务。
+pub fn make_plan_scoped(
+    conn: &Connection,
+    cfg: &AppConfig,
+    map_tag: &str,
+    conv_ids: Option<&[String]>,
+    year: Option<i32>,
+) -> Result<ProfilePlan> {
+    let scope = ProfileScope::from_input(conv_ids, year);
+    if scope.is_empty() {
+        return Ok(ProfilePlan::default());
+    }
     let mut plan = ProfilePlan::default();
-    let filter = if cfg.privacy.include_groups {
-        ""
-    } else {
-        "WHERE type != 'group'"
+    let filter = StatsFilter {
+        year,
+        conv_ids: scope.filter_conv_ids(),
+        include_groups: cfg.privacy.include_groups,
+        ..Default::default()
     };
-    let mut stmt = conn.prepare(&format!(
-        "SELECT id, name, msg_count FROM conversations {} ORDER BY msg_count DESC LIMIT ?1",
-        filter
-    ))?;
+
+    let mut sql = String::from(
+        "SELECT c.id, c.name, COUNT(m.id) AS cnt \
+         FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
+    );
+    let mut args: Vec<SqlValue> = Vec::new();
+    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    sql.push_str(" GROUP BY c.id, c.name HAVING cnt > 0 ORDER BY cnt DESC, c.id ASC");
+    if scope.scope_type == ScopeType::All {
+        sql.push_str(" LIMIT ?");
+        args.push(SqlValue::Integer(cfg.profile.top_contacts as i64));
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
     let rows: Vec<PlanContact> = stmt
-        .query_map(params![cfg.profile.top_contacts as i64], |r| {
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             Ok(PlanContact {
                 conv_id: r.get(0)?,
                 name: r.get(1)?,
@@ -240,8 +298,9 @@ pub fn make_plan_with_model_tag(
         })?
         .collect::<std::result::Result<_, _>>()?;
 
+    let range = year.map(year_range);
     for c in rows {
-        let lines = load_lines(conn, &c.conv_id, &c.name)?;
+        let lines = load_lines(conn, &c.conv_id, &c.name, range)?;
         let mut ws = build_windows(&lines, &c.conv_id, &c.name, cfg.profile.window_chars);
         if ws.len() > MAX_WINDOWS_PER_CONTACT {
             let total = ws.len();
@@ -263,10 +322,12 @@ pub fn make_plan_with_model_tag(
     let allow_legacy_fallback = prev_tag.is_none();
 
     let mut all_hashes = HashSet::new();
-    let mut cstmt = conn.prepare("SELECT window_hash FROM conv_summaries")?;
-    let cached = cstmt.query_map([], |r| r.get::<_, String>(0))?;
-    for row in cached {
-        all_hashes.insert(row?);
+    if db::table_exists(conn, "conv_summaries")? {
+        let mut cstmt = conn.prepare("SELECT window_hash FROM conv_summaries")?;
+        let cached = cstmt.query_map([], |r| r.get::<_, String>(0))?;
+        for row in cached {
+            all_hashes.insert(row?);
+        }
     }
 
     for w in &plan.windows {
@@ -279,6 +340,15 @@ pub fn make_plan_with_model_tag(
 }
 
 pub fn estimate(paths: &Paths, cfg: Option<&AppConfig>) -> Result<ProfilePlan> {
+    estimate_scoped(paths, cfg, None, None)
+}
+
+pub fn estimate_scoped(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    conv_ids: Option<&[String]>,
+    year: Option<i32>,
+) -> Result<ProfilePlan> {
     let owned_cfg;
     let cfg = match cfg {
         Some(c) => c,
@@ -290,18 +360,38 @@ pub fn estimate(paths: &Paths, cfg: Option<&AppConfig>) -> Result<ProfilePlan> {
     let Some(conn) = db::open_readonly(paths)? else {
         return Ok(ProfilePlan::default());
     };
-    if !db::table_exists(&conn, "conversations")? {
+    if !db::table_exists(&conn, "conversations")? || !db::table_exists(&conn, "messages")? {
         return Ok(ProfilePlan::default());
     }
-    make_plan(&conn, cfg)
+    let router = LlmRouter::from_config(cfg, None);
+    let map_tag = router.cache_tag(LlmTask::ProfileMap);
+    make_plan_scoped(&conn, cfg, &map_tag, conv_ids, year)
 }
 
-fn owner_samples(conn: &Connection, cfg: &AppConfig, mut masker: Option<&mut Masker>) -> Result<String> {
-    let mut stmt = conn.prepare(
-        "SELECT ts, content FROM messages WHERE is_me = 1 AND kind IN ('text', 'voice') ORDER BY ts",
-    )?;
+fn owner_samples_scoped(
+    conn: &Connection,
+    cfg: &AppConfig,
+    scope: &ProfileScope,
+    mut masker: Option<&mut Masker>,
+) -> Result<String> {
+    let filter = StatsFilter {
+        year: scope.year,
+        conv_ids: scope.filter_conv_ids(),
+        include_groups: cfg.privacy.include_groups,
+        ..Default::default()
+    };
+    let mut sql = String::from(
+        "SELECT m.ts, m.content FROM messages m JOIN conversations c ON c.id = m.conv_id \
+         WHERE m.is_me = 1 AND m.kind IN ('text', 'voice')",
+    );
+    let mut args: Vec<SqlValue> = Vec::new();
+    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    sql.push_str(" ORDER BY m.ts");
+    let mut stmt = conn.prepare(&sql)?;
     let rows: Vec<(i64, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<std::result::Result<Vec<(i64, String)>, _>>()?
         .into_iter()
         .filter(|(_, c)| !is_low_value(c))
@@ -350,17 +440,6 @@ fn save_summary(conn: &Connection, conv_id: &str, key: &str, summary: &str) -> R
     Ok(())
 }
 
-fn manual_section(paths: &Paths) -> String {
-    let Ok(text) = fs::read_to_string(paths.profile()) else {
-        return MANUAL_DEFAULT.to_string();
-    };
-    if let Some(idx) = text.find(MANUAL_HEADER) {
-        format!("{}\n", text[idx..].trim_end())
-    } else {
-        MANUAL_DEFAULT.to_string()
-    }
-}
-
 fn read_prompt(paths: &Paths, name: &str) -> String {
     fs::read_to_string(paths.prompts_dir().join(format!("{}.md", name))).unwrap_or_default()
 }
@@ -381,6 +460,19 @@ pub async fn build_profile(
     cancel: Option<CancellationToken>,
     on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
 ) -> Result<ProfileBuildResult> {
+    build_profile_scoped(paths, cfg, None, None, llm, cancel, on_progress).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn build_profile_scoped(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+    llm: Option<Arc<LlmClient>>,
+    cancel: Option<CancellationToken>,
+    on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
+) -> Result<ProfileBuildResult> {
     let owned_cfg = match cfg {
         Some(c) => c.clone(),
         None => load_config(paths)?,
@@ -389,15 +481,39 @@ pub async fn build_profile(
         Some(client) => Arc::new(LlmRouter::single(client, Some(paths))),
         None => Arc::new(LlmRouter::from_config(&owned_cfg, Some(paths))),
     };
-    build_profile_with_router(paths, Some(&owned_cfg), router, cancel, on_progress).await
+    build_profile_scoped_with_router(
+        paths,
+        Some(&owned_cfg),
+        conv_ids,
+        year,
+        router,
+        cancel,
+        on_progress,
+    )
+    .await
 }
 
-/// 基于双模型路由的个人画像 Map-Reduce 生成器：
-/// - Map 窗口提炼 & 联系人摘要路由至 Fast 模型（关闭思考模式，按模型版本隔离缓存）；
-/// - 最终总画像 Reduce 路由至 Main 模型。
+/// 基于双模型路由的个人画像 Map-Reduce 生成器（全员全时段默认入口）。
 pub async fn build_profile_with_router(
     paths: &Paths,
     cfg: Option<&AppConfig>,
+    router: Arc<LlmRouter>,
+    cancel: Option<CancellationToken>,
+    on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
+) -> Result<ProfileBuildResult> {
+    build_profile_scoped_with_router(paths, cfg, None, None, router, cancel, on_progress).await
+}
+
+/// 基于双模型路由的范围化心象 Map-Reduce 生成器：
+/// - 切窗、关系摘要、本人抽样与统计卡片共用 `conv_ids × year` 筛选条件；
+/// - 按 `all / single / multi` 选用 `profile_reduce` / `profile_pair` / `profile_group` 模板；
+/// - 写入 `profiles` 表并保留既有 `manual_notes`；仅全员全时段快照同步镜像至 `data/my_profile.md`。
+#[allow(clippy::too_many_arguments)]
+pub async fn build_profile_scoped_with_router(
+    paths: &Paths,
+    cfg: Option<&AppConfig>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
     router: Arc<LlmRouter>,
     cancel: Option<CancellationToken>,
     on_progress: Option<Arc<dyn Fn(&str, usize, usize) + Send + Sync>>,
@@ -407,6 +523,12 @@ pub async fn build_profile_with_router(
         Some(c) => c.clone(),
         None => load_config(&paths)?,
     };
+    let scope = ProfileScope::from_input(conv_ids.as_deref(), year);
+    if scope.is_empty() {
+        return Err(CoreError::Config(
+            "未选择聊天对象，请先选择联系人后再生成心象".to_string(),
+        ));
+    }
     paths.ensure()?;
     let conn = db::connect(&paths)?;
     let map_tag = router.cache_tag(LlmTask::ProfileMap);
@@ -414,9 +536,11 @@ pub async fn build_profile_with_router(
     let prev_map_tag = db::get_meta(&conn, PROFILE_MAP_TAG_META)?;
     let allow_legacy_fallback = prev_map_tag.is_none();
 
-    let plan = make_plan_with_model_tag(&conn, &cfg, &map_tag)?;
+    let plan = make_plan_scoped(&conn, &cfg, &map_tag, conv_ids.as_deref(), year)?;
     if plan.contacts.is_empty() {
-        return Err(CoreError::Llm("还没有可用的聊天记录，请先导入".to_string()));
+        return Err(CoreError::Llm(
+            "当前筛选范围还没有可用的聊天记录，请调整对象或年份后重试".to_string(),
+        ));
     }
 
     let mut masker = if cfg.privacy.masking {
@@ -621,7 +745,7 @@ pub async fn build_profile_with_router(
     }
     db::set_meta(&conn, PROFILE_CONTACT_TAG_META, &contact_tag)?;
 
-    // 3. 合：总画像（路由至 Main 模型）
+    // 3. 合：按范围汇总画像（路由至 Main 模型）
     if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
         return Err(CoreError::Cancelled);
     }
@@ -629,18 +753,28 @@ pub async fn build_profile_with_router(
         &compute_stats(
             &conn,
             &StatsFilter {
+                year: scope.year,
+                conv_ids: scope.filter_conv_ids(),
                 include_groups: cfg.privacy.include_groups,
                 ..Default::default()
             },
         )?,
         8,
     );
-    let samples = owner_samples(&conn, &cfg, masker.as_mut())?;
+    let samples = owner_samples_scoped(&conn, &cfg, &scope, masker.as_mut())?;
     if let Some(m) = &mut masker {
         m.save(&conn)?;
     }
 
-    let reduce_tpl = read_prompt(&paths, "profile_reduce");
+    let tpl_name = match scope.scope_type {
+        ScopeType::Single => "profile_pair",
+        ScopeType::Multi => "profile_group",
+        ScopeType::All | ScopeType::Empty => "profile_reduce",
+    };
+    let mut reduce_tpl = read_prompt(&paths, tpl_name);
+    if reduce_tpl.trim().is_empty() {
+        reduce_tpl = read_prompt(&paths, "profile_reduce");
+    }
     let reduce_prompt = reduce_tpl
         .replace("{stats}", &stats_str)
         .replace("{contacts}", &contact_texts.join("\n\n"))
@@ -664,21 +798,44 @@ pub async fn build_profile_with_router(
         cb("汇总心象", 1, 1);
     }
 
+    let title = resolve_scope_title(Some(&conn), &scope, cfg.privacy.include_groups);
+    let heading = if scope.is_all_time_global() {
+        "心象"
+    } else {
+        title.as_str()
+    };
+    let scope_note = match scope.year {
+        Some(y) => format!("{} 年 · {} 个聊天对象", y, plan.contacts.len()),
+        None => format!("全部时间 · {} 个聊天对象", plan.contacts.len()),
+    };
     let header = format!(
-        "# 心象\n\n> 生成于 {}，依据 {} 个聊天对象的记录。可以直接修改这个文件；问答时 AI 会参考它。\n\n",
+        "# {}\n\n> 生成于 {}，依据 {} 的记录。可以直接修改，重新生成时「人工补充」将独立保留。\n\n",
+        heading,
         Local::now().format("%Y-%m-%d %H:%M"),
-        plan.contacts.len()
+        scope_note
     );
-    let full = format!("{}{}\n\n{}", header, body, manual_section(&paths));
-    let tmp = paths.profile().with_extension("md.tmp");
-    fs::write(&tmp, full.as_bytes())?;
-    fs::rename(&tmp, paths.profile())?;
+    let content_md = format!("{}{}", header, body);
+
+    // 保留已有人工补充（兼容旧版 my_profile.md）
+    let existing_manual = load_scoped_profile(Some(&conn), &paths, &scope)?
+        .map(|r| r.manual_notes)
+        .unwrap_or_default();
+
+    let saved_rec = upsert_profile_record(&conn, &scope, &title, &content_md, &existing_manual)?;
+
+    // 仅全员全时段画像镜像到 data/my_profile.md；单人、圈子及年度快照不得覆盖该文件
+    let out_path = if scope.is_all_time_global() {
+        mirror_global_profile(&paths, &content_md, &existing_manual)?;
+        paths.profile().display().to_string()
+    } else {
+        format!("db:profiles/{}", saved_rec.id)
+    };
 
     Ok(ProfileBuildResult {
         windows_new: done,
         windows_failed: total_todo.saturating_sub(done),
         contacts: contact_texts.len(),
-        path: paths.profile().display().to_string(),
+        path: out_path,
         errors: errors.into_iter().take(3).collect(),
     })
 }
