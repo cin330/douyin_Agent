@@ -1,9 +1,26 @@
 <script setup lang="ts">
 import QuickSettings from "../components/QuickSettings.vue"
 import { ref, computed, watch } from 'vue'
-import { Cpu, ShieldCheck, PlugZap, Save, Cloud, RefreshCw } from '@lucide/vue'
-import { bridge, demo, normalizeBaseUrl, type AppConfig } from '../api/bridge'
+import {
+  Cpu,
+  ShieldCheck,
+  PlugZap,
+  Save,
+  Cloud,
+  RefreshCw,
+  Download,
+  ExternalLink,
+  Sparkles,
+} from '@lucide/vue'
+import {
+  bridge,
+  demo,
+  normalizeBaseUrl,
+  type AppConfig,
+  type UpdateCheckResult,
+} from '../api/bridge'
 import { useApp, failure } from '../stores/app'
+import { APP_VERSION, RELEASES_PAGE_URL, formatBytesMb } from '../changelog'
 import Overlay from '../components/Overlay.vue'
 const presets = [
   ['DeepSeek', 'https://api.deepseek.com', 'deepseek-flash'],
@@ -149,6 +166,37 @@ function toggleStoredKey() {
   cfg.value.llm.hasKey = !cfg.value.llm.hasKey
   error.value = status.value = ''
 }
+
+const checkingUpdate = ref(false)
+const updateInfo = ref<UpdateCheckResult | null>(null)
+const updateError = ref('')
+
+async function checkUpdate() {
+  if (checkingUpdate.value) return
+  checkingUpdate.value = true
+  updateError.value = ''
+  try {
+    updateInfo.value = await bridge.checkUpdate()
+  } catch (e) {
+    updateError.value = failure(e)
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+async function openRelease(url: string) {
+  try {
+    await bridge.openReleaseUrl(url)
+  } catch (e) {
+    updateError.value = failure(e)
+  }
+}
+
+function formatPublishedDate(iso?: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('zh-CN')
+}
 </script>
 <template>
   <header class="between">
@@ -270,6 +318,74 @@ function toggleStoredKey() {
       </section>
     </fieldset>
     <QuickSettings />
+    <section class="panel stack update-card">
+      <div class="between wrap">
+        <div>
+          <h2 class="row"><Sparkles />软件版本与更新</h2>
+          <small>当前版本：v{{ updateInfo?.currentVersion || APP_VERSION }} · 仅在手动点击时联网检查 GitHub Releases</small>
+        </div>
+        <div class="row wrap">
+          <button type="button" class="quiet" @click="app.openChangelog()">
+            <Sparkles />查看本次更新公告
+          </button>
+          <button type="button" :disabled="checkingUpdate" @click="checkUpdate">
+            <RefreshCw />{{ checkingUpdate ? '检查中…' : '检查更新' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="updateInfo"
+        class="update-banner stack"
+        :class="{ fresh: updateInfo.hasUpdate }"
+        role="status"
+      >
+        <div class="between wrap">
+          <div>
+            <strong>
+              {{
+                updateInfo.hasUpdate
+                  ? `发现新版本：${updateInfo.releaseName}（v${updateInfo.latestVersion}）`
+                  : `当前已是最新版本（v${updateInfo.currentVersion}）`
+              }}
+            </strong>
+            <small v-if="updateInfo.publishedAt">
+              · 发布于 {{ formatPublishedDate(updateInfo.publishedAt) }}
+            </small>
+          </div>
+          <div class="row wrap">
+            <button
+              v-if="updateInfo.hasUpdate && updateInfo.installerAsset"
+              type="button"
+              class="primary"
+              @click="openRelease(updateInfo.installerAsset.downloadUrl)"
+            >
+              <Download />下载安装包
+              <small v-if="updateInfo.installerAsset.size">
+                ({{ formatBytesMb(updateInfo.installerAsset.size) }})
+              </small>
+            </button>
+            <button
+              type="button"
+              class="quiet"
+              @click="openRelease(updateInfo.releaseUrl || RELEASES_PAGE_URL)"
+            >
+              <ExternalLink />前往发布页
+            </button>
+          </div>
+        </div>
+        <p v-if="updateInfo.releaseNotes" class="pre-line update-notes">
+          {{ updateInfo.releaseNotes }}
+        </p>
+      </div>
+
+      <div v-else-if="updateError" class="between wrap" role="status">
+        <span class="error">{{ updateError }}</span>
+        <button type="button" class="quiet" @click="openRelease(RELEASES_PAGE_URL)">
+          <ExternalLink />手动打开 Releases
+        </button>
+      </div>
+    </section>
   </form>
   <Overlay v-if="confirmRemoval" title="移除已保存的密钥？" @close="confirmRemoval = false">
     <p>保存这次修改会清除原接口的密钥。再次使用原接口时需要重新填写。</p>

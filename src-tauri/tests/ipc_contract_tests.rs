@@ -731,3 +731,21 @@ fn ipc_phase5_multi_platform_persons_merge_split_and_traceability() {
     let st_after = memory::get_stats_impl(&state, Some(2025), None, None, None).unwrap();
     assert_eq!(st_after.totals.messages, 2);
 }
+
+#[tokio::test]
+async fn ipc_check_update_respects_local_privacy_and_validates_release_url() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let mut cfg = douyin_core::config::AppConfig::default();
+    cfg.ai_mode = "local_privacy".to_string();
+    douyin_core::config::save_config(&cfg, &paths).unwrap();
+
+    let state = AppState::new(paths);
+    let err = setup::check_update_impl(&state).await.unwrap_err();
+    assert!(err.contains("本地隐私模式"));
+
+    let url_err = setup::open_release_url_impl("https://evil.example.com/setup.exe".into())
+        .unwrap_err();
+    assert!(url_err.contains("官方 GitHub"));
+}

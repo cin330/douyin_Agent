@@ -222,6 +222,8 @@ pub fn run() {
             commands::setup::save_config,
             commands::setup::test_llm_connection,
             commands::setup::list_models,
+            commands::setup::check_update,
+            commands::setup::open_release_url,
             commands::memory::get_stats,
             commands::memory::get_slot,
             commands::memory::get_profile,

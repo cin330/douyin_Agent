@@ -70,6 +70,8 @@ const desktop: AppBridge = {
     await checkStoredKey(cfg)
     return invoke('list_models', { cfg })
   },
+  checkUpdate: () => invoke('check_update'),
+  openReleaseUrl: (url) => invoke('open_release_url', { url }),
   getStats: (year, opts) => invoke('get_stats', { year, ...statsFilterArgs(opts) }),
   getSlot: (year, weekday, hour, opts) =>
     invoke('get_slot', { year, weekday, hour, ...statsFilterArgs(opts) }),

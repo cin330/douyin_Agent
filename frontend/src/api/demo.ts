@@ -15,6 +15,7 @@ import type {
   Session,
   StatsData,
   StatsFilterOptions,
+  UpdateCheckResult,
   UserFact,
 } from './types'
 
@@ -398,6 +399,25 @@ const mock: AppBridge = {
   async testLlmConnection() {
     await wait(460)
     return { ok: true, message: '演示连接成功，未请求真实接口。' }
+  },
+  async checkUpdate(): Promise<UpdateCheckResult> {
+    await wait(240)
+    return {
+      currentVersion: '0.2.0',
+      latestVersion: '0.2.0',
+      hasUpdate: false,
+      releaseName: '栖语 v0.2.0',
+      releaseNotes: '当前已是最新版本（预览模式未请求远端接口）。',
+      releaseUrl: 'https://github.com/cin330/douyin_Agent/releases',
+      publishedAt: '2026-12-20T08:00:00Z',
+      installerAsset: null,
+      checkedAt: Math.floor(Date.now() / 1000),
+    }
+  },
+  async openReleaseUrl(url) {
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
   },
   async getProfile(opts): Promise<ProfileData> {
     const norm = normalizeIds(opts?.convIds)

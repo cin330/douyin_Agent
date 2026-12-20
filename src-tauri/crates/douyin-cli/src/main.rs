@@ -25,6 +25,7 @@ use douyin_core::retriever::{
     SearchOptions,
 };
 use douyin_core::stats::{compute as compute_stats, stats_card, StatsFilter};
+use douyin_core::updater;
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -176,6 +177,11 @@ enum Cmd {
         /// 原生采集候选导出的 ChatLab JSONL 文件路径
         #[arg(long)]
         candidate: Option<PathBuf>,
+    },
+    /// 检查 GitHub Releases 是否有新版本
+    CheckUpdate {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -880,6 +886,30 @@ async fn run() -> douyin_core::error::Result<()> {
                     "parity": parity,
                 }))?
             );
+        }
+        Cmd::CheckUpdate { json } => {
+            let res = updater::check_for_updates(None, None, None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res.has_update {
+                println!(
+                    "发现新版本：v{}（当前 v{}）\n发布页：{}",
+                    res.latest_version, res.current_version, res.release_url
+                );
+                if let Some(asset) = &res.installer_asset {
+                    println!(
+                        "安装包：{}（{:.1} MB）\n下载地址：{}",
+                        asset.name,
+                        asset.size as f64 / (1024.0 * 1024.0),
+                        asset.download_url
+                    );
+                }
+            } else {
+                println!(
+                    "当前已是最新版本：v{}（最新 v{}）\n发布页：{}",
+                    res.current_version, res.latest_version, res.release_url
+                );
+            }
         }
     }
     Ok(())

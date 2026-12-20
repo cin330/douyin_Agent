@@ -4,7 +4,9 @@ import { X } from '@lucide/vue'
 defineProps<{ title: string; drawer?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const el = ref<HTMLDialogElement>()
-onMounted(() => el.value?.showModal())
+onMounted(() => {
+  if (typeof el.value?.showModal === 'function') el.value.showModal()
+})
 </script>
 <template>
   <dialog
