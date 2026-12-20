@@ -489,6 +489,16 @@ pub fn delete_memory_item(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+// 本地列表在缺少昵称时可能回退到会话 ID。模型只需要展示名。
+fn prompt_contact_name<'a>(name: &'a str, conv_id: &str) -> &'a str {
+    let name = name.trim();
+    if name.is_empty() || name == conv_id.trim() {
+        "未命名联系人"
+    } else {
+        name
+    }
+}
+
 /// 供问答注入的有效承诺/约定条目（仅 `status = 'open'`，优先当前联系人）。
 pub fn open_memory_items_for_prompt(
     conn: &Connection,
@@ -510,10 +520,8 @@ pub fn open_memory_items_for_prompt(
                 "recommendation" => "推荐",
                 _ => "事项",
             };
-            format!(
-                "- [{}] {} · 与 {}（{}）：{}",
-                label, it.time, it.contact_name, it.conv_id, it.summary
-            )
+            let name = prompt_contact_name(&it.contact_name, &it.conv_id);
+            format!("- [{}] {} · 与 {}：{}", label, it.time, name, it.summary)
         })
         .collect();
     Ok(lines.join("\n"))
@@ -1033,7 +1041,8 @@ pub fn active_user_facts_for_prompt(
             if cid.is_empty() {
                 format!("- [全局事实] {}", content)
             } else {
-                format!("- [关于 {}] {}", cname.unwrap_or(cid), content)
+                let name = prompt_contact_name(cname.as_deref().unwrap_or_default(), &cid);
+                format!("- [关于 {}] {}", name, content)
             }
         })
         .collect();

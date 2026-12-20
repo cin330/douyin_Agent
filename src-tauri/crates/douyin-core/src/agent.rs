@@ -164,15 +164,15 @@ fn current_time_banner(conn: &Connection, include_groups: bool) -> String {
     )
 }
 
-fn build_focused_contact_context(
+fn focused_profile_sections(
     conn: &Connection,
     conv_ids: &[String],
     since: Option<i64>,
     until: Option<i64>,
     include_groups: bool,
-) -> String {
+) -> Vec<String> {
     if conv_ids.is_empty() || conv_ids.len() > 4 {
-        return String::new();
+        return Vec::new();
     }
     let mut sections = Vec::new();
 
@@ -230,6 +230,18 @@ fn build_focused_contact_context(
         }
     }
 
+    sections
+}
+
+fn build_focused_contact_context(
+    conn: &Connection,
+    conv_ids: &[String],
+    since: Option<i64>,
+    until: Option<i64>,
+    include_groups: bool,
+) -> String {
+    // 四人上限只限制画像和统计，清单与事实始终按实际选择的范围查询。
+    let mut sections = focused_profile_sections(conn, conv_ids, since, until, include_groups);
     if let Ok(open_items) = open_memory_items_for_prompt(conn, Some(conv_ids), include_groups, 8) {
         if !open_items.is_empty() {
             sections.push(format!("### 有效承诺、约定与种草清单\n{}", open_items));
@@ -270,7 +282,7 @@ fn system_prompt(
     conn: &Connection,
     skills: &[&Skill],
     include_groups: bool,
-    focused_context: &str,
+    focused_context: Option<&str>,
     tools_enabled: bool,
 ) -> Result<String> {
     let tpl = fs::read_to_string(paths.prompts_dir().join("answer_system.md")).unwrap_or_else(|_| {
@@ -293,8 +305,8 @@ fn system_prompt(
         rendered = format!("{}\n\n{}", time_line, rendered);
     }
 
-    if !focused_context.is_empty() {
-        rendered.push_str(focused_context);
+    if let Some(context) = focused_context {
+        rendered.push_str(context);
     } else {
         if let Ok(facts) = active_user_facts_for_prompt(conn, None) {
             if !facts.is_empty() {
@@ -324,7 +336,7 @@ fn system_prompt(
 pub fn build_messages(
     question: &str,
     hits: &[Hit],
-    mut system: String,
+    system: String,
     mut masker: Option<&mut Masker>,
     history: &[(String, String)],
     searched: bool,
@@ -336,6 +348,9 @@ pub fn build_messages(
         }
     };
 
+    // 在所有背景拼装完成后统一脱敏，覆盖全局/专属记忆、画像、统计和技能。
+    // 与检索片段和问答历史共用同一份映射，供流式响应在本地还原。
+    let mut system = mask(&system);
     let context = if !hits.is_empty() {
         hits.iter()
             .enumerate()
@@ -1330,20 +1345,15 @@ where
             None
         };
 
-        let raw_focused = match &conv_ids {
-            Some(ids) => build_focused_contact_context(
+        let focused_context = conv_ids.as_deref().map(|ids| {
+            build_focused_contact_context(
                 &conn,
                 ids,
                 eff_since,
                 eff_until,
                 cfg.privacy.include_groups,
-            ),
-            None => String::new(),
-        };
-        let focused_masked = match masker.as_mut() {
-            Some(m) if !raw_focused.is_empty() => m.mask(&raw_focused),
-            _ => raw_focused,
-        };
+            )
+        });
 
         let tools_enabled = cfg.answer.agent_tools
             && searched
@@ -1355,7 +1365,7 @@ where
             &conn,
             &picked_refs,
             cfg.privacy.include_groups,
-            &focused_masked,
+            focused_context.as_deref(),
             tools_enabled,
         )?;
         let msgs = build_messages(
