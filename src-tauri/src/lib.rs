@@ -3,7 +3,11 @@
 //! 命令的业务逻辑与 DTO 独立于 `desktop` feature，可在无系统 GTK/WebKit 头文件的环境下编译测试。
 
 pub mod commands;
+#[cfg(feature = "desktop")]
+mod quick;
 pub mod state;
+#[cfg(feature = "desktop")]
+mod story;
 
 #[cfg(feature = "desktop")]
 fn install_panic_log(logs: std::path::PathBuf) {
@@ -69,10 +73,24 @@ pub fn run() {
             // 二次启动时唤醒已有主窗口，防止重复打开争夺数据库和浏览器登录态
             show_main_window(app);
         }))
+        .manage(quick::Quick::default())
+        .plugin(quick::plugin())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(state)
         .on_window_event(|window, event| {
+            if window.label() == "quick-reply" {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    quick::clear(window.app_handle());
+                }
+                return;
+            }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(w) = window.app_handle().get_webview_window("quick-reply") {
+                    let _ = w.destroy();
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.app_handle().state::<state::AppState>();
                 if state.tasks.has_active_background_task() {
@@ -88,6 +106,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            quick::setup(app.handle());
             let show = MenuItem::with_id(app, "show", "打开栖语", true, None::<&str>)?;
             let daily = MenuItem::with_id(app, "daily_memory", "今日记忆提醒", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
@@ -192,6 +211,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            story::export_story,
+            quick::quick_shortcut,
+            quick::quick_snapshot,
+            quick::quick_contacts,
+            quick::quick_generate,
+            quick::quick_finish,
             commands::memory::get_overview,
             commands::setup::get_config,
             commands::setup::save_config,

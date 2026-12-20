@@ -21,6 +21,7 @@ pub mod loader;
 pub mod masking;
 pub mod profiler;
 pub mod providers;
+pub mod quick_reply;
 pub mod report;
 pub mod retriever;
 pub mod scopes;

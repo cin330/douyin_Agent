@@ -1572,8 +1572,8 @@ where
         });
 
         let mut prompt = tpl
-            .replace("{contact}", &contact_name)
-            .replace("{style}", &style_section(&conn, paths));
+            .replace("{contact}", &mask(&contact_name))
+            .replace("{style}", &mask(&style_section(&conn, paths)));
 
         if prompt.contains("{recent}") || prompt.contains("{relationship}") {
             prompt = prompt

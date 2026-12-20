@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuickSettings from "../components/QuickSettings.vue"
 import { ref, computed, watch } from 'vue'
 import { Cpu, ShieldCheck, PlugZap, Save, Cloud, RefreshCw } from '@lucide/vue'
 import { bridge, demo, normalizeBaseUrl, type AppConfig } from '../api/bridge'
@@ -268,6 +269,7 @@ function toggleStoredKey() {
         </label>
       </section>
     </fieldset>
+    <QuickSettings />
   </form>
   <Overlay v-if="confirmRemoval" title="移除已保存的密钥？" @close="confirmRemoval = false">
     <p>保存这次修改会清除原接口的密钥。再次使用原接口时需要重新填写。</p>

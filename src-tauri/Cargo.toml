@@ -24,6 +24,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:tauri-plugin-global-shortcut",
+    "dep:tauri-plugin-clipboard-manager",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-dialog",
@@ -35,6 +37,8 @@ desktop = [
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
+tauri-plugin-global-shortcut = { version = "2", optional = true }
+tauri-plugin-clipboard-manager = { version = "2", optional = true }
 douyin-core = { path = "crates/douyin-core" }
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
