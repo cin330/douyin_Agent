@@ -205,7 +205,7 @@ fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
     let paths = Paths::new(dir.path(), repo_root());
     let state = AppState::new(paths.clone());
 
-    let conn = db::connect(&paths).unwrap();
+    let conn = douyin_core::db::connect(&paths).unwrap();
     conn.execute_batch(
         "INSERT INTO conversations(id, name, type, msg_count) VALUES
             ('c_a', '小满', 'private', 3),
@@ -338,7 +338,7 @@ fn ipc_phase2_interactions_period_messages_daily_cards_and_notifications() {
     let paths = Paths::new(dir.path(), repo_root());
     let state = AppState::new(paths.clone());
 
-    let conn = db::connect(&paths).unwrap();
+    let conn = douyin_core::db::connect(&paths).unwrap();
     conn.execute_batch(
         "INSERT INTO conversations(id, name, type, msg_count) VALUES ('c_p2', '阿远', 'private', 40);
          INSERT INTO shared_videos(item_id, title, author, topic) VALUES
@@ -521,7 +521,7 @@ async fn ipc_phase3_memory_items_episodes_compare_years_and_user_facts() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(".portable"), "").unwrap();
     let paths = Paths::new(dir.path(), repo_root());
-    let conn = db::connect(&paths).unwrap();
+    let conn = douyin_core::db::connect(&paths).unwrap();
     let t24 = Local
         .with_ymd_and_hms(2024, 6, 15, 20, 0, 0)
         .earliest()
