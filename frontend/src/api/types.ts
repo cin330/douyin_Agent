@@ -274,6 +274,96 @@ export interface DailyNotificationPayload {
   endTs: number
   drawerTitle: string
 }
+export type MemoryItemCategory = 'promise' | 'plan' | 'wishlist' | 'recommendation'
+export type MemoryItemStatus = 'open' | 'done' | 'dismissed'
+export interface MemoryItem {
+  id: string
+  convId: string
+  contactName: string
+  category: MemoryItemCategory | string
+  summary: string
+  quoteMsgId: string
+  quoteText: string
+  ts: number
+  time: string
+  status: MemoryItemStatus | string
+}
+export interface EpisodeItem {
+  id: string
+  convId: string
+  contactName: string
+  startTs: number
+  endTs: number
+  startTime: string
+  endTime: string
+  msgCount: number
+  title: string
+  summary: string
+}
+export interface UserFact {
+  id: string
+  convId: string
+  contactName?: string | null
+  content: string
+  sourceSessionId: string
+  createdAt: number
+  enabled: boolean
+}
+export interface MemorySuggestion {
+  suggestionId: string
+  convId: string
+  content: string
+  reason: string
+  sourceSessionId: string
+  state?: 'pending' | 'saved' | 'dismissed'
+}
+export interface YearProfileSnapshot {
+  year: number
+  title: string
+  contentMd: string
+  manualNotes: string
+  updatedAt: number
+}
+export interface YearSummaryStats {
+  year: number
+  messages: number
+  mine: number
+  theirs: number
+  activeDays: number
+  contacts: number
+  shares: number
+  lateNightRatio: number
+  topWords: [string, number][]
+  topTopics: [string, number][]
+}
+export interface YearDelta {
+  messagesDiff: number
+  messagesPct?: number | null
+  activeDaysDiff: number
+  sharesDiff: number
+  lateNightRatioDiff: number
+}
+export interface YearHighlight {
+  convId: string
+  contactName: string
+  sender: string
+  ts: number
+  time: string
+  text: string
+  mine: boolean
+}
+export interface DualYearComparison {
+  yearA: number
+  yearB: number
+  statsA: YearSummaryStats
+  statsB: YearSummaryStats
+  delta: YearDelta
+  profileA?: YearProfileSnapshot | null
+  profileB?: YearProfileSnapshot | null
+  missingProfileYears: number[]
+  highlightsA: YearHighlight[]
+  highlightsB: YearHighlight[]
+}
 export interface Original {
   sender: string
   time: string
@@ -294,6 +384,7 @@ export interface Message {
   skills?: string[]
   note?: string
   messageId?: string
+  memorySuggestion?: MemorySuggestion
 }
 export interface Session {
   id: string
@@ -312,6 +403,14 @@ export interface AskRequest {
 export type StreamEvent =
   | { type: 'meta'; sources: ChunkHit[]; skills: string[]; note?: string }
   | { type: 'delta'; text: string }
+  | {
+      type: 'memorySuggestion'
+      suggestionId: string
+      convId: string
+      content: string
+      reason: string
+      sourceSessionId: string
+    }
   | { type: 'done'; messageId: string }
   | { type: 'error'; message: string }
 export type TaskStartRequest =
@@ -370,6 +469,34 @@ export interface AppBridge {
     fadingDays?: number
   }): Promise<DailyMemoryCardsReport>
   takePendingDailyReminder(): Promise<DailyNotificationPayload | null>
+  listMemoryItems(opts?: {
+    convIds?: string[] | null
+    category?: string
+    status?: string
+    limit?: number
+  }): Promise<MemoryItem[]>
+  updateMemoryItemStatus(id: string, status: MemoryItemStatus): Promise<void>
+  deleteMemoryItem(id: string): Promise<void>
+  extractMemoryItems(useLlm?: boolean): Promise<number>
+  listEpisodes(
+    year: number | null,
+    opts?: StatsFilterOptions & { limit?: number },
+  ): Promise<EpisodeItem[]>
+  compareYears(
+    yearA: number,
+    yearB: number,
+    opts?: { convIds?: string[] | null },
+  ): Promise<DualYearComparison>
+  listUserFacts(opts?: { convId?: string; includeDisabled?: boolean }): Promise<UserFact[]>
+  saveUserFact(input: {
+    id?: string
+    convId?: string
+    content: string
+    sourceSessionId?: string
+    enabled?: boolean
+  }): Promise<UserFact>
+  toggleUserFact(id: string, enabled: boolean): Promise<void>
+  deleteUserFact(id: string): Promise<void>
   getReport(year: number): Promise<string>
   exportReport(year: number): Promise<void>
   listSessions(): Promise<Session[]>

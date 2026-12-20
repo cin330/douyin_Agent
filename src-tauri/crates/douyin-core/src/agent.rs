@@ -19,6 +19,9 @@ use crate::error::{CoreError, Result};
 use crate::etl::take_chars;
 use crate::llm::{ChatMessage, ChatOptions, LlmClient, ToolCall, ToolDef};
 use crate::masking::{Masker, StreamUnmasker};
+use crate::memories::{
+    active_user_facts_for_prompt, detect_memory_suggestion, open_memory_items_for_prompt,
+};
 use crate::retriever::{
     detect_contacts_in_text, earliest, enrich_hits, extract_time_intent, fetch, get_chunk_context,
     has_person_pronoun, latest_message_ts, load_contact_summaries, load_style_context,
@@ -58,6 +61,17 @@ pub enum StreamEvent {
     },
     Delta {
         text: String,
+    },
+    #[serde(rename = "memorySuggestion")]
+    MemorySuggestion {
+        #[serde(rename = "suggestionId")]
+        suggestion_id: String,
+        #[serde(rename = "convId")]
+        conv_id: String,
+        content: String,
+        reason: String,
+        #[serde(rename = "sourceSessionId")]
+        source_session_id: String,
     },
     Done {
         #[serde(rename = "messageId")]
@@ -216,6 +230,18 @@ fn build_focused_contact_context(
         }
     }
 
+    if let Ok(open_items) = open_memory_items_for_prompt(conn, Some(conv_ids), include_groups, 8) {
+        if !open_items.is_empty() {
+            sections.push(format!("### 有效承诺、约定与种草清单\n{}", open_items));
+        }
+    }
+
+    if let Ok(facts) = active_user_facts_for_prompt(conn, Some(conv_ids)) {
+        if !facts.is_empty() {
+            sections.push(format!("### 用户确认的事实卡片\n{}", facts));
+        }
+    }
+
     if sections.is_empty() {
         String::new()
     } else {
@@ -269,6 +295,17 @@ fn system_prompt(
 
     if !focused_context.is_empty() {
         rendered.push_str(focused_context);
+    } else {
+        if let Ok(facts) = active_user_facts_for_prompt(conn, None) {
+            if !facts.is_empty() {
+                rendered.push_str(&format!("\n\n# 用户确认的全局事实卡片\n{}", facts));
+            }
+        }
+        if let Ok(open_items) = open_memory_items_for_prompt(conn, None, include_groups, 6) {
+            if !open_items.is_empty() {
+                rendered.push_str(&format!("\n\n# 近期有效承诺与约定清单\n{}", open_items));
+            }
+        }
     }
 
     if tools_enabled {
@@ -1218,7 +1255,16 @@ where
     }
 
     // 1. 阶段 C：补全追问引用/最新/最早上下文 + Small-to-Big 展开 + 构建系统提示词
-    let (mut messages, masker, mut sources, mut chunk_to_cite, skill_names, note, tools_enabled) = {
+    let (
+        mut messages,
+        masker,
+        mut sources,
+        mut chunk_to_cite,
+        skill_names,
+        note,
+        tools_enabled,
+        conv_ids,
+    ) = {
         let conn = db::connect(paths)?;
         let searched = prep.searched;
         let conv_ids = prep.conv_ids;
@@ -1337,6 +1383,7 @@ where
             prep.skill_names,
             prep.note,
             tools_enabled,
+            conv_ids,
         )
     };
 
@@ -1457,6 +1504,20 @@ where
     } else {
         uuid::Uuid::new_v4().to_string()
     };
+
+    if let Some(sug) = detect_memory_suggestion(
+        &params.question,
+        conv_ids.as_deref(),
+        &params.session_id,
+    ) {
+        on_event(StreamEvent::MemorySuggestion {
+            suggestion_id: sug.suggestion_id,
+            conv_id: sug.conv_id,
+            content: sug.content,
+            reason: sug.reason,
+            source_session_id: sug.source_session_id,
+        });
+    }
 
     on_event(StreamEvent::Done {
         message_id: msg_id,
@@ -1649,6 +1710,7 @@ where
     } else {
         uuid::Uuid::new_v4().to_string()
     };
+
     on_event(StreamEvent::Done {
         message_id: msg_id,
     });

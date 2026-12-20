@@ -526,4 +526,77 @@ describe('页面交互与错误恢复', () => {
     })
     wrapper.unmount()
   })
+  it('Phase 3 记忆提议须用户确认后入库、记忆卡片启停删除、承诺清单与双年度对比', async () => {
+    const chat = useChat()
+    const saveFactSpy = vi.spyOn(bridge, 'saveUserFact')
+    vi.spyOn(bridge, 'listSessions').mockResolvedValue([])
+    vi.spyOn(bridge, 'askStream').mockImplementation(async (req, onEvent) => {
+      onEvent({ type: 'meta', sources: [], skills: [] })
+      onEvent({ type: 'delta', text: '收到啦！' })
+      onEvent({
+        type: 'memorySuggestion',
+        suggestionId: 'sug-1',
+        convId: '0',
+        content: '现在住在杭州',
+        reason: '你主动补充了个人背景事实',
+        sourceSessionId: req.sessionId,
+      })
+      onEvent({ type: 'done', messageId: 'm-p3' })
+      return () => {}
+    })
+
+    const origShow = HTMLDialogElement.prototype.showModal
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      await router.push('/chat')
+      await router.isReady()
+      const wrapper = mount(ChatView, { global: { plugins: [router] } })
+      await flushPromises()
+      await chat.send({ question: '记住我现在住在杭州', skills: [], replyInStyle: false })
+      await flushPromises()
+
+      // 未确认前绝不自动写库
+      expect(saveFactSpy).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('是否记住这条事实')
+
+      // 点击「确认记住」才调用 saveUserFact
+      const confirmBtn = wrapper.findAll('button').find((b) => b.text().includes('确认记住'))!
+      await confirmBtn.trigger('click')
+      await flushPromises()
+      expect(saveFactSpy).toHaveBeenCalledTimes(1)
+      expect(saveFactSpy.mock.calls[0]![0].content).toBe('现在住在杭州')
+
+      // 记忆卡片启停与删除
+      const facts = await bridge.listUserFacts({ includeDisabled: true })
+      const created = facts.find((f) => f.content === '现在住在杭州')!
+      expect(created.enabled).toBe(true)
+      await bridge.toggleUserFact(created.id, false)
+      const enabledOnly = await bridge.listUserFacts({ includeDisabled: false })
+      expect(enabledOnly.some((f) => f.id === created.id)).toBe(false)
+      await bridge.deleteUserFact(created.id)
+      const afterDelete = await bridge.listUserFacts({ includeDisabled: true })
+      expect(afterDelete.some((f) => f.id === created.id)).toBe(false)
+      wrapper.unmount()
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShow
+    }
+
+    // 承诺清单状态切换、事件摘要与双年度对比
+    const items = await bridge.listMemoryItems({ status: 'open' })
+    expect(items.length).toBeGreaterThan(0)
+    await bridge.updateMemoryItemStatus(items[0]!.id, 'done')
+    const openAfter = await bridge.listMemoryItems({ status: 'open' })
+    expect(openAfter.some((x) => x.id === items[0]!.id)).toBe(false)
+    await bridge.updateMemoryItemStatus(items[0]!.id, 'open')
+
+    const eps = await bridge.listEpisodes(null)
+    expect(eps.length).toBeGreaterThan(0)
+
+    const cmp = await bridge.compareYears(2025, 2026)
+    expect(cmp.yearA).toBe(2025)
+    expect(cmp.yearB).toBe(2026)
+    expect(cmp.delta.messagesDiff).toBe(cmp.statsB.messages - cmp.statsA.messages)
+    expect(cmp.missingProfileYears).toContain(2025)
+  })
 })

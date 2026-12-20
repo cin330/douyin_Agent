@@ -198,14 +198,13 @@ async fn ipc_ask_stream_emits_exactly_one_error_when_db_fails() {
 fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
     use chrono::{Datelike, Local, TimeZone, Timelike};
     use douyin_agent_desktop_lib::commands::TaskStartRequestDto;
-    use douyin_core::db;
 
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(".portable"), "").unwrap();
     let paths = Paths::new(dir.path(), repo_root());
     let state = AppState::new(paths.clone());
 
-    let conn = db::connect(&paths).unwrap();
+    let conn = douyin_core::db::connect(&paths).unwrap();
     conn.execute_batch(
         "INSERT INTO conversations(id, name, type, msg_count) VALUES
             ('c_a', '小满', 'private', 3),
@@ -331,14 +330,13 @@ fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
 #[test]
 fn ipc_phase2_interactions_period_messages_daily_cards_and_notifications() {
     use chrono::{Local, TimeZone};
-    use douyin_core::db;
 
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(".portable"), "").unwrap();
     let paths = Paths::new(dir.path(), repo_root());
     let state = AppState::new(paths.clone());
 
-    let conn = db::connect(&paths).unwrap();
+    let conn = douyin_core::db::connect(&paths).unwrap();
     conn.execute_batch(
         "INSERT INTO conversations(id, name, type, msg_count) VALUES ('c_p2', '阿远', 'private', 40);
          INSERT INTO shared_videos(item_id, title, author, topic) VALUES
@@ -512,4 +510,102 @@ fn desktop_spawn_task_and_ask_stream_do_not_panic_outside_tokio_context() {
         ask_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         StreamEvent::Error { .. }
     ));
+}
+
+#[tokio::test]
+async fn ipc_phase3_memory_items_episodes_compare_years_and_user_facts() {
+    use chrono::{Local, TimeZone};
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let conn = douyin_core::db::connect(&paths).unwrap();
+    let t24 = Local
+        .with_ymd_and_hms(2024, 6, 15, 20, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let t25 = Local
+        .with_ymd_and_hms(2025, 9, 18, 21, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+
+    conn.execute_batch(&format!(
+        "INSERT INTO conversations(id, name, type, msg_count) VALUES ('c_p3', '阿远', 'private', 8);
+         INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) VALUES
+           ('m1', 'c_p3', 'me', '我', 1, {t24}, 0, 'text', '下次请你吃火锅，说到做到！'),
+           ('m2', 'c_p3', 'u1', '阿远', 0, {t24_1}, 0, 'text', '好呀，我先记下来'),
+           ('m3', 'c_p3', 'me', '我', 1, {t24_2}, 0, 'text', '那我们周六下午见'),
+           ('m4', 'c_p3', 'u1', '阿远', 0, {t24_3}, 0, 'text', '不见不散啦'),
+           ('m5', 'c_p3', 'u1', '阿远', 0, {t25}, 0, 'text', '强烈推荐你看那部徒步纪录片'),
+           ('m6', 'c_p3', 'me', '我', 1, {t25_1}, 0, 'text', '种草了，周末在家看'),
+           ('m7', 'c_p3', 'u1', '阿远', 0, {t25_2}, 0, 'text', '看完记得聊聊观后感'),
+           ('m8', 'c_p3', 'me', '我', 1, {t25_3}, 0, 'text', '好的，肯定发给你');",
+        t24 = t24,
+        t24_1 = t24 + 60,
+        t24_2 = t24 + 120,
+        t24_3 = t24 + 180,
+        t25 = t25,
+        t25_1 = t25 + 60,
+        t25_2 = t25 + 120,
+        t25_3 = t25 + 180,
+    ))
+    .unwrap();
+    drop(conn);
+
+    let state = AppState::new(paths);
+
+    // 1. 提取承诺/约定清单与事件摘要
+    let inserted = memory::extract_memory_items_impl(&state, false).await.unwrap();
+    assert!(inserted >= 3);
+    let items = memory::list_memory_items_impl(&state, Some(vec!["c_p3".into()]), None, None, None)
+        .unwrap();
+    assert!(items.len() >= 3);
+    memory::update_memory_item_status_impl(&state, items[0].id.clone(), "done".into()).unwrap();
+    let open_items = memory::list_memory_items_impl(
+        &state,
+        Some(vec!["c_p3".into()]),
+        None,
+        Some("open".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(open_items.len(), items.len() - 1);
+
+    let eps = memory::list_episodes_impl(&state, None, Some(vec!["c_p3".into()]), None, None, None)
+        .unwrap();
+    assert_eq!(eps.len(), 2);
+
+    // 2. 双年度对比
+    let cmp = memory::compare_years_impl(&state, 2024, 2025, Some(vec!["c_p3".into()])).unwrap();
+    assert_eq!(cmp.stats_a.messages, 4);
+    assert_eq!(cmp.stats_b.messages, 4);
+    assert_eq!(cmp.missing_profile_years, vec![2024, 2025]);
+
+    // 3. 记忆卡片 CRUD + 启停控制
+    let fact = memory::save_user_fact_impl(
+        &state,
+        None,
+        Some("c_p3".into()),
+        "阿远是我大学同学".into(),
+        Some("sess-ipc".into()),
+        Some(true),
+    )
+    .unwrap();
+    assert!(fact.enabled);
+    memory::toggle_user_fact_impl(&state, fact.id.clone(), false).unwrap();
+    assert!(memory::list_user_facts_impl(&state, Some("c_p3".into()), false)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        memory::list_user_facts_impl(&state, Some("c_p3".into()), true)
+            .unwrap()
+            .len(),
+        1
+    );
+    memory::delete_user_fact_impl(&state, fact.id).unwrap();
+    assert!(memory::list_user_facts_impl(&state, None, true)
+        .unwrap()
+        .is_empty());
 }

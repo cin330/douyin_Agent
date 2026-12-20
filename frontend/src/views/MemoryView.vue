@@ -27,6 +27,7 @@ const Trend = defineAsyncComponent(() => import('../components/Trend.vue'))
 const InteractionInsights = defineAsyncComponent(() => import('../components/InteractionInsights.vue'))
 const Profile = defineAsyncComponent(() => import('../components/Profile.vue'))
 const Report = defineAsyncComponent(() => import('../components/Report.vue'))
+const MemoryTimeline = defineAsyncComponent(() => import('../components/MemoryTimeline.vue'))
 const app = useApp()
 const tabs = [
   ['聊天概览', '查看消息趋势和活跃时段'],
@@ -36,6 +37,7 @@ const tabs = [
   ['表达方式', '查看常用词和表情'],
   ['心象', '生成和编辑个人画像'],
   ['拾光', '预览和导出年度报告'],
+  ['清单与对比', '承诺约定、事件摘要与双年度变化对比'],
 ] as const
 const tab = ref(0),
   lines = ref(false)
@@ -626,7 +628,8 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
       </section>
     </div>
     <Profile v-else-if="tab === 5" />
-    <Report v-else />
+    <Report v-else-if="tab === 6" />
+    <MemoryTimeline v-else />
   </template>
 
   <Overlay
