@@ -266,7 +266,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     <div class="row wrap">
       <label class="picker row"
         ><CalendarDays />{{
-          app.hasCustomDateRange
+          app.hasCustomDateRange && tab !== 6
             ? '自定义日期'
             : app.year && (!app.error || stats)
               ? app.year + ' 年'
@@ -283,7 +283,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         </select>
       </label>
       <button
-        v-if="info?.messages"
+        v-if="info?.messages && tab !== 6"
         class="quiet"
         :aria-pressed="customRangeOpen || app.hasCustomDateRange"
         @click="customRangeOpen = !customRangeOpen"
@@ -294,7 +294,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     </div>
   </header>
 
-  <section v-if="info?.messages" class="panel scope-bar stack">
+  <section v-if="info?.messages && tab !== 6" class="panel scope-bar stack">
     <div class="between wrap">
       <div class="row wrap">
         <div class="scope-switch row" role="group" aria-label="统计范围">
@@ -379,7 +379,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     </div>
   </section>
 
-  <template v-if="info?.messages">
+  <template v-if="info?.messages && tab !== 6">
     <section class="hero">
       <div v-for="[label, icon, n] in totals" :key="label" class="metric">
         <span class="row"><component :is="icon" />{{ label }}</span>
@@ -403,7 +403,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
       <button class="quiet" @click="switchMode('all')">回到全员视图</button>
     </div>
   </section>
-  <section v-else-if="!stats?.totals.messages" class="panel empty">
+  <section v-else-if="!stats || (!stats.totals.messages && (tab !== 6 || !info?.messages))" class="panel empty">
     <Database />
     <h2>{{ info?.messages ? '当前筛选范围暂无聊天记录' : '这里还没有聊天记录' }}</h2>
     <p>

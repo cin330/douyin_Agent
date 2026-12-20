@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
+import AnnualStory from './AnnualStory.vue'
 import { Download } from '@lucide/vue'
 import { bridge, demo } from '../api/bridge'
 import { failure, useApp } from '../stores/app'
 const app = useApp()
+const legacy = ref(false)
 const year = computed(() => app.year ?? app.overview?.years[0])
 const html = ref(''),
   error = ref(''),
   busy = ref(false)
 watch(
-  year,
-  async (y, _, onCleanup) => {
+  [year, legacy],
+  async ([y, visible], _, onCleanup) => {
     let stale = false
     onCleanup(() => {
       stale = true
@@ -20,6 +22,7 @@ watch(
       error.value = '没有可用年份，请先导入有时间记录的消息。'
       return
     }
+    if (!visible) return
     try {
       const result = await bridge.getReport(y)
       if (!stale) html.value = result
@@ -44,7 +47,11 @@ async function save() {
 }
 </script>
 <template>
-  <section class="panel">
+  <AnnualStory v-if="year != null && !legacy" :year="year" />
+  <button v-if="year != null" class="quiet" @click="legacy = !legacy">
+    {{ legacy ? '返回年度故事' : '查看全员 HTML 报告（含原始信息）' }}
+  </button>
+  <section v-if="legacy || year == null" class="panel">
     <div class="between">
       <h2>{{ year != null ? '拾光 · ' + year : '拾光' }}</h2>
       <button class="primary" :disabled="year == null || !html || busy" @click="save">
