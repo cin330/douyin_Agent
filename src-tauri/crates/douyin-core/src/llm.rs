@@ -1084,7 +1084,7 @@ pub fn extract_inline_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
     (cleaned.trim().to_string(), calls)
 }
 
-fn apply_inline_tool_fallback(turn: &mut ChatTurn) {
+fn apply_inline_tool_fallback(turn: &mut StreamTurn) {
     if !turn.content.contains("DSML") && !turn.content.contains("<tool_call>") {
         return;
     }
