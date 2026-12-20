@@ -81,6 +81,35 @@ export const useApp = defineStore('app', () => {
     },
     { immediate: true },
   )
+  const stealth = ref(localStorage.stealth === '1')
+  watch(
+    stealth,
+    (v) => {
+      document.documentElement.dataset.stealth = v ? '1' : '0'
+      localStorage.stealth = v ? '1' : '0'
+    },
+    { immediate: true },
+  )
+  const stealthAliasMap = new Map<string, string>()
+  function toggleStealth() {
+    stealth.value = !stealth.value
+    toast(
+      stealth.value
+        ? '已开启隐身脱敏展示：昵称、头像与聊天原话已隐藏（Ctrl+Shift+H 退出）'
+        : '已退出隐身脱敏模式',
+    )
+  }
+  function displayName(name: string, id?: string, isGroup = false): string {
+    if (!stealth.value) return name
+    const key = (id || name || '').trim()
+    if (!key) return isGroup ? '群聊' : '好友'
+    const existing = stealthAliasMap.get(key)
+    if (existing) return existing
+    const idx = String(stealthAliasMap.size + 1).padStart(2, '0')
+    const alias = `${isGroup ? '群聊' : '好友'} ${idx}`
+    stealthAliasMap.set(key, alias)
+    return alias
+  }
   const overview = ref<OverviewData>()
   const year = ref<number | null>(null)
   const scopeMode = ref<ScopeMode>('all')
@@ -94,7 +123,13 @@ export const useApp = defineStore('app', () => {
   const personsLoaded = ref(false)
   const activePersonId = ref<string | null>(null)
   const pendingReminderTarget = ref<DailyNotificationPayload | null>(null)
-  const archiveTarget = ref<{ convId: string; msgId?: string; date?: string; kind?: string }>()
+  const archiveTarget = ref<{
+    convId?: string
+    msgId?: string
+    date?: string
+    kind?: string
+    query?: string
+  }>()
   const stats = ref<StatsData>()
   const error = ref('')
   const loading = ref(false)
@@ -585,6 +620,9 @@ export const useApp = defineStore('app', () => {
   }
   return {
     dark,
+    stealth,
+    toggleStealth,
+    displayName,
     overview,
     archiveTarget,
     stats,

@@ -52,8 +52,15 @@ pub fn get_stats_impl(
             messages: c.messages,
             is_group: c.is_group,
             platform: c.platform,
+            avatar_sha: c.avatar_sha,
+            gender: c.gender,
         })
         .collect::<Vec<_>>();
+    let contact_meta: std::collections::HashMap<String, (Option<String>, String)> =
+        available_contacts
+            .iter()
+            .map(|c| (c.id.clone(), (c.avatar_sha.clone(), c.gender.clone())))
+            .collect();
 
     let filter = StatsFilter {
         excluded_conv_ids: Vec::new(),
@@ -130,6 +137,13 @@ pub fn get_stats_impl(
                 shares_sent: c.shares_sent,
                 shares_received: c.shares_received,
                 longest_streak: c.longest_streak,
+                avatar_sha: contact_meta
+                    .get(&c.conv_id)
+                    .and_then(|(sha, _)| sha.clone()),
+                gender: contact_meta
+                    .get(&c.conv_id)
+                    .map(|(_, g)| g.clone())
+                    .unwrap_or_default(),
             })
             .collect(),
         topics: rep
@@ -1106,4 +1120,43 @@ pub fn export_report(
     dir: Option<String>,
 ) -> Result<String, String> {
     export_report_impl(&state, year, dir)
+}
+
+pub fn get_douyin_rituals_impl(
+    state: &AppState,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<stats::DouyinRituals, String> {
+    state.ensure_unlocked()?;
+    let cfg = state.load_config()?;
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
+        return Ok(stats::DouyinRituals::default());
+    };
+    if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
+        return Ok(stats::DouyinRituals::default());
+    }
+    let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
+        year,
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    stats::compute_rituals(&conn, &filter).map_err(|e| e.to_user_message())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_douyin_rituals(
+    state: tauri::State<'_, AppState>,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<stats::DouyinRituals, String> {
+    get_douyin_rituals_impl(&state, year, conv_ids, since, until)
 }

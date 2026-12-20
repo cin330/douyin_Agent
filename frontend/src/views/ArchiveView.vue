@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, nextTick } from 'vue'
+import { Download, FileCode2, FileText } from '@lucide/vue'
 import {
   archive,
   demo,
@@ -7,10 +8,13 @@ import {
   type ArchiveQuery,
   type ArchiveContact,
 } from '../api/bridge'
-import { useApp, fmt } from '../stores/app'
+import { useApp, fmt, failure } from '../stores/app'
 import LocalMedia from '../components/LocalMedia.vue'
 import MediaLightbox from '../components/MediaLightbox.vue'
 import Avatar from '../components/Avatar.vue'
+import RichEmojiText from '../components/RichEmojiText.vue'
+import { buildInlineEmojiDataUris, tokenizeDouyinEmoji } from '../utils/douyinEmoji'
+import { DOUYIN_EMOJI_ALIASES, DOUYIN_EMOJI_MAP } from '../utils/douyinEmojiMap'
 const app = useApp(),
   contacts = ref<ArchiveContact[]>([]),
   current = ref<ArchiveContact>(),
@@ -19,12 +23,14 @@ const searchName = ref(''),
   query = ref(''),
   term = ref(''),
   platform = ref(''),
+  genderFilter = ref(''),
   sort = ref('recent'),
   date = ref(''),
   kind = ref(''),
   all = ref(false),
   wall = ref(false),
-  busy = ref(false)
+  busy = ref(false),
+  exportingArchive = ref(false)
 const days = ref<{ date: string; count: number }[]>([]),
   target = ref(''),
   preview = ref<ArchiveMessage>(),
@@ -33,6 +39,7 @@ const older = ref(false),
   newer = ref(false),
   moreContacts = ref(false)
 const labels: Record<string, string> = { douyin: '抖音', wechat: '微信', qq: 'QQ', telegram: 'Telegram' }
+const genderLabels: Record<string, string> = { male: '♂ 男', female: '♀ 女' }
 const kinds: Record<string, string> = {
   image: '照片',
   sticker: '表情包',
@@ -40,22 +47,6 @@ const kinds: Record<string, string> = {
   share: '分享视频',
   voice: '语音',
   text: '文字',
-}
-const emoji: Record<string, string> = {
-  '[捂脸]': '🤦',
-  '[笑哭]': '😂',
-  '[赞]': '👍',
-  '[大笑]': '😄',
-  '[爱心]': '❤️',
-  '[比心]': '🫶',
-  '[流泪]': '😢',
-  '[鼓掌]': '👏',
-  '[偷笑]': '🤭',
-  '[呲牙]': '😁',
-  '[玫瑰]': '🌹',
-}
-function mixed(text: string) {
-  return text.replace(/\[[^\]]{1,12}\]/g, (x) => emoji[x] ?? x)
 }
 function time(ts: number) {
   return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false })
@@ -70,6 +61,7 @@ async function list(append = false) {
       query: searchName.value,
       sort: sort.value,
       filterPlatform: platform.value,
+      genderFilter: genderFilter.value,
       page: append ? 1 + contacts.value.length / 60 : 1,
     })
     if (key !== groupSerial) return
@@ -77,6 +69,69 @@ async function list(append = false) {
     moreContacts.value = page.length === 60
   } catch (e) {
     app.toast(String(e))
+  }
+}
+async function updateGender(c: ArchiveContact, gender: '' | 'male' | 'female') {
+  try {
+    await archive.setGender(c.id, gender)
+    c.gender = gender
+    const found = contacts.value.find((x) => x.id === c.id)
+    if (found) found.gender = gender
+    await app.refresh()
+    app.toast(
+      gender === 'male'
+        ? `已将「${app.displayName(c.name, c.id)}」标注为男`
+        : gender === 'female'
+          ? `已将「${app.displayName(c.name, c.id)}」标注为女`
+          : `已清除「${app.displayName(c.name, c.id)}」的性别标注`,
+    )
+    if (genderFilter.value) await list()
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+async function exportSingleArchive(format: 'html' | 'md') {
+  if (!current.value || exportingArchive.value) return
+  exportingArchive.value = true
+  try {
+    let emojiMap: Record<string, string> | undefined
+    if (format === 'html') {
+      // 收集本页常见与官方高频表情的 Base64 Data URI 嵌入单文件 HTML，彻底离线可看
+      const codes = new Set<string>([
+        ...Object.keys(DOUYIN_EMOJI_ALIASES),
+        '[憨笑]',
+        '[捂脸]',
+        '[流泪]',
+        '[大笑]',
+        '[撇嘴]',
+        '[赞]',
+        '[微笑]',
+        '[呲牙]',
+        '[偷笑]',
+        '[玫瑰]',
+        '[比心]',
+        '[爱心]',
+        '[鼓掌]',
+        '[笑哭]',
+      ])
+      for (const m of rows.value) {
+        for (const t of tokenizeDouyinEmoji(m.text)) {
+          if (t.type === 'emoji') codes.add(t.value)
+        }
+      }
+      for (const [k] of app.stats?.emoji ?? []) {
+        if (DOUYIN_EMOJI_MAP[k] || DOUYIN_EMOJI_ALIASES[k]) codes.add(k)
+      }
+      emojiMap = await buildInlineEmojiDataUris([...codes])
+    }
+    const saved = await archive.exportArchive(current.value.id, format, emojiMap)
+    if (saved) {
+      app.toast(`已导出${format === 'html' ? '离线 HTML' : ' Markdown'} 聊天档案 · ${saved}`)
+    }
+  } catch (e) {
+    app.toast(failure(e))
+  } finally {
+    exportingArchive.value = false
   }
 }
 async function select(c: ArchiveContact, msgId = '', day = '', filter = '') {
@@ -190,10 +245,25 @@ onMounted(async () => {
   await list()
   if (route) {
     try {
-      const c =
-        contacts.value.find((c) => c.id === route.convId) ??
-        (await archive.contacts({ convId: route.convId }))[0]
-      if (c) return select(c, route.msgId, route.msgId ? '' : route.date, route.kind)
+      if (route.query && !route.convId) {
+        all.value = true
+        query.value = term.value = route.query
+        await load()
+        return
+      }
+      if (route.convId) {
+        const c =
+          contacts.value.find((c) => c.id === route.convId) ??
+          (await archive.contacts({ convId: route.convId }))[0]
+        if (c) {
+          await select(c, route.msgId, route.msgId ? '' : route.date, route.kind)
+          if (route.query) {
+            query.value = term.value = route.query
+            await load()
+          }
+          return
+        }
+      }
     } catch (e) {
       app.toast(String(e))
     }
@@ -236,6 +306,26 @@ onMounted(async () => {
             <option value="messages">消息数</option>
           </select>
         </div>
+        <div class="gender-filter row">
+          <button
+            v-for="[val, label] in [
+              ['', '全部'],
+              ['male', '♂ 男'],
+              ['female', '♀ 女'],
+              ['unknown', '未标注'],
+            ]"
+            :key="val"
+            type="button"
+            class="chip-filter"
+            :aria-pressed="genderFilter === val"
+            @click="
+              genderFilter = val;
+              list()
+            "
+          >
+            {{ label }}
+          </button>
+        </div>
       </form>
       <button
         v-for="c in contacts"
@@ -244,8 +334,15 @@ onMounted(async () => {
         :class="{ active: current?.id === c.id && !all }"
         @click="select(c)"
       >
-        <Avatar :name="c.name" :id="c.id" /><span
-          ><b>{{ c.name }}</b
+        <Avatar :name="c.name" :id="c.id" :sha="c.avatarSha" /><span
+          ><b class="person-name-row"
+            >{{ app.displayName(c.name, c.id)
+            }}<em
+              v-if="c.gender && genderLabels[c.gender]"
+              class="gender-badge"
+              :class="c.gender"
+              >{{ genderLabels[c.gender] }}</em
+            ></b
           ><small
             >{{ labels[c.platform] || c.platform }} · {{ fmt(c.messages) }} 条
             {{ c.excluded ? '· 已排除' : '' }}</small
@@ -259,7 +356,24 @@ onMounted(async () => {
     </section>
     <section class="panel conversation">
       <div class="between wrap">
-        <h2>{{ all ? '全部会话' : current?.name || '选择会话' }}</h2>
+        <div class="row">
+          <Avatar
+            v-if="current && !all"
+            :name="current.name"
+            :id="current.id"
+            :sha="current.avatarSha"
+          />
+          <h2>
+            {{ all ? '全部会话' : current ? app.displayName(current.name, current.id) : '选择会话' }}
+          </h2>
+          <span
+            v-if="current && !all && current.gender && genderLabels[current.gender]"
+            class="gender-badge"
+            :class="current.gender"
+          >
+            {{ genderLabels[current.gender] }}
+          </span>
+        </div>
         <small>{{ wall ? '媒体墙' : term ? '搜索结果 · ' + term : '消息记录' }}</small>
       </div>
       <div class="stream" ref="scroller" :aria-busy="busy">
@@ -283,11 +397,19 @@ onMounted(async () => {
             :class="{ mine: m.mine && !results, focus: m.msgId === target }"
           >
             <small
-              >{{ results ? m.contact + ' · ' + (labels[m.platform] || m.platform) + ' · ' : ''
-              }}{{ m.mine ? '我' : m.sender }} · {{ time(m.ts) }}</small
+              >{{
+                results
+                  ? app.displayName(m.contact, m.convId) +
+                    ' · ' +
+                    (labels[m.platform] || m.platform) +
+                    ' · '
+                  : ''
+              }}{{ m.mine ? '我' : app.displayName(m.sender, m.convId) }} · {{ time(m.ts) }}</small
             >
-            <small v-if="m.previous">{{ m.previous }}</small>
-            <div class="bubble">
+            <small v-if="m.previous" :class="{ 'stealth-blur': app.stealth }">
+              <RichEmojiText :text="m.previous" />
+            </small>
+            <div class="bubble" :class="{ 'stealth-blur': app.stealth }">
               <button v-if="m.sha" class="photo" @click="preview = m">
                 <LocalMedia :sha="m.sha" :label="m.label || m.text" />
               </button>
@@ -299,12 +421,14 @@ onMounted(async () => {
               <small v-if="m.kind === 'voice'">语音转写</small>
               <template v-if="(!m.sha || m.mediaKind === 'video_cover') && m.kind !== 'image'">
                 <blockquote v-if="m.text.startsWith('（回复') && m.text.includes('」）')">
-                  {{ m.text.split('」）')[0].slice(1) }}」
+                  <RichEmojiText :text="m.text.split('」）')[0].slice(1) + '」'" />
                 </blockquote>
-                {{ mixed(m.text.replace(/^（回复.*?」）/, '')) }}</template
+                <RichEmojiText :text="m.text.replace(/^（回复.*?」）/, '')" /></template
               >
             </div>
-            <small v-if="m.next">{{ m.next }}</small>
+            <small v-if="m.next" :class="{ 'stealth-blur': app.stealth }">
+              <RichEmojiText :text="m.next" />
+            </small>
             <button class="quiet" v-if="results" @click="locate(m)">在档案中查看</button>
           </article></template
         >
@@ -338,6 +462,44 @@ onMounted(async () => {
         清除筛选
       </button>
       <template v-if="current && !all">
+        <div class="tool-block stack">
+          <small>联系人性别</small>
+          <div class="row gender-picker">
+            <button
+              v-for="[g, label] in [
+                ['male', '♂ 男'],
+                ['female', '♀ 女'],
+                ['', '未设'],
+              ] as const"
+              :key="g"
+              type="button"
+              class="chip-filter"
+              :aria-pressed="(current.gender || '') === g"
+              @click="updateGender(current, g)"
+            >
+              {{ label }}
+            </button>
+          </div>
+        </div>
+        <div class="tool-block stack">
+          <small class="row"><Download />离线留念导出</small>
+          <button
+            type="button"
+            class="quiet"
+            :disabled="exportingArchive"
+            @click="exportSingleArchive('html')"
+          >
+            <FileCode2 />{{ exportingArchive ? '导出中…' : '导出离线 HTML' }}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            :disabled="exportingArchive"
+            @click="exportSingleArchive('md')"
+          >
+            <FileText />导出 Markdown
+          </button>
+        </div>
         <button class="quiet" @click="toggleExcluded(current)" title="从全员统计与年度报告中排除或恢复">
           {{ current.excluded ? '恢复全员统计' : '从全员统计中排除' }}
         </button>
@@ -396,6 +558,31 @@ onMounted(async () => {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.person-name-row {
+  display: flex !important;
+  align-items: center;
+  gap: 5px;
+}
+.gender-filter,
+.gender-picker {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.chip-filter {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+.chip-filter[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.tool-block {
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 small {
   display: block;

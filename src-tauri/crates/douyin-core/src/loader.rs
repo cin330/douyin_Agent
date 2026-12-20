@@ -1092,6 +1092,24 @@ pub fn import_file(path: &Path, conn: &Connection, owner_hint: Option<&str>) -> 
         .and_then(|m| m.get("ownerId"))
         .map(|v| value_as_id(Some(v)))
         .filter(|s| !s.is_empty());
+    let avatar_local_path = meta
+        .and_then(|m| m.get("avatarLocalPath").or_else(|| m.get("avatar")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let peer_gender = match meta
+        .and_then(|m| m.get("peerGender").or_else(|| m.get("gender")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "male" | "m" | "1" | "男" => "male",
+        "female" | "f" | "2" | "女" => "female",
+        _ => "",
+    };
     report.owner_known = file_owner.is_some();
     let effective_owner = file_owner.as_deref().or(owner_hint);
 
@@ -1102,15 +1120,16 @@ pub fn import_file(path: &Path, conn: &Connection, owner_hint: Option<&str>) -> 
 
     if let Err(e) = (|| -> Result<()> {
         conn.execute(
-            "INSERT INTO conversations (id, name, type, owner_id, owner_from_file, source, imported_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO conversations (id, name, type, owner_id, owner_from_file, source, imported_at, gender)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                type = excluded.type,
                owner_id = COALESCE(excluded.owner_id, conversations.owner_id),
                owner_from_file = MAX(excluded.owner_from_file, conversations.owner_from_file),
                source = excluded.source,
-               imported_at = excluded.imported_at",
+               imported_at = excluded.imported_at,
+               gender = CASE WHEN conversations.gender != '' THEN conversations.gender ELSE excluded.gender END",
             params![
                 conv_id,
                 name,
@@ -1119,6 +1138,7 @@ pub fn import_file(path: &Path, conn: &Connection, owner_hint: Option<&str>) -> 
                 i32::from(report.owner_known),
                 source,
                 now_secs(),
+                peer_gender,
             ],
         )?;
 
@@ -1129,6 +1149,28 @@ pub fn import_file(path: &Path, conn: &Connection, owner_hint: Option<&str>) -> 
             )?;
             for (pid, mname) in &parsed.members {
                 stmt.execute(params![conv_id, pid, mname])?;
+            }
+        }
+
+        if let Some(data_dir) = conn.path().map(Path::new).and_then(Path::parent) {
+            let mut sha = if !avatar_local_path.is_empty() {
+                crate::media::ingest_collector_avatar(conn, data_dir, Some(path), &avatar_local_path)?
+            } else {
+                None
+            };
+            if sha.is_none() {
+                sha = crate::media::discover_collector_avatar(
+                    conn,
+                    data_dir,
+                    &conv_id,
+                    effective_owner,
+                )?;
+            }
+            if let Some(sha) = sha {
+                conn.execute(
+                    "UPDATE conversations SET avatar_sha = ?1 WHERE id = ?2",
+                    params![sha, conv_id],
+                )?;
             }
         }
 

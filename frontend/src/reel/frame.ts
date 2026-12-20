@@ -1,4 +1,5 @@
 import type { StoryCard } from '../story'
+import { drawTextWithEmojis, hasDouyinEmoji } from '../utils/douyinEmoji'
 export const sizes = {
   '9:16': [1080, 1920],
   '1:1': [1080, 1080],
@@ -37,6 +38,10 @@ function text(
 ) {
   c.font = weight + ' ' + size + 'px "Microsoft YaHei","PingFang SC",sans-serif'
   c.fillStyle = color
+  if (hasDouyinEmoji(str)) {
+    drawTextWithEmojis(c, str, x, y, Math.round(size * 1.2), max)
+    return
+  }
   if (c.measureText(str).width > max) {
     const scaled = Math.max(size * 0.68, (size * max) / c.measureText(str).width)
     c.font = weight + ' ' + scaled + 'px "Microsoft YaHei","PingFang SC",sans-serif'

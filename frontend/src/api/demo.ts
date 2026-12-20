@@ -231,7 +231,16 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
     words: ['哈哈哈哈', '周末', '收到', '一起', '好呀', '出发', '下班', '好吃', '冲呀', '晚安'].map(
       (s, i) => [s, count(1680 - 148 * i)],
     ),
-    emoji: ['😂', '🥰', '👍', '🥳', '🤩', '🥹', '😆', '🤝'].map((s, i) => [s, count(830 - i * 93)]),
+    emoji: [
+      '[憨笑]',
+      '[捂脸]',
+      '[晚上好-早点睡]',
+      '[早上好-太阳]',
+      '[流泪]',
+      '[晚上好-星星]',
+      '[大笑]',
+      '[续火花]',
+    ].map((s, i) => [s, count(830 - i * 93)]),
     commonShares:
       selectedSet && selectedSet.size === 1
         ? [
@@ -1580,6 +1589,42 @@ const mock: AppBridge = {
   },
   async retrySyncConversation(convName, onProgress) {
     return mock.startTask({ kind: 'sync', ids: [convName], incremental: true }, onProgress)
+  },
+  async getDouyinRituals(year, opts) {
+    const selected = opts?.convIds?.length ? opts.convIds : null
+    const name = selected?.length === 1 ? (names[Number(selected[0])] ?? '小满') : '小满'
+    const y = year ?? 2026
+    return {
+      longestStreakDays: selected?.length === 1 ? 42 : 68,
+      streakStart: `${y}-05-12`,
+      streakEnd: `${y}-07-18`,
+      streakContact: name,
+      streakConvId: selected?.[0] ?? '0',
+      morningCount: 244,
+      nightCount: 357,
+      sparkCount: 87,
+      earliestMorning: {
+        time: '06:08',
+        date: `${y}-06-15`,
+        contact: name,
+        convId: selected?.[0] ?? '0',
+        msgId: 'demo-morning',
+        preview: '[早上好-太阳] 今天早起去看日出啦',
+      },
+      latestNight: {
+        time: '02:47',
+        date: `${y}-08-22`,
+        contact: name,
+        convId: selected?.[0] ?? '0',
+        msgId: 'demo-night',
+        preview: '[晚上好-早点睡] 别熬夜啦明天还要上班',
+      },
+      topContacts: [
+        { convId: '0', name: names[0]!, streakDays: 68, morning: 126, night: 184, spark: 52 },
+        { convId: '1', name: names[1]!, streakDays: 31, morning: 64, night: 98, spark: 21 },
+        { convId: '2', name: names[2]!, streakDays: 19, morning: 54, night: 75, spark: 14 },
+      ],
+    }
   },
 }
 

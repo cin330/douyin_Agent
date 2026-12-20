@@ -194,6 +194,48 @@ pub struct AvailableContact {
     pub is_group: bool,
     #[serde(default)]
     pub platform: String,
+    #[serde(default)]
+    pub avatar_sha: Option<String>,
+    #[serde(default)]
+    pub gender: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RitualMoment {
+    pub time: String,
+    pub date: String,
+    pub contact: String,
+    pub conv_id: String,
+    pub msg_id: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RitualContactRank {
+    pub conv_id: String,
+    pub name: String,
+    pub streak_days: i64,
+    pub morning: i64,
+    pub night: i64,
+    pub spark: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DouyinRituals {
+    pub longest_streak_days: i64,
+    pub streak_start: Option<String>,
+    pub streak_end: Option<String>,
+    pub streak_contact: String,
+    pub streak_conv_id: String,
+    pub morning_count: i64,
+    pub night_count: i64,
+    pub spark_count: i64,
+    pub earliest_morning: Option<RitualMoment>,
+    pub latest_night: Option<RitualMoment>,
+    pub top_contacts: Vec<RitualContactRank>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -861,23 +903,37 @@ pub fn list_available_contacts(
     } else {
         "WHERE c.type != 'group'"
     };
+    let has_avatar = crate::db::column_exists(conn, "conversations", "avatar_sha")?;
+    let has_gender = crate::db::column_exists(conn, "conversations", "gender")?;
+    let avatar_col = if has_avatar {
+        "COALESCE(c.avatar_sha, '')"
+    } else {
+        "''"
+    };
+    let gender_col = if has_gender {
+        "COALESCE(c.gender, '')"
+    } else {
+        "''"
+    };
     let sql = format!(
-        "SELECT c.id, c.name, c.type, COUNT(m.id) AS cnt \
+        "SELECT c.id, c.name, c.type, COUNT(m.id) AS cnt, {avatar_col}, {gender_col} \
          FROM conversations c LEFT JOIN messages m ON m.conv_id = c.id \
-         {} GROUP BY c.id ORDER BY cnt DESC, c.id ASC",
-        where_clause
+         {where_clause} GROUP BY c.id ORDER BY cnt DESC, c.id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let conv_type: String = r.get(2)?;
         let platform = platform_from_conv_id(&id);
+        let avatar_raw: String = r.get(4)?;
         Ok(AvailableContact {
             id,
             name: r.get(1)?,
             is_group: conv_type == "group",
             messages: r.get(3)?,
             platform,
+            avatar_sha: (!avatar_raw.is_empty()).then_some(avatar_raw),
+            gender: r.get(5)?,
         })
     })?;
     let mut out = Vec::new();
@@ -885,6 +941,204 @@ pub fn list_available_contacts(
         out.push(row?);
     }
     Ok(out)
+}
+
+fn is_morning_greeting(content: &str, hour: u32) -> bool {
+    if content.contains("[早上好") || content.contains("[早安]") {
+        return true;
+    }
+    if !(4..=11).contains(&hour) {
+        return false;
+    }
+    ["早安", "早上好", "早呀", "早哇", "早喔", "醒啦", "起床啦", "起啦"]
+        .iter()
+        .any(|kw| content.contains(kw))
+}
+
+fn is_night_greeting(content: &str, hour: u32) -> bool {
+    if content.contains("[晚上好") || content.contains("[早点睡]") || content.contains("[晚安]") {
+        return true;
+    }
+    if !(hour >= 20 || hour <= 4) {
+        return false;
+    }
+    ["晚安", "晚上好", "早点睡", "睡啦", "去睡了", "好梦", "做个好梦", "先睡啦"]
+        .iter()
+        .any(|kw| content.contains(kw))
+}
+
+fn is_spark_message(content: &str) -> bool {
+    ["[续火花", "[点火]", "续火花", "小火花", "续个火花", "断火花", "火花了"]
+        .iter()
+        .any(|kw| content.contains(kw))
+}
+
+/// 统计抖音专属互动仪式感：最长不断联纪录、早安/晚安问候次数、续火花次数与最早/最晚问候。
+/// 独立于 `StatsReport` 序列化结构，不影响 `douyin-cli stats --json` 跨语言对拍。
+pub fn compute_rituals(conn: &Connection, filter: &StatsFilter) -> Result<DouyinRituals> {
+    let mut sql = String::from(
+        "SELECT m.id, m.conv_id, c.name, m.ts, m.content
+         FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
+    );
+    let mut args: Vec<SqlValue> = Vec::new();
+    let _ = append_filter_sql(conn, &mut sql, &mut args, filter)?;
+    sql.push_str(" ORDER BY m.conv_id, m.ts, m.id");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+
+    struct Acc {
+        name: String,
+        days: BTreeSet<NaiveDate>,
+        morning: i64,
+        night: i64,
+        spark: i64,
+    }
+
+    let mut per: HashMap<String, Acc> = HashMap::new();
+    let mut morning_count = 0i64;
+    let mut night_count = 0i64;
+    let mut spark_count = 0i64;
+    let mut earliest_morning: Option<(u32, RitualMoment)> = None;
+    let mut latest_night: Option<(u32, RitualMoment)> = None;
+
+    for row in rows {
+        let (msg_id, conv_id, name, ts, content) = row?;
+        let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+            continue;
+        };
+        let entry = per.entry(conv_id.clone()).or_insert_with(|| Acc {
+            name: name.clone(),
+            days: BTreeSet::new(),
+            morning: 0,
+            night: 0,
+            spark: 0,
+        });
+        entry.days.insert(dt.date_naive());
+
+        let hour = dt.hour();
+        let secs = hour * 3600 + dt.minute() * 60 + dt.second();
+        let clean_preview: String = reply_prefix_re()
+            .replace(&content, "")
+            .trim()
+            .chars()
+            .take(40)
+            .collect();
+
+        if is_morning_greeting(&content, hour) {
+            morning_count += 1;
+            entry.morning += 1;
+            if (4..=11).contains(&hour)
+                && earliest_morning
+                    .as_ref()
+                    .map(|(best, _)| secs < *best)
+                    .unwrap_or(true)
+            {
+                earliest_morning = Some((
+                    secs,
+                    RitualMoment {
+                        time: dt.format("%H:%M").to_string(),
+                        date: dt.format("%Y-%m-%d").to_string(),
+                        contact: name.clone(),
+                        conv_id: conv_id.clone(),
+                        msg_id: msg_id.clone(),
+                        preview: clean_preview.clone(),
+                    },
+                ));
+            }
+        }
+        if is_night_greeting(&content, hour) {
+            night_count += 1;
+            entry.night += 1;
+            if hour >= 20 || hour <= 4 {
+                let night_rank = if hour <= 4 { secs + 24 * 3600 } else { secs };
+                if latest_night
+                    .as_ref()
+                    .map(|(best, _)| night_rank > *best)
+                    .unwrap_or(true)
+                {
+                    latest_night = Some((
+                        night_rank,
+                        RitualMoment {
+                            time: dt.format("%H:%M").to_string(),
+                            date: dt.format("%Y-%m-%d").to_string(),
+                            contact: name.clone(),
+                            conv_id: conv_id.clone(),
+                            msg_id: msg_id.clone(),
+                            preview: clean_preview.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        if is_spark_message(&content) {
+            spark_count += 1;
+            entry.spark += 1;
+        }
+    }
+
+    let mut longest_streak_days = 0i64;
+    let mut streak_start = None;
+    let mut streak_end = None;
+    let mut streak_contact = String::new();
+    let mut streak_conv_id = String::new();
+    let mut ranks: Vec<RitualContactRank> = Vec::new();
+
+    for (cid, acc) in per {
+        let (streak, end_date) = longest_streak(&acc.days);
+        if streak > longest_streak_days {
+            longest_streak_days = streak;
+            streak_contact = acc.name.clone();
+            streak_conv_id = cid.clone();
+            if let Some(end) = end_date {
+                streak_end = Some(end.format("%Y-%m-%d").to_string());
+                let start = end - chrono::Duration::days((streak - 1).max(0));
+                streak_start = Some(start.format("%Y-%m-%d").to_string());
+            }
+        }
+        let ritual_total = acc.morning + acc.night + acc.spark;
+        if ritual_total > 0 || streak >= 3 {
+            ranks.push(RitualContactRank {
+                conv_id: cid,
+                name: acc.name,
+                streak_days: streak,
+                morning: acc.morning,
+                night: acc.night,
+                spark: acc.spark,
+            });
+        }
+    }
+
+    ranks.sort_by(|a, b| {
+        let sa = a.morning + a.night + a.spark;
+        let sb = b.morning + b.night + b.spark;
+        sb.cmp(&sa)
+            .then_with(|| b.streak_days.cmp(&a.streak_days))
+            .then_with(|| a.conv_id.cmp(&b.conv_id))
+    });
+    ranks.truncate(5);
+
+    Ok(DouyinRituals {
+        longest_streak_days,
+        streak_start,
+        streak_end,
+        streak_contact,
+        streak_conv_id,
+        morning_count,
+        night_count,
+        spark_count,
+        earliest_morning: earliest_morning.map(|(_, m)| m),
+        latest_night: latest_night.map(|(_, m)| m),
+        top_contacts: ranks,
+    })
 }
 
 /// 生成给问答 Prompt 使用的统计卡片（与 `core/stats.py::stats_card` 一致）。

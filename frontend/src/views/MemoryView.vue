@@ -39,6 +39,9 @@ import Trend from '../components/Trend.vue'
 import DotNumber from '../components/DotNumber.vue'
 import MemoryTabs from '../components/MemoryTabs.vue'
 import ViewSwitch from '../components/ViewSwitch.vue'
+import RichEmojiText from '../components/RichEmojiText.vue'
+import DouyinRitualsCard from '../components/DouyinRitualsCard.vue'
+import { useArchiveNavigation } from '../stores/nav'
 const InteractionInsights = defineAsyncComponent(
   () => import('../components/InteractionInsights.vue'),
 )
@@ -46,6 +49,7 @@ const Profile = defineAsyncComponent(() => import('../components/Profile.vue'))
 const Report = defineAsyncComponent(() => import('../components/Report.vue'))
 const MemoryTimeline = defineAsyncComponent(() => import('../components/MemoryTimeline.vue'))
 const app = useApp()
+const goArchive = useArchiveNavigation()
 const tabs = [
   ['聊天概览', '查看消息趋势和活跃时段'],
   ['羁绊', '对比与不同联系人的互动'],
@@ -627,9 +631,22 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <section v-if="singleBilateral" class="panel bilateral-panel stack">
           <div class="between wrap">
             <div class="row">
-              <Avatar :id="singleBilateral.id" :name="singleBilateral.name" />
+              <Avatar
+                :id="singleBilateral.id"
+                :name="singleBilateral.name"
+                :sha="singleBilateral.avatarSha"
+              />
               <div>
-                <h2>我和 {{ singleBilateral.name }} · 双边互动</h2>
+                <h2 class="row">
+                  我和 {{ app.displayName(singleBilateral.name, singleBilateral.id) }} · 双边互动
+                  <span
+                    v-if="singleBilateral.gender"
+                    class="gender-badge"
+                    :class="singleBilateral.gender"
+                  >
+                    {{ singleBilateral.gender === 'male' ? '♂ 男' : '♀ 女' }}
+                  </span>
+                </h2>
                 <small>
                   <template v-if="app.activePerson">
                     跨平台合并单人视图（{{
@@ -794,7 +811,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <section class="panel">
           <h2>{{ app.scopeMode === 'multi' ? '圈子成员互动对比榜' : '消息数排行' }}</h2>
           <div class="row" v-for="c in contacts" :key="c.id"><button class="rank" style="flex:1" @click="detail(c)">
-            <Avatar :id="c.id" :name="c.name" /><span>{{ c.name }}</span>
+            <Avatar :id="c.id" :name="c.name" :sha="c.avatarSha" /><span>{{ app.displayName(c.name, c.id, c.isGroup) }}<em v-if="c.gender" class="gender-badge" :class="c.gender">{{ c.gender === 'male' ? '♂' : '♀' }}</em></span>
             <div class="track">
               <i
                 :style="{ width: (c.messages / Math.max(1, contacts[0]?.messages ?? 1)) * 100 + '%' }"
@@ -805,6 +822,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
           <button class="quiet" v-if="app.scopeMode==='all'" @click="excludeContact(c.id)" title="从全员统计与年度报告中排除">排除</button></div>
           <p v-if="!contacts.length">暂无联系人统计。</p>
         </section>
+        <DouyinRitualsCard />
       </template>
       <InteractionInsights v-else-if="tab === 2" />
       <div v-else-if="tab === 3" class="two">
@@ -836,14 +854,43 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         </section>
       </div>
       <div v-else-if="tab === 4" class="two">
-        <section class="panel" v-for="(list, i) in [stats.words, stats.emoji]" :key="i">
-          <h2>{{ i ? '常用表情' : '高频词' }}</h2>
+        <section class="panel">
+          <h2>高频词</h2>
           <div class="chips">
-            <span v-for="[s, n] in list" :key="s"
-              >{{ s }} <small>{{ fmt(n) }} 次</small></span
+            <button
+              v-for="[s, n] in stats.words"
+              :key="s"
+              type="button"
+              class="emoji-chip-btn"
+              title="点击前往聊天档案检索该词原话"
+              @click="goArchive(app.activeConvIds?.length === 1 ? app.activeConvIds[0] : undefined, undefined, undefined, undefined, s)"
             >
+              <span>{{ s }}</span>
+              <small>{{ fmt(n) }} 次</small>
+            </button>
           </div>
-          <p v-if="!list.length">这个时间范围还没有相关记录。</p>
+          <p v-if="!stats.words.length">这个时间范围还没有相关记录。</p>
+        </section>
+        <section class="panel">
+          <div class="between wrap">
+            <h2>常用表情</h2>
+            <small>点击表情直达聊天档案原话</small>
+          </div>
+          <div class="chips">
+            <button
+              v-for="[s, n] in stats.emoji"
+              :key="s"
+              type="button"
+              class="emoji-chip-btn"
+              :title="`查看包含 ${s} 的全部聊天记录`"
+              @click="goArchive(app.activeConvIds?.length === 1 ? app.activeConvIds[0] : undefined, undefined, undefined, undefined, s)"
+            >
+              <RichEmojiText :text="s" size="22px" />
+              <span class="emoji-code-label">{{ s.replace(/^\[|\]$/g, '') }}</span>
+              <small>{{ fmt(n) }} 次</small>
+            </button>
+          </div>
+          <p v-if="!stats.emoji.length">这个时间范围还没有相关记录。</p>
         </section>
       </div>
       <Profile v-else-if="tab === 5" />

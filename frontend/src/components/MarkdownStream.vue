@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import type { ChunkHit } from '../api/bridge'
+import { resolveDouyinEmoji } from '../utils/douyinEmoji'
 const props = defineProps<{ text: string; sources?: ChunkHit[] }>()
 const emit = defineEmits<{ cite: [source: ChunkHit] }>()
 const html = computed(() => {
@@ -37,38 +38,54 @@ const html = computed(() => {
   })
   const template = document.createElement('template')
   template.innerHTML = safe
-  if (props.sources?.length) {
-    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
-    const nodes: Text[] = []
-    let current = walker.nextNode()
-    while (current) {
-      const parent = current.parentElement
-      if (!parent?.closest('code, pre')) nodes.push(current as Text)
-      current = walker.nextNode()
-    }
-    for (const node of nodes) {
-      const value = node.nodeValue ?? ''
-      if (!/\[\d+\]/.test(value)) continue
-      const frag = document.createDocumentFragment()
-      let last = 0
-      for (const match of value.matchAll(/\[(\d+)\]/g)) {
-        const start = match.index ?? 0
-        const raw = match[0]
-        const index = match[1]!
-        const hit = props.sources?.[Number(index) - 1]
-        if (start > last) frag.append(value.slice(last, start))
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  let current = walker.nextNode()
+  while (current) {
+    const parent = current.parentElement
+    if (!parent?.closest('code, pre')) nodes.push(current as Text)
+    current = walker.nextNode()
+  }
+  for (const node of nodes) {
+    const value = node.nodeValue ?? ''
+    if (!value.includes('[')) continue
+    const frag = document.createDocumentFragment()
+    let last = 0
+    let replaced = false
+    for (const match of value.matchAll(/\[([^\[\]\r\n]{1,18})\]/g)) {
+      const start = match.index ?? 0
+      const raw = match[0]
+      const inner = match[1]!
+      if (/^\d+$/.test(inner) && props.sources?.length) {
+        const hit = props.sources[Number(inner) - 1]
         if (hit) {
+          if (start > last) frag.append(value.slice(last, start))
           const button = document.createElement('button')
           button.className = 'citation'
           button.title = hit.sender + ' · ' + hit.time
-          button.dataset.index = index
+          button.dataset.index = inner
           button.textContent = raw
           frag.append(button)
-        } else {
-          frag.append(raw)
+          last = start + raw.length
+          replaced = true
+          continue
         }
-        last = start + raw.length
       }
+      const emojiSrc = resolveDouyinEmoji(raw)
+      if (emojiSrc) {
+        if (start > last) frag.append(value.slice(last, start))
+        const img = document.createElement('img')
+        img.className = 'dy-emoji'
+        img.src = emojiSrc
+        img.alt = raw
+        img.title = raw
+        img.loading = 'lazy'
+        frag.append(img)
+        last = start + raw.length
+        replaced = true
+      }
+    }
+    if (replaced) {
       if (last < value.length) frag.append(value.slice(last))
       node.replaceWith(frag)
     }
@@ -81,3 +98,13 @@ function cite(e: MouseEvent) {
 }
 </script>
 <template><div class="markdown" v-html="html" @click="cite"></div></template>
+<style scoped>
+.markdown :deep(.dy-emoji) {
+  width: 1.32em;
+  height: 1.32em;
+  display: inline-block;
+  vertical-align: -0.24em;
+  margin: 0 1px;
+  object-fit: contain;
+}
+</style>

@@ -111,6 +111,10 @@ pub struct RankDto {
     pub shares_sent: i64,
     pub shares_received: i64,
     pub longest_streak: i64,
+    #[serde(default)]
+    pub avatar_sha: Option<String>,
+    #[serde(default)]
+    pub gender: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +185,10 @@ pub struct AvailableContactDto {
     pub messages: i64,
     pub is_group: bool,
     pub platform: String,
+    #[serde(default)]
+    pub avatar_sha: Option<String>,
+    #[serde(default)]
+    pub gender: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

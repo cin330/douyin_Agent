@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     msg_count       INTEGER DEFAULT 0,
     first_ts        INTEGER,
     last_ts         INTEGER,
-    imported_at     INTEGER
+    imported_at     INTEGER,
+    avatar_sha      TEXT NOT NULL DEFAULT '',
+    gender          TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -280,6 +282,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
         "owner_from_file",
         "INTEGER NOT NULL DEFAULT 0",
     ),
+    ("conversations", "avatar_sha", "TEXT NOT NULL DEFAULT ''"),
+    ("conversations", "gender", "TEXT NOT NULL DEFAULT ''"),
     ("messages", "item_id", "TEXT"),
 ];
 
@@ -404,6 +408,20 @@ pub fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
         )
         .optional()?;
     Ok(exists.is_some())
+}
+
+pub fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    if !table
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(cols.iter().any(|c| c == column))
 }
 
 /// 读写打开数据库并初始化/迁移表结构（兼容原 Python v1 库）。

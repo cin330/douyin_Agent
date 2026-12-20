@@ -6,6 +6,12 @@ import type {
   StatsData,
 } from './api/types'
 
+import {
+  drawTextWithEmojis,
+  hasDouyinEmoji,
+  measureTextWithEmojis,
+} from './utils/douyinEmoji'
+
 export const cardSlugs = ['trend', 'night', 'chemistry', 'video', 'streak', 'moments'] as const
 export const sections = [
   '年度足迹',
@@ -16,11 +22,11 @@ export const sections = [
   '年度关键词与切片',
 ]
 
-export function filename(year: number, pair: boolean, index?: number) {
-  return (
-    ['story', year, pair ? 'pair' : 'all', index === undefined ? 'full' : cardSlugs[index]].join('-') +
-    '.png'
-  )
+export function filename(year: number, pair: boolean, index?: number, masked = true) {
+  const parts = ['story', year, pair ? 'pair' : 'all']
+  if (!masked) parts.push('private')
+  parts.push(index === undefined ? 'full' : cardSlugs[index])
+  return parts.join('-') + '.png'
 }
 
 export function peakMonth(stats: StatsData, year: number) {
@@ -586,6 +592,10 @@ export function drawCard(el: HTMLCanvasElement, card: StoryCard, index: number, 
   ) {
     c.fillStyle = color
     c.font = (bold ? '600 ' : '400 ') + size + 'px ' + fontFam
+    if (hasDouyinEmoji(text)) {
+      drawTextWithEmojis(c, text, x, y, Math.round(size * 1.25), max)
+      return
+    }
     c.fillText(trimToWidth(text, max), x, y)
   }
 
@@ -725,7 +735,10 @@ export function drawCard(el: HTMLCanvasElement, card: StoryCard, index: number, 
       py = 316
     ;(card.pills ?? []).forEach((pill) => {
       c.font = '600 13.5px ' + fontFam
-      const pw = Math.min(220, Math.ceil(c.measureText(pill).width) + 26)
+      const measured = hasDouyinEmoji(pill)
+        ? measureTextWithEmojis(c, pill, 17)
+        : c.measureText(pill).width
+      const pw = Math.min(220, Math.ceil(measured) + 26)
       if (px + pw > 506) {
         px = 34
         py += 38

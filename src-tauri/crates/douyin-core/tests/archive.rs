@@ -142,3 +142,82 @@ fn tied_timestamp_cursor_context_search_and_day() {
     assert_eq!(hits[0].previous.as_deref(), Some("第4999条"));
     assert_eq!(hits[0].next.as_deref(), Some("第5001条"));
 }
+
+#[test]
+fn avatar_gender_rituals_and_offline_export() {
+    use douyin_core::stats::compute_rituals;
+    use std::collections::HashMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::from_data_dir(tmp.path());
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    let avatar_dir = paths.data.join("collector/media/avatars");
+    fs::create_dir_all(&avatar_dir).unwrap();
+    fs::write(
+        avatar_dir.join("conv_0_1_100_200.png"),
+        STANDARD.decode(png).unwrap(),
+    )
+    .unwrap();
+
+    let db = db::connect(&paths).unwrap();
+    db.execute(
+        "INSERT INTO conversations(id,name,type,owner_id,msg_count,last_ts) VALUES('douyin:0:1:100:200','虚构星野','private','100',3,1767400000)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages(id,conv_id,sender_id,sender_name,is_me,ts,type,kind,content) VALUES
+         ('m1','douyin:0:1:100:200','100','我',1,1767225600,0,'text','[早上好-太阳] 早安'),
+         ('m2','douyin:0:1:100:200','200','虚构星野',0,1767312000,0,'text','[续火花] [憨笑]'),
+         ('m3','douyin:0:1:100:200','100','我',1,1767398400,0,'text','[晚上好-早点睡] 晚安')",
+        [],
+    )
+    .unwrap();
+
+    let hydrated = hydrate_missing_avatars(&db, &paths).unwrap();
+    assert_eq!(hydrated, 1);
+
+    set_conversation_gender(&db, "douyin:0:1:100:200", "female").unwrap();
+    let females = list_archive_conversations(
+        &db,
+        &Query {
+            gender_filter: "female".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(females.len(), 1);
+    assert_eq!(females[0].gender, "female");
+    assert!(females[0].avatar_sha.is_some());
+
+    let males = list_archive_conversations(
+        &db,
+        &Query {
+            gender_filter: "male".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(males.is_empty());
+
+    let rituals = compute_rituals(&db, &StatsFilter::default()).unwrap();
+    assert_eq!(rituals.longest_streak_days, 3);
+    assert!(rituals.morning_count >= 1);
+    assert!(rituals.night_count >= 1);
+    assert!(rituals.spark_count >= 1);
+
+    let mut emoji_map = HashMap::new();
+    emoji_map.insert("[憨笑]".into(), format!("data:image/png;base64,{png}"));
+    let (html_name, html_bytes) =
+        export_conversation_archive(&db, &paths, "douyin:0:1:100:200", "html", &emoji_map).unwrap();
+    assert!(html_name.ends_with(".html"));
+    let html_text = String::from_utf8(html_bytes).unwrap();
+    assert!(html_text.contains("class=\"dy-emoji\""));
+    assert!(html_text.contains("♀ 女"));
+
+    let (md_name, md_bytes) =
+        export_conversation_archive(&db, &paths, "douyin:0:1:100:200", "md", &emoji_map).unwrap();
+    assert!(md_name.ends_with(".md"));
+    let md_text = String::from_utf8(md_bytes).unwrap();
+    assert!(md_text.contains("虚构星野（女）"));
+}
