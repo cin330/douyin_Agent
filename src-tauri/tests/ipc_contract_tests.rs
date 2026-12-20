@@ -198,7 +198,6 @@ async fn ipc_ask_stream_emits_exactly_one_error_when_db_fails() {
 fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
     use chrono::{Datelike, Local, TimeZone, Timelike};
     use douyin_agent_desktop_lib::commands::TaskStartRequestDto;
-    use douyin_core::db;
 
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(".portable"), "").unwrap();
@@ -331,7 +330,6 @@ fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
 #[test]
 fn ipc_phase2_interactions_period_messages_daily_cards_and_notifications() {
     use chrono::{Local, TimeZone};
-    use douyin_core::db;
 
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(".portable"), "").unwrap();

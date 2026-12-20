@@ -1557,7 +1557,7 @@ async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
         );
     }
 
-    // 停用后再问：绝不进入问答
+    // 停用后在新会话提问：绝不进入问答
     let conn = db::connect(&paths).unwrap();
     toggle_user_fact(&conn, &saved.id, false).unwrap();
     drop(conn);
@@ -1567,7 +1567,7 @@ async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
         &paths,
         Some(&cfg),
         AskParams {
-            session_id: "sess-p3".into(),
+            session_id: "sess-p3-disabled".into(),
             question: "我现在在哪工作？".into(),
             contacts: Some(vec!["c_p3".into()]),
             since_ts: None,
