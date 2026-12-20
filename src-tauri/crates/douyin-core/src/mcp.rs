@@ -858,7 +858,7 @@ fn tool_definitions() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunker::{build_chunks, save_chunks};
+    use crate::chunker::build_chunks;
     use crate::index::KeywordStore;
     use std::fs;
     use std::io::Cursor;
@@ -921,8 +921,32 @@ mod tests {
 
         // 建块与 FTS5 索引（不写 chunk_vectors 即可纯 FTS5 检索）
         let chunks = build_chunks(&conn, &crate::config::ChunkConfig::default(), false).unwrap();
-        save_chunks(&conn, &chunks).unwrap();
-        KeywordStore::new(&conn).rebuild(&chunks).unwrap();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO chunks(id, conv_id, contact, is_group, start_ts, end_ts, msg_count, text) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .unwrap();
+            for ch in &chunks {
+                stmt.execute(params![
+                    ch.id,
+                    ch.conv_id,
+                    ch.contact,
+                    i32::from(ch.is_group),
+                    ch.start_ts,
+                    ch.end_ts,
+                    ch.msg_count,
+                    ch.text
+                ])
+                .unwrap();
+            }
+        }
+        let kw_items: Vec<(String, String)> = chunks
+            .iter()
+            .map(|c| (c.id.clone(), c.text.clone()))
+            .collect();
+        KeywordStore::new(&conn).upsert(&kw_items).unwrap();
 
         // 提取承诺清单
         memories::extract_memory_items_rule_based(&conn, false).unwrap();
