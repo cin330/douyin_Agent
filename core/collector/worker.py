@@ -393,6 +393,60 @@ def _cache_media(messages, root: Path, content_json) -> dict:
     return result
 
 
+def _resolve_avatar_local(raw_avatar: str | None, root: Path) -> str | None:
+    """将本地头像路径或公开 HTTPS 头像链接解析为 media 目录下的相对路径。"""
+    if not raw_avatar:
+        return None
+    raw = str(raw_avatar).strip()
+    if not raw:
+        return None
+    if not raw.startswith("http"):
+        p = Path(raw)
+        if not p.anchor and ".." not in p.parts and (root / p).is_file():
+            return p.as_posix()
+        return None
+    import tempfile
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    hosts = ("douyinpic.com", "byteimg.com", "douyin.com", "pstatp.com", "bytedance.com",
+             "douyincdn.com", "ibytedtos.com", "bytedance.net", "snssdk.com", "zjcdn.com")
+    try:
+        parsed = urlsplit(raw)
+        if parsed.scheme != "https" or parsed.username or parsed.port not in (None, 443):
+            return None
+        if not any((parsed.hostname or "").endswith("." + h) for h in hosts):
+            return None
+    except ValueError:
+        return None
+    rel = "avatars/url_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+    target = root / rel
+    if target.is_file():
+        return rel
+    tmp = None
+    try:
+        (root / "avatars").mkdir(parents=True, exist_ok=True)
+        with httpx.Client(timeout=6, follow_redirects=False) as client:
+            resp = client.get(raw)
+            if resp.status_code != 200 or len(resp.content) > 4 * 1024 * 1024:
+                return None
+            data = resp.content
+            if not (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
+                    or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")):
+                return None
+            with tempfile.NamedTemporaryFile(dir=root / "avatars", delete=False) as out:
+                tmp = Path(out.name)
+                out.write(data)
+            os.replace(tmp, target)
+            return rel
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+        return None
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
 def export(out_dir: Path, names: set[str] | None) -> int:
     """上游 chat.db → 每个会话一个 ChatLab JSONL。
 
@@ -413,7 +467,16 @@ def export(out_dir: Path, names: set[str] | None) -> int:
 
     init_db()
     conn = get_db()
-    users_map = {r["uid"]: r["nickname"] for r in conn.execute("SELECT uid, nickname FROM users") if r["nickname"]}
+    user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    has_gender = "gender" in user_cols
+    users_rows = conn.execute(
+        "SELECT uid, nickname, avatar_url, gender FROM users"
+        if has_gender
+        else "SELECT uid, nickname, avatar_url, 0 AS gender FROM users"
+    ).fetchall()
+    users_map = {r["uid"]: r["nickname"] for r in users_rows if r["nickname"]}
+    user_avatars = {r["uid"]: r["avatar_url"] for r in users_rows if r["avatar_url"]}
+    user_genders = {r["uid"]: int(r["gender"] or 0) for r in users_rows if r["gender"]}
     try:
         saved_uid = json.loads(Path(paths.DATA_DIR, "owner.json").read_text(encoding="utf-8")).get("uid")
     except (OSError, ValueError, AttributeError):
@@ -424,8 +487,11 @@ def export(out_dir: Path, names: set[str] | None) -> int:
     else:
         owner_uid, owner_name = _detect_owner(conn)
         print("[!] 没能确定哪个账号是「我」，按上游的方法推断；如果问答里「我」和对方说反了，请反馈")
+    conv_cols = {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}
     convs = conn.execute(
-        "SELECT conv_id, name, conv_type FROM conversations ORDER BY last_message_time DESC"
+        "SELECT conv_id, name, conv_type, avatar_url FROM conversations ORDER BY last_message_time DESC"
+        if "avatar_url" in conv_cols
+        else "SELECT conv_id, name, conv_type, NULL AS avatar_url FROM conversations ORDER BY last_message_time DESC"
     ).fetchall()
     out_dir.mkdir(parents=True, exist_ok=True)
     exported_at = int(time.time())
@@ -445,12 +511,18 @@ def export(out_dir: Path, names: set[str] | None) -> int:
             continue
         header = build_chatlab_header(conv_id, name, conv_type, owner_uid, exported_at)
         header["meta"]["convId"] = conv_id
+        pair = private_pair(conv_id)
+        peer_uid = next((u for u in pair if u != owner_uid), None) if pair else None
+        raw_avatar = row["avatar_url"] or (user_avatars.get(peer_uid) if peer_uid else None)
+        if local_avatar := _resolve_avatar_local(raw_avatar, Path(paths.MEDIA_DIR)):
+            header["meta"]["avatarLocalPath"] = local_avatar
+        if peer_uid and user_genders.get(peer_uid) in (1, 2):
+            header["meta"]["peerGender"] = "male" if user_genders[peer_uid] == 1 else "female"
         members: dict[str, str] = {}
         lines = []
         previous_shares: dict = {}
         common_kw = dict(users_map=users_map, owner_uid=owner_uid, owner_name=owner_name,
                          conv_type=conv_type, conv_name=name)
-        pair = private_pair(conv_id)
         bots = 0
         assets = _cache_media(msgs, Path(paths.MEDIA_DIR), _get_content_json)
         if cancel_requested():

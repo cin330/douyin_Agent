@@ -26,7 +26,9 @@ import {
   collage,
   chapterFile,
   pngBlob,
+  type StoryCard,
 } from '../story'
+import { preloadDouyinEmojis } from '../utils/douyinEmoji'
 import Overlay from './Overlay.vue'
 import OriginalList from './OriginalList.vue'
 
@@ -228,13 +230,26 @@ function canvases() {
   return Array.from(preview.value?.querySelectorAll('canvas') ?? [])
 }
 
+function collectCardTexts(items: StoryCard[]) {
+  const out: string[] = []
+  for (const c of items) {
+    out.push(c.title, c.value, c.note, c.kicker, ...(c.pills ?? []), ...(c.details ?? []))
+    for (const q of c.quotes ?? []) out.push(q.text)
+  }
+  return out
+}
+
 watchEffect(
   () => {
     const items = cards.value
     const dark = app.dark
-    canvases().forEach((el, i) => {
-      if (items[i]) drawCard(el, items[i]!, i, dark)
-    })
+    const render = () => {
+      canvases().forEach((el, i) => {
+        if (items[i]) drawCard(el, items[i]!, i, dark)
+      })
+    }
+    render()
+    void preloadDouyinEmojis(collectCardTexts(items)).then(render)
   },
   { flush: 'post' },
 )
@@ -261,7 +276,6 @@ async function save(
   const index = single.value ?? (mode === 'grid' || mode === 'batch' ? mode : undefined)
   if (
     busy.value ||
-    !masked.value ||
     !data.value ||
     awaitingPerson.value ||
     !orderedSelection.value.length
@@ -275,12 +289,13 @@ async function save(
   exportError.value = ''
   busy.value = true
   const year = props.year,
-    pair = !!person.value
+    pair = !!person.value,
+    isMasked = masked.value
   const indices = typeof index === 'number' ? [index] : (chosen ?? [...orderedSelection.value])
   const selected = indices.map((i) => cards.value[i])
-  // 导出只使用本次脱敏数据快照，私密视图与异步重绘都不能改变已选内容。
   let written = 0
   try {
+    await preloadDouyinEmojis(collectCardTexts(selected))
     const tiles = selected.map((card, i) => {
       const el = document.createElement('canvas')
       drawCard(el, card, indices[i], app.dark)
@@ -289,7 +304,12 @@ async function save(
     if (index === 'batch') {
       for (const [j, tile] of tiles.entries()) {
         const i = indices[j]
-        await storyFiles.save(filename(year, pair, i), await pngBlob(tile), i, chapterFile(i))
+        await storyFiles.save(
+          filename(year, pair, i, isMasked),
+          await pngBlob(tile),
+          i,
+          chapterFile(i),
+        )
         written++
       }
       exporting.value = false
@@ -298,8 +318,8 @@ async function save(
     }
     const name =
       index === 'grid'
-        ? filename(year, pair).replace('full', 'grid' + side)
-        : filename(year, pair, index)
+        ? filename(year, pair, undefined, isMasked).replace('full', 'grid' + side)
+        : filename(year, pair, index, isMasked)
     const el =
       index === 'grid'
         ? collage(tiles, selected, data.value.stats, pair, side, portrait)
@@ -394,13 +414,19 @@ const evidenceAnchors = computed(() => {
         </button>
         <button
           class="primary"
-          :disabled="busy || !data || !masked || awaitingPerson || !orderedSelection.length"
+          :disabled="busy || !data || awaitingPerson || !orderedSelection.length"
           @click="showExport()"
         >
           <Download />{{
             orderedSelection.length === cards.length
-              ? '导出拾光'
-              : '导出所选 (' + orderedSelection.length + '/' + cards.length + ')'
+              ? masked
+                ? '导出拾光'
+                : '导出原版拾光'
+              : (masked ? '导出所选 (' : '导出原版 (') +
+                orderedSelection.length +
+                '/' +
+                cards.length +
+                ')'
           }}
         </button>
       </div>
@@ -448,7 +474,7 @@ const evidenceAnchors = computed(() => {
     <small>{{
       masked
         ? '分享图默认使用代号（伙伴 01 / TA），隐藏真实头像，高频词与原话仅保留通用日常短语。图片与短片不包含原始贴纸。'
-        : '当前为本机私密复盘视图，展示真实昵称、高频词、AI 心象与原话；开启「脱敏预览」后即可导出图片和短片。'
+        : '当前为本机私密复盘视图，展示真实昵称、高频词、AI 心象与原话；支持直接导出未脱敏原版图片和短片用于本机收藏，公开分享前建议开启脱敏预览。'
     }}</small>
 
     <p v-if="awaitingPerson" role="status" class="pick-hint">
@@ -461,6 +487,7 @@ const evidenceAnchors = computed(() => {
         :count="orderedSelection.length"
         :indices="orderedSelection"
         :single="single === undefined ? undefined : sections[single]"
+        :masked="masked"
         :error="exportError"
         :busy="busy"
         @close="exporting = false"
@@ -492,7 +519,7 @@ const evidenceAnchors = computed(() => {
         </div>
       </section>
       <StoryReel
-        v-if="reel && masked"
+        v-if="reel"
         :cards="reelCards"
         :pair="!!person"
         :masked="masked"
@@ -546,7 +573,7 @@ const evidenceAnchors = computed(() => {
                 <Eye />原文证据
               </button>
             </div>
-            <button class="quiet" :disabled="busy || !masked" @click="showExport(i)">
+            <button class="quiet" :disabled="busy" @click="showExport(i)">
               <Download />导出{{ card.title }} PNG
             </button>
           </div>

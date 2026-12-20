@@ -29,7 +29,23 @@ pub async fn list_archive_conversations(
 ) -> Result<Vec<Conversation>, String> {
     state.ensure_unlocked()?;
     run(state.paths(), move |p| {
-        archive::list_archive_conversations(&archive::open(&p)?, &q)
+        let conn = archive::open(&p)?;
+        if p.data.join("collector/media/avatars").is_dir() {
+            let missing: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM conversations WHERE coalesce(avatar_sha, '') = ''",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if missing > 0 {
+                if let Ok(rw) = db::connect(&p) {
+                    let _ = archive::hydrate_missing_avatars(&rw, &p);
+                }
+                return archive::list_archive_conversations(&archive::open(&p)?, &q);
+            }
+        }
+        archive::list_archive_conversations(&conn, &q)
     })
     .await
 }
@@ -158,4 +174,64 @@ pub async fn save_media(
         .and_then(|mut f| f.write_all(&bytes))
         .map_err(|_| "请换一个未使用的文件名并检查目录权限")?;
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn set_conversation_gender(
+    state: tauri::State<'_, AppState>,
+    conv_id: String,
+    gender: String,
+) -> Result<(), String> {
+    state.ensure_unlocked()?;
+    run(state.paths(), move |p| {
+        archive::set_conversation_gender(&db::connect(&p)?, &conv_id, &gender)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_conversation_archive(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    conv_id: String,
+    format: String,
+    emoji_map: Option<std::collections::HashMap<String, String>>,
+) -> Result<Option<String>, String> {
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let fmt = if format.eq_ignore_ascii_case("md") || format.eq_ignore_ascii_case("markdown") {
+        "md".to_string()
+    } else {
+        "html".to_string()
+    };
+    let ext = fmt.clone();
+    let map = emoji_map.unwrap_or_default();
+    let (default_name, bytes) = run(paths.clone(), move |p| {
+        let conn = archive::open(&p)?;
+        archive::export_conversation_archive(&conn, &p, &conv_id, &fmt, &map)
+    })
+    .await?;
+    let label = if ext == "md" {
+        "Markdown 文档"
+    } else {
+        "离线 HTML 网页"
+    };
+    let Some(target) = app
+        .dialog()
+        .file()
+        .add_filter(label, &[ext.as_str()])
+        .set_file_name(default_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let file = target
+        .into_path()
+        .map_err(|_| "请选择本地保存路径")?
+        .with_extension(&ext);
+    if media::locked(&paths) {
+        return Err("403 应用已锁定".into());
+    }
+    std::fs::write(&file, &bytes).map_err(|_| "写入文件失败，请检查目录权限与剩余磁盘空间")?;
+    Ok(Some(file.to_string_lossy().into_owned()))
 }

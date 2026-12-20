@@ -149,6 +149,58 @@ fn decode(s: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX && (mime.is_empty() || mime == detected)).then_some(bytes)
 }
 
+fn store_bytes(
+    conn: &Connection,
+    data: &Path,
+    bytes: &[u8],
+    kind: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    label: &str,
+) -> Result<Option<String>> {
+    let Some((mime, ext)) = format(bytes) else {
+        return Ok(None);
+    };
+    let sha = hex::encode(Sha256::digest(bytes));
+    let rel = format!("{}/{}.{}", &sha[..2], sha, ext);
+    let root = data.join("media");
+    for p in [&root, &root.join(&sha[..2])] {
+        if !p.exists() {
+            fs::create_dir(p)?
+        }
+        if !ordinary(p, true) {
+            return Ok(None);
+        }
+    }
+    let path = root.join(&rel);
+    match fs::File::create_new(&path) {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(bytes) {
+                drop(f);
+                let _ = fs::remove_file(path);
+                return Err(e.into());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && ordinary(&path, false) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO media_assets(sha256,kind,mime,rel_path,width,height,bytes,label,created_at) VALUES(?,?,?,?,?,?,?,?,unixepoch())",
+        params![
+            sha,
+            kind,
+            mime,
+            rel,
+            width,
+            height,
+            bytes.len(),
+            label.chars().take(60).collect::<String>()
+        ],
+    )?;
+    Ok(Some(sha))
+}
+
 pub(crate) fn attach(
     conn: &Connection,
     source: &Path,
@@ -166,35 +218,11 @@ pub(crate) fn attach(
     }
     .or_else(|| decode(field("inlineBase64")));
     let Some(bytes) = bytes else { return Ok(()) };
-    let Some((mime, ext)) = format(&bytes) else {
+    let Some((mime, _)) = format(&bytes) else {
         return Ok(());
     };
     if !field("mime").is_empty() && field("mime") != mime {
         return Ok(());
-    }
-    let sha = hex::encode(Sha256::digest(&bytes));
-    let rel = format!("{}/{}.{}", &sha[..2], sha, ext);
-    let root = data.join("media");
-    for p in [&root, &root.join(&sha[..2])] {
-        if !p.exists() {
-            fs::create_dir(p)?
-        }
-        if !ordinary(p, true) {
-            return Ok(());
-        }
-    }
-    let path = root.join(&rel);
-    match fs::File::create_new(&path) {
-        Ok(mut f) => {
-            if let Err(e) = f.write_all(&bytes) {
-                drop(f);
-                let _ = fs::remove_file(path);
-                return Err(e.into());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && ordinary(&path, false) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(e.into()),
     }
     let kind = match field("kind") {
         "sticker" => "sticker",
@@ -202,13 +230,93 @@ pub(crate) fn attach(
         _ if kind == "emoji" => "sticker",
         _ => "image",
     };
-    conn.execute("INSERT OR IGNORE INTO media_assets(sha256,kind,mime,rel_path,width,height,bytes,label,created_at) VALUES(?,?,?,?,?,?,?,?,unixepoch())",
-      params![sha,kind,mime,rel,v["width"].as_i64(),v["height"].as_i64(),bytes.len(),field("label").chars().take(60).collect::<String>()])?;
-    conn.execute(
-        "INSERT OR REPLACE INTO message_media(msg_id,media_sha256) VALUES(?,?)",
-        params![id, sha],
-    )?;
+    if let Some(sha) = store_bytes(
+        conn,
+        data,
+        &bytes,
+        kind,
+        v["width"].as_i64(),
+        v["height"].as_i64(),
+        field("label"),
+    )? {
+        conn.execute(
+            "INSERT OR REPLACE INTO message_media(msg_id,media_sha256) VALUES(?,?)",
+            params![id, sha],
+        )?;
+    }
     Ok(())
+}
+
+/// 从采集目录或导入源目录安全读取头像图片并写入内容寻址媒体库。
+pub fn ingest_collector_avatar(
+    conn: &Connection,
+    data: &Path,
+    source: Option<&Path>,
+    rel: &str,
+) -> Result<Option<String>> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let bytes = load(&data.join("collector/media"), trimmed)
+        .or_else(|| source.and_then(|s| s.parent()).and_then(|p| load(p, trimmed)))
+        .or_else(|| decode(trimmed));
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    store_bytes(conn, data, &bytes, "avatar", None, None, "avatar")
+}
+
+/// 兼容旧库：按 `conv_id` 与私聊对方 `uid` 自动回查 `collector/media/avatars/` 下的本地头像文件。
+pub fn discover_collector_avatar(
+    conn: &Connection,
+    data: &Path,
+    conv_id: &str,
+    owner_id: Option<&str>,
+) -> Result<Option<String>> {
+    let collector_media = data.join("collector/media");
+    if !ordinary(&collector_media, true) {
+        return Ok(None);
+    }
+    let raw_id = conv_id
+        .split_once(':')
+        .map(|(_, rest)| rest)
+        .unwrap_or(conv_id);
+    let safe_id = raw_id.replace([':', '/'], "_");
+    let mut candidates: Vec<String> = Vec::new();
+    for ext in ["jpg", "webp", "png"] {
+        candidates.push(format!("avatars/conv_{safe_id}.{ext}"));
+    }
+    // 抖音私聊 ID 形如 0:1:<uid1>:<uid2>
+    let parts: Vec<&str> = raw_id.split(':').collect();
+    if parts.len() == 4 && parts[0].chars().all(|c| c.is_ascii_digit()) {
+        for uid in [parts[2], parts[3]] {
+            if !uid.is_empty() && owner_id != Some(uid) {
+                for ext in ["jpg", "webp", "png"] {
+                    candidates.push(format!("avatars/{uid}.{ext}"));
+                }
+            }
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare("SELECT platform_id FROM members WHERE conv_id = ?1 LIMIT 6") {
+        if let Ok(rows) = stmt.query_map(params![conv_id], |r| r.get::<_, String>(0)) {
+            for pid in rows.flatten() {
+                if !pid.is_empty() && owner_id != Some(pid.as_str()) {
+                    for ext in ["jpg", "webp", "png"] {
+                        candidates.push(format!("avatars/{pid}.{ext}"));
+                    }
+                }
+            }
+        }
+    }
+    for rel in candidates {
+        if let Some(bytes) = load(&collector_media, &rel) {
+            if let Some(sha) = store_bytes(conn, data, &bytes, "avatar", None, None, "avatar")? {
+                return Ok(Some(sha));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub fn read(paths: &Paths, sha: &str) -> Result<(Vec<u8>, &'static str)> {

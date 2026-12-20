@@ -5,6 +5,7 @@ import { soundtrack, type Sound } from '../reel/audio'
 import { storyFiles } from '../api/bridge'
 import { useApp, failure } from '../stores/app'
 import type { StoryCard } from '../story'
+import { preloadDouyinEmojis } from '../utils/douyinEmoji'
 import Overlay from './Overlay.vue'
 
 const props = defineProps<{ cards: StoryCard[]; pair: boolean; masked: boolean }>()
@@ -34,6 +35,14 @@ function stop() {
   emit('working', false)
   status.value = ''
 }
+function cardEmojiTexts(cards: StoryCard[]) {
+  const out: string[] = []
+  for (const c of cards) {
+    out.push(c.title, c.value, c.note, c.kicker, ...(c.pills ?? []), ...(c.details ?? []))
+    for (const q of c.quotes ?? []) out.push(q.text)
+  }
+  return out
+}
 function still() {
   const el = stage.value
   if (!el || !props.cards.length) return
@@ -54,7 +63,7 @@ watch(
   [theme, ratio, () => props.cards],
   () => {
     stop()
-    void nextTick(still)
+    void preloadDouyinEmojis(cardEmojiTexts(props.cards)).then(() => nextTick(still))
   },
   { immediate: true },
 )
@@ -77,16 +86,18 @@ function choose(e: Event) {
   file.value = (e.target as HTMLInputElement).files?.[0]
 }
 async function start(exporting: boolean) {
-  if (!props.cards.length || !props.masked || mode.value !== 'idle') return
+  if (!props.cards.length || mode.value !== 'idle') return
   const cards = [...props.cards],
-    pair = props.pair
+    pair = props.pair,
+    masked = props.masked
   controller = new AbortController()
   const { signal } = controller
   mode.value = exporting ? 'encoding' : 'playing'
   emit('working', true)
   pct.value = 0
-  status.value = '准备画面和配乐…'
+  status.value = '准备画面、表情和配乐…'
   try {
+    await preloadDouyinEmojis(cardEmojiTexts(cards))
     if (!exporting && sound.value !== 'silent') {
       player = new AudioContext()
       await player.resume()
@@ -108,7 +119,13 @@ async function start(exporting: boolean) {
       mode.value = 'saving'
       status.value = '正在保存…'
       const saved = await storyFiles.save(
-        'story-' + cards[0].year + '-' + (pair ? 'pair' : 'all') + '-reel.' + format,
+        'story-' +
+          cards[0].year +
+          '-' +
+          (pair ? 'pair' : 'all') +
+          (masked ? '' : '-private') +
+          '-reel.' +
+          format,
         blob,
       )
       stop()
@@ -150,8 +167,11 @@ async function start(exporting: boolean) {
 }
 </script>
 <template>
-  <Overlay title="拾光短片" @close="close">
+  <Overlay :title="masked ? '拾光短片' : '拾光短片（未脱敏原版）'" @close="close">
     <div class="screen"><canvas ref="stage" aria-label="拾光短片预览" /></div>
+    <small v-if="!masked" class="private-reel-note">
+      当前为未脱敏原版短片，含真实昵称与原话，建议仅作本机收藏。
+    </small>
     <fieldset :disabled="mode !== 'idle'" class="options">
       <label class="row"
         >画幅<select aria-label="画幅" v-model="ratio">

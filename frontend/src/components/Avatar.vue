@@ -1,10 +1,79 @@
 <script setup lang="ts">
-import { demo } from '../api/bridge'
-defineProps<{ id: string; name: string }>()
+import { computed, ref, watch } from 'vue'
+import { archive, demo } from '../api/bridge'
+import { useApp } from '../stores/app'
+
+const avatarCache = new Map<string, string>()
+const avatarPending = new Map<string, Promise<string | null>>()
+
+function loadAvatar(sha: string): Promise<string | null> {
+  const cached = avatarCache.get(sha)
+  if (cached) return Promise.resolve(cached)
+  const inflight = avatarPending.get(sha)
+  if (inflight) return inflight
+  const p = archive
+    .media(sha)
+    .then((blob) => {
+      const url = URL.createObjectURL(blob)
+      avatarCache.set(sha, url)
+      avatarPending.delete(sha)
+      return url
+    })
+    .catch(() => {
+      avatarPending.delete(sha)
+      return null
+    })
+  avatarPending.set(sha, p)
+  return p
+}
+
+const props = defineProps<{
+  id: string
+  name: string
+  sha?: string | null
+}>()
+
+const app = useApp()
+const imgSrc = ref<string | null>(null)
+const broken = ref(false)
+
+watch(
+  () => [props.sha, app.stealth] as const,
+  async ([sha, stealth]) => {
+    broken.value = false
+    if (!sha || stealth || demo) {
+      imgSrc.value = null
+      return
+    }
+    const cached = avatarCache.get(sha)
+    if (cached) {
+      imgSrc.value = cached
+      return
+    }
+    const url = await loadAvatar(sha)
+    if (props.sha === sha && !app.stealth) {
+      imgSrc.value = url
+    }
+  },
+  { immediate: true },
+)
+
+const initial = computed(() => {
+  const label = app.displayName(props.name, props.id)
+  return label.slice(0, 1) || '?'
+})
 </script>
 <template>
   <span class="avatar" aria-hidden="true">
-    <svg v-if="demo && Number(id) < 6" viewBox="0 0 40 40">
+    <img
+      v-if="imgSrc && !broken && !app.stealth"
+      class="avatar-photo"
+      :src="imgSrc"
+      :alt="name"
+      loading="lazy"
+      @error="broken = true"
+    />
+    <svg v-else-if="demo && !app.stealth && Number(id) < 6" viewBox="0 0 40 40">
       <g v-if="id === '0'">
         <rect width="40" height="40" fill="#ffcf90" />
         <path fill="#fcfcf8" d="M5 29Q3 24 8 6L17 13H24L32 6Q36 20 35 29T5 29" />
@@ -49,6 +118,15 @@ defineProps<{ id: string; name: string }>()
         <path fill="#713923" d="M17 27H23Q20 33 17 27" />
       </g>
     </svg>
-    <template v-else>{{ name.slice(0, 1) }}</template></span
-  >
+    <template v-else>{{ initial }}</template>
+  </span>
 </template>
+<style scoped>
+.avatar-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+</style>

@@ -183,6 +183,8 @@ export interface AvailableContact extends Contact {
   messages: number
   isGroup: boolean
   platform?: string
+  avatarSha?: string | null
+  gender?: string
 }
 export interface ContactGroup {
   id: string
@@ -230,6 +232,37 @@ export interface Rank extends Contact {
   sharesSent?: number
   sharesReceived?: number
   longestStreak?: number
+  avatarSha?: string | null
+  gender?: string
+}
+export interface RitualMoment {
+  time: string
+  date: string
+  contact: string
+  convId: string
+  msgId: string
+  preview: string
+}
+export interface RitualContactRank {
+  convId: string
+  name: string
+  streakDays: number
+  morning: number
+  night: number
+  spark: number
+}
+export interface DouyinRituals {
+  longestStreakDays: number
+  streakStart: string | null
+  streakEnd: string | null
+  streakContact: string
+  streakConvId: string
+  morningCount: number
+  nightCount: number
+  sparkCount: number
+  earliestMorning: RitualMoment | null
+  latestNight: RitualMoment | null
+  topContacts: RitualContactRank[]
 }
 export interface BusiestDay {
   date: string
@@ -638,6 +671,7 @@ export interface AppBridge {
   checkUpdate(): Promise<UpdateCheckResult>
   openReleaseUrl(url: string): Promise<void>
   getStats(year: number | null, opts?: StatsFilterOptions): Promise<StatsData>
+  getDouyinRituals(year: number | null, opts?: StatsFilterOptions): Promise<DouyinRituals>
   getSlot(
     year: number | null,
     weekday: number,

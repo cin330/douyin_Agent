@@ -52,8 +52,15 @@ pub fn get_stats_impl(
             messages: c.messages,
             is_group: c.is_group,
             platform: c.platform,
+            avatar_sha: c.avatar_sha,
+            gender: c.gender,
         })
         .collect::<Vec<_>>();
+    let contact_meta: std::collections::HashMap<String, (Option<String>, String)> =
+        available_contacts
+            .iter()
+            .map(|c| (c.id.clone(), (c.avatar_sha.clone(), c.gender.clone())))
+            .collect();
 
     let filter = StatsFilter {
         excluded_conv_ids: Vec::new(),
@@ -108,28 +115,36 @@ pub fn get_stats_impl(
         contacts: rep
             .contacts
             .into_iter()
-            .map(|c| RankDto {
-                id: c.conv_id,
-                name: c.name,
-                messages: c.messages,
-                mine: c.mine,
-                active_days: c.active_days,
-                reply_minutes: c
-                    .my_reply_median
-                    .map(|s| ((s as f64) / 60.0).round() as i64)
-                    .unwrap_or(0),
-                is_group: c.is_group,
-                chars_mine: c.chars_mine,
-                chars_theirs: c.chars_theirs,
-                my_starts: c.my_starts,
-                their_starts: c.their_starts,
-                my_reply_median_secs: c.my_reply_median,
-                their_reply_median_secs: c.their_reply_median,
-                my_reply_samples: c.my_reply_samples,
-                their_reply_samples: c.their_reply_samples,
-                shares_sent: c.shares_sent,
-                shares_received: c.shares_received,
-                longest_streak: c.longest_streak,
+            .map(|c| {
+                let (avatar_sha, gender) = contact_meta
+                    .get(&c.conv_id)
+                    .map(|(sha, g)| (sha.clone(), g.clone()))
+                    .unwrap_or_else(|| (None, String::new()));
+                RankDto {
+                    id: c.conv_id,
+                    name: c.name,
+                    messages: c.messages,
+                    mine: c.mine,
+                    active_days: c.active_days,
+                    reply_minutes: c
+                        .my_reply_median
+                        .map(|s| ((s as f64) / 60.0).round() as i64)
+                        .unwrap_or(0),
+                    is_group: c.is_group,
+                    chars_mine: c.chars_mine,
+                    chars_theirs: c.chars_theirs,
+                    my_starts: c.my_starts,
+                    their_starts: c.their_starts,
+                    my_reply_median_secs: c.my_reply_median,
+                    their_reply_median_secs: c.their_reply_median,
+                    my_reply_samples: c.my_reply_samples,
+                    their_reply_samples: c.their_reply_samples,
+                    shares_sent: c.shares_sent,
+                    shares_received: c.shares_received,
+                    longest_streak: c.longest_streak,
+                    avatar_sha,
+                    gender,
+                }
             })
             .collect(),
         topics: rep
@@ -1106,4 +1121,43 @@ pub fn export_report(
     dir: Option<String>,
 ) -> Result<String, String> {
     export_report_impl(&state, year, dir)
+}
+
+pub fn get_douyin_rituals_impl(
+    state: &AppState,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<stats::DouyinRituals, String> {
+    state.ensure_unlocked()?;
+    let cfg = state.load_config()?;
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
+        return Ok(stats::DouyinRituals::default());
+    };
+    if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
+        return Ok(stats::DouyinRituals::default());
+    }
+    let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
+        year,
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    stats::compute_rituals(&conn, &filter).map_err(|e| e.to_user_message())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_douyin_rituals(
+    state: tauri::State<'_, AppState>,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<stats::DouyinRituals, String> {
+    get_douyin_rituals_impl(&state, year, conv_ids, since, until)
 }

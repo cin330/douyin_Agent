@@ -333,6 +333,8 @@ pub fn run() {
             commands::archive::save_media,
             commands::archive::list_excluded_conversations,
             commands::archive::set_conversation_excluded,
+            commands::archive::set_conversation_gender,
+            commands::archive::export_conversation_archive,
 
             quick::quick_shortcut,
             quick::quick_snapshot,
@@ -347,6 +349,7 @@ pub fn run() {
             commands::setup::check_update,
             commands::setup::open_release_url,
             commands::memory::get_stats,
+            commands::memory::get_douyin_rituals,
             commands::memory::get_slot,
             commands::memory::get_profile,
             commands::memory::save_profile,

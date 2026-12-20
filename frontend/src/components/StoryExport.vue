@@ -10,9 +10,11 @@ const props = defineProps<{
   indices?: number[]
   single?: string
   html?: boolean
+  masked?: boolean
   busy: boolean
   error?: string
 }>()
+const isMasked = computed(() => props.masked !== false)
 const emit = defineEmits<{
   close: []
   directoryChanged: []
@@ -48,17 +50,20 @@ function submit() {
 }
 const hint = computed(() => {
   if (props.html) return 'HTML 报告包含真实昵称和聊天信息，请妥善保管。'
-  if (props.single) return props.single + ' · 脱敏 PNG'
-  if (mode.value === 'batch') return '将按章节顺序保存 ' + props.count + ' 张脱敏 PNG。'
+  const tag = isMasked.value ? '脱敏' : '未脱敏原版'
+  if (props.single) return `${props.single} · ${tag} PNG`
+  if (mode.value === 'batch') return `将按章节顺序保存 ${props.count} 张${tag} PNG。`
   if (mode.value === 'grid')
     return !amount.value
       ? '请选择至少一章。'
       : overflow.value
         ? '四宫格最多 4 张。请减少勾选或改用九宫格。'
-        : '空位会用封面和年度统计补齐。'
+        : isMasked.value
+          ? '空位会用封面和年度统计补齐。'
+          : '空位会用封面和年度统计补齐（未脱敏原版将保留真实昵称）。'
   if (mode.value === 'reel')
-    return '用选中的 ' + props.count + ' 章制作脱敏短片，下一步可预览并选择配乐。'
-  return '将选中的 ' + props.count + ' 章拼成一张脱敏长图。'
+    return `用选中的 ${props.count} 章制作${tag}短片，下一步可预览并选择配乐。`
+  return `将选中的 ${props.count} 章拼成一张${tag}长图。`
 })
 async function folder(action: 'read' | 'choose' | 'reset') {
   loading.value = true
@@ -111,6 +116,9 @@ function close() {
       >
     </div>
     <small :class="{ warn: overflow || html }">{{ hint }}</small>
+    <p v-if="!isMasked && !html" class="private-tip">
+      当前为未脱敏原版，包含真实昵称、高频词与原话，建议仅作本机留念；公开发布前请先开启「脱敏预览」。
+    </p>
     <div class="folder">
       <div class="between">
         <strong>保存位置</strong
@@ -182,5 +190,15 @@ function close() {
 }
 .warn {
   color: var(--red);
+}
+.private-tip {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, #f59e0b 35%, transparent);
 }
 </style>

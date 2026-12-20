@@ -731,8 +731,14 @@ impl LlmClient {
                 .and_then(Value::as_str)
             {
                 if !c.is_empty() {
-                    turn.content.push_str(c);
-                    on_delta(c);
+                    let (cleaned, inline_calls) = extract_inline_tool_calls(c);
+                    turn.content.push_str(&cleaned);
+                    if !cleaned.is_empty() {
+                        on_delta(&cleaned);
+                    }
+                    if turn.tool_calls.is_empty() && !inline_calls.is_empty() {
+                        turn.tool_calls = inline_calls;
+                    }
                 }
             }
             if let Some(r) = val
@@ -787,6 +793,7 @@ impl LlmClient {
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
         let mut tc_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
+        let mut dsml_filter = InlineToolStreamFilter::default();
 
         loop {
             let next_chunk = if let Some(ref token) = cancel {
@@ -821,7 +828,12 @@ impl LlmClient {
                 };
                 let data = data.trim();
                 if data == "[DONE]" {
+                    let rem = dsml_filter.flush();
+                    if !rem.is_empty() {
+                        on_delta(&rem);
+                    }
                     turn.tool_calls = finalize_tool_calls(tc_map);
+                    apply_inline_tool_fallback(turn);
                     return Ok(());
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(data) {
@@ -841,7 +853,10 @@ impl LlmClient {
                         if let Some(content) = delta.get("content").and_then(Value::as_str) {
                             if !content.is_empty() {
                                 turn.content.push_str(content);
-                                on_delta(content);
+                                let visible = dsml_filter.feed(content);
+                                if !visible.is_empty() {
+                                    on_delta(&visible);
+                                }
                             }
                         }
                         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -885,7 +900,12 @@ impl LlmClient {
             }
         }
 
+        let rem = dsml_filter.flush();
+        if !rem.is_empty() {
+            on_delta(&rem);
+        }
         turn.tool_calls = finalize_tool_calls(tc_map);
+        apply_inline_tool_fallback(turn);
         // 若流在未收到 [DONE] 且没有 finish_reason、没有 tool_calls 时提前 EOF 且已吐出部分正文，
         // 判定为传输中断，触发断线自动续写。
         if turn.finish_reason.is_none()
@@ -954,6 +974,204 @@ fn finalize_tool_calls(map: BTreeMap<usize, ToolCall>) -> Vec<ToolCall> {
             Some(tc)
         })
         .collect()
+}
+
+fn dsml_invoke_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?s)<\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*invoke\s+name="([^"]+)"[^>]*>(.*?)</\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*invoke\s*>"#,
+        )
+        .unwrap()
+    })
+}
+
+fn dsml_param_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?s)<\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>(.*?)</\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*parameter\s*>"#,
+        )
+        .unwrap()
+    })
+}
+
+fn dsml_block_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?s)<\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*(?:function_)?calls[^>]*>.*?</\s*(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*(?:function_)?calls\s*>"#,
+        )
+        .unwrap()
+    })
+}
+
+fn dsml_close_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?s)</\s*(?:(?:\|\s*\|\s*|｜\s*|\|\s*)DSML(?:\s*\|\s*\||\s*｜|\s*\|)\s*(?:function_)?calls|tool_call|function_calls)\s*>"#,
+        )
+        .unwrap()
+    })
+}
+
+fn xml_tool_call_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?s)<tool_call>\s*(\{.*?\})\s*</tool_call>"#).unwrap())
+}
+
+/// 解析 DeepSeek DSML（如 `< | | DSML | | calls>` / `<｜DSML｜function_calls>`）或 `<tool_call>` 文本泄漏，
+/// 返回去除原始标记后的正文与提取出的标准 `ToolCall` 列表。
+pub fn extract_inline_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
+    if !content.contains("DSML") && !content.contains("<tool_call>") {
+        return (content.to_string(), Vec::new());
+    }
+    let mut calls: Vec<ToolCall> = Vec::new();
+    for (idx, cap) in dsml_invoke_re().captures_iter(content).enumerate() {
+        let name = cap[1].trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let body = &cap[2];
+        let mut args = Map::new();
+        for pcap in dsml_param_re().captures_iter(body) {
+            let pname = pcap[1].trim().to_string();
+            let is_str = pcap.get(2).map(|m| m.as_str()) != Some("false");
+            let raw_val = pcap[3].trim();
+            let val = if !is_str {
+                serde_json::from_str::<Value>(raw_val)
+                    .unwrap_or_else(|_| Value::String(raw_val.to_string()))
+            } else {
+                Value::String(raw_val.to_string())
+            };
+            args.insert(pname, val);
+        }
+        calls.push(ToolCall {
+            id: format!("dsml_call_{}", idx),
+            kind: "function".to_string(),
+            function: FunctionCall {
+                name,
+                arguments: Value::Object(args).to_string(),
+            },
+        });
+    }
+    if calls.is_empty() {
+        for (idx, cap) in xml_tool_call_re().captures_iter(content).enumerate() {
+            if let Ok(val) = serde_json::from_str::<Value>(&cap[1]) {
+                if let Some(name) = val.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())
+                {
+                    let arguments = match val.get("arguments") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) => other.to_string(),
+                        None => "{}".to_string(),
+                    };
+                    calls.push(ToolCall {
+                        id: format!("xml_call_{}", idx),
+                        kind: "function".to_string(),
+                        function: FunctionCall {
+                            name: name.to_string(),
+                            arguments,
+                        },
+                    });
+                }
+            }
+        }
+    }
+    let cleaned = dsml_block_re().replace_all(content, "");
+    let cleaned = dsml_invoke_re().replace_all(&cleaned, "");
+    let cleaned = xml_tool_call_re().replace_all(&cleaned, "");
+    (cleaned.trim().to_string(), calls)
+}
+
+fn apply_inline_tool_fallback(turn: &mut StreamTurn) {
+    if !turn.content.contains("DSML") && !turn.content.contains("<tool_call>") {
+        return;
+    }
+    let (cleaned, inline_calls) = extract_inline_tool_calls(&turn.content);
+    turn.content = cleaned;
+    if turn.tool_calls.is_empty() && !inline_calls.is_empty() {
+        turn.tool_calls = inline_calls;
+    }
+}
+
+/// 流式拦截器：避免 DeepSeek DSML / `<tool_call>` 原始标记在流式传输阶段直接吐给前端界面。
+#[derive(Default)]
+struct InlineToolStreamFilter {
+    pending: String,
+    suppressing: bool,
+}
+
+impl InlineToolStreamFilter {
+    fn feed(&mut self, chunk: &str) -> String {
+        self.pending.push_str(chunk);
+        let mut out = String::new();
+        loop {
+            if self.suppressing {
+                if let Some(m) = dsml_close_re().find(&self.pending) {
+                    self.pending.drain(..m.end());
+                    self.suppressing = false;
+                    continue;
+                }
+                if self.pending.len() > 96 {
+                    let keep_from = self
+                        .pending
+                        .char_indices()
+                        .rev()
+                        .nth(48)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    self.pending.drain(..keep_from);
+                }
+                break;
+            }
+            let Some(lt) = self.pending.find('<') else {
+                out.push_str(&self.pending);
+                self.pending.clear();
+                break;
+            };
+            if lt > 0 {
+                out.push_str(&self.pending[..lt]);
+                self.pending.drain(..lt);
+            }
+            let norm: String = self.pending[1..]
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '|' && *c != '｜')
+                .take(24)
+                .collect();
+            if norm.starts_with("DSML")
+                || norm.starts_with("tool_call>")
+                || norm.starts_with("function_calls>")
+            {
+                self.suppressing = true;
+                continue;
+            }
+            let maybe_prefix = self.pending.len() < 32
+                && ("DSML".starts_with(&norm)
+                    || "tool_call>".starts_with(&norm)
+                    || "function_calls>".starts_with(&norm));
+            if maybe_prefix {
+                break;
+            }
+            out.push('<');
+            self.pending.drain(..1);
+        }
+        out
+    }
+
+    fn flush(&mut self) -> String {
+        if self.suppressing {
+            self.pending.clear();
+            self.suppressing = false;
+            return String::new();
+        }
+        let rem = std::mem::take(&mut self.pending);
+        if rem.contains("DSML") || rem.contains("<tool_call>") {
+            extract_inline_tool_calls(&rem).0
+        } else {
+            rem
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1122,5 +1340,32 @@ mod tests {
             .await;
         assert!(res.is_err());
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn parses_and_suppresses_deepseek_dsml_inline_tool_calls() {
+        let raw = r#"< | | DSML | | calls>
+< | | DSML | | invoke name="get_contact_stats">
+< | | DSML | | parameter name="contacts" string="false">["虚构好友"]</ | | DSML | | parameter>
+< | | DSML | | parameter name="since_date" string="true">2026-10-20</ | | DSML | | parameter>
+< | | DSML | | parameter name="until_date" string="true">2026-11-20</ | | DSML | | parameter>
+</ | | DSML | | invoke>
+</ | | DSML | | calls>"#;
+        let (cleaned, calls) = extract_inline_tool_calls(raw);
+        assert!(cleaned.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "get_contact_stats");
+        let parsed: Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(parsed["contacts"], json!(["虚构好友"]));
+        assert_eq!(parsed["since_date"], "2026-10-20");
+        assert_eq!(parsed["until_date"], "2026-11-20");
+
+        let mut filter = InlineToolStreamFilter::default();
+        let mut visible = String::new();
+        for ch in format!("让我查一下{}", raw).chars() {
+            visible.push_str(&filter.feed(&ch.to_string()));
+        }
+        visible.push_str(&filter.flush());
+        assert_eq!(visible, "让我查一下");
     }
 }

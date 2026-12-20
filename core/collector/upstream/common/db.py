@@ -96,19 +96,26 @@ def init_db():
         conn.execute("ALTER TABLE conversations ADD COLUMN avatar_url TEXT")
     except sqlite3.OperationalError:
         pass  # 列已存在
+    # 迁移：为旧数据库添加 users.gender 列（0=未知，1=男，2=女）
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN gender INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass  # 列已存在
     conn.commit()
     conn.close()
 
 
-def upsert_user(conn, uid, nickname=None, avatar_url=None, unique_id=None):
+def upsert_user(conn, uid, nickname=None, avatar_url=None, unique_id=None, gender=None):
+    g = int(gender) if gender in (1, 2, "1", "2") else None
     conn.execute(
-        """INSERT INTO users (uid, nickname, avatar_url, unique_id)
-           VALUES (?, ?, ?, ?)
+        """INSERT INTO users (uid, nickname, avatar_url, unique_id, gender)
+           VALUES (?, ?, ?, ?, COALESCE(?, 0))
            ON CONFLICT(uid) DO UPDATE SET
              nickname=COALESCE(excluded.nickname, nickname),
              avatar_url=COALESCE(excluded.avatar_url, avatar_url),
-             unique_id=COALESCE(excluded.unique_id, unique_id)""",
-        (uid, nickname, avatar_url, unique_id),
+             unique_id=COALESCE(excluded.unique_id, unique_id),
+             gender=CASE WHEN excluded.gender IN (1, 2) THEN excluded.gender ELSE gender END""",
+        (uid, nickname, avatar_url, unique_id, g),
     )
 
 

@@ -74,6 +74,8 @@ const desktop: AppBridge = {
   checkUpdate: () => invoke('check_update'),
   openReleaseUrl: (url) => invoke('open_release_url', { url }),
   getStats: (year, opts) => invoke('get_stats', { year, ...statsFilterArgs(opts) }),
+  getDouyinRituals: (year, opts) =>
+    invoke('get_douyin_rituals', { year, ...statsFilterArgs(opts) }),
   getSlot: (year, weekday, hour, opts) =>
     invoke('get_slot', { year, weekday, hour, ...statsFilterArgs(opts) }),
   getProfile: (opts) => invoke('get_profile', profileScopeArgs(opts)),
@@ -268,6 +270,8 @@ export interface ArchiveContact {
   platform: string
   excluded: boolean
   reason: string
+  avatarSha?: string | null
+  gender?: string
 }
 export interface ArchiveMessage {
   msgId: string
@@ -301,6 +305,7 @@ export interface ArchiveQuery {
   limit?: number
   sort?: string
   filterPlatform?: string
+  genderFilter?: string
   since?: number
   until?: number
   year?: number
@@ -320,6 +325,14 @@ export const archive = {
     demo
       ? Promise.reject('请在桌面端管理排除名单')
       : invoke<void>('set_conversation_excluded', { convId, excluded, reason }),
+  setGender: (convId: string, gender: string) =>
+    demo
+      ? Promise.resolve()
+      : invoke<void>('set_conversation_gender', { convId, gender }),
+  exportArchive: (convId: string, format: 'html' | 'md', emojiMap?: Record<string, string>) =>
+    demo
+      ? Promise.reject('请在桌面端导出单人聊天档案')
+      : invoke<string | null>('export_conversation_archive', { convId, format, emojiMap }),
   media: async (sha: string) => new Blob([await invoke<ArrayBuffer>('read_media', { sha })]),
   save: (sha: string) => invoke<boolean>('save_media', { sha }),
 }

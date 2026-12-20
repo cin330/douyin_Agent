@@ -19,6 +19,9 @@ import {
   ChevronDown,
   SquarePen,
   Lock,
+  Info,
+  Eye,
+  EyeOff,
 } from '@lucide/vue'
 import { bridge, demo, onAppCloseRequested, onAppLocked, type AppLockStatus } from './api/bridge'
 import { fmt, useApp } from './stores/app'
@@ -39,6 +42,7 @@ const nav = [
   ['/chat', '栖语 AI', MessagesSquare],
   ['/sync', '记忆同步', RefreshCw],
   ['/setup', '模型设置', Settings2],
+  ['/about', '关于作者', Info],
 ] as const
 const compact = ref(false),
   open = ref(false),
@@ -81,6 +85,11 @@ function shortcut(e: KeyboardEvent) {
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l' && app.lockStatus.configured) {
     e.preventDefault()
     void app.lockNow()
+    return
+  }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'h') {
+    e.preventDefault()
+    app.toggleStealth()
     return
   }
   if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -198,6 +207,15 @@ async function remove() {
       </div>
       <div class="side-end">
         <button
+          class="quiet"
+          :class="{ 'stealth-on': app.stealth }"
+          title="截图/录屏隐身脱敏模式 (Ctrl+Shift+H)"
+          @click="app.toggleStealth()"
+        >
+          <component :is="app.stealth ? EyeOff : Eye" />
+          <span>{{ app.stealth ? '退出隐身' : '隐身展示' }}</span>
+        </button>
+        <button
           v-if="app.lockStatus.configured"
           class="quiet"
           title="立即锁定栖语 (Ctrl+Shift+L)"
@@ -235,6 +253,10 @@ async function remove() {
         <small v-if="demo">演示数据</small>
       </div>
       <div class="content">
+        <div v-if="app.stealth" class="stealth-banner between wrap" role="status">
+          <span class="row"><EyeOff />隐身脱敏展示已开启：真实昵称、头像与聊天原话已隐藏，适合截图/录屏分享。</span>
+          <button type="button" class="quiet" @click="app.toggleStealth()">退出隐身 (Ctrl+Shift+H)</button>
+        </div>
         <TaskBanner />
         <RouterView v-slot="{ Component, route: page }">
           <!-- 用路由模式作为键，切换会话或首次发送消息时不重建聊天页。 -->

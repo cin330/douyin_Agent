@@ -979,6 +979,7 @@ class WebChatScraper:
                             nickname: u.nickname || '',
                             unique_id: u.unique_id || '',
                             avatar_url: avatarUrl,
+                            gender: Number(u.gender || 0),
                         });
                     }
                 }
@@ -1049,7 +1050,8 @@ class WebChatScraper:
 
             upsert_user(conn, uid, nickname=nickname,
                         avatar_url=local_avatar or avatar_url,
-                        unique_id=unique_id)
+                        unique_id=unique_id,
+                        gender=u.get("gender"))
             saved += 1
 
         conn.commit()
@@ -1093,6 +1095,7 @@ class WebChatScraper:
                         unique_id: u.unique_id || '',
                         avatar_url: (u.avatar_thumb && u.avatar_thumb.url_list
                                      && u.avatar_thumb.url_list[0]) || '',
+                        gender: Number(u.gender || 0),
                     })).filter(u => u.uid && u.nickname);
                 }""", [USER_INFO_API, batch])
             except Exception as e:

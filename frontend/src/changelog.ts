@@ -18,13 +18,23 @@ export const CHANGELOG_STORAGE_KEY = 'qiyu_changelog_seen_id'
 export const RELEASES_PAGE_URL = 'https://github.com/cin330/douyin_Agent/releases'
 
 export const LATEST_ANNOUNCEMENT: ChangelogAnnouncement = {
-  id: 'v0.2.0-ui-polish-all-phases',
+  id: 'v0.2.0-douyin-emoji-avatar-gender-about',
   version: APP_VERSION,
   date: '2026-12-20',
   headline: '栖语 v0.2.0 重大更新公告',
   summary:
-    '本次更新带来全新弥散毛玻璃 UI 视觉焕新、点阵数字与交互式趋势图、六章年度记忆海报、记忆空间全范围筛选与心象升级、本地互动分析、时间感知记忆、跨平台人物合并、本地只读 MCP 与软件更新检查。',
+    '内置 451 张官方真实抖音表情全链路渲染、联系人真实头像与性别标注筛选、不断联/早晚安/续火花仪式感卡片、拾光未脱敏原版导出、单人离线 HTML/Markdown 档案导出、一键隐身展示与 DeepSeek 工具调用兼容修复。',
   sections: [
+    {
+      tag: '本次升级',
+      title: '抖音真实表情、好友头像性别、离线档案导出与作者页',
+      items: [
+        '内置 451 张抖音官方真实表情（离线可用），覆盖高频表情榜（点击直达原话）、聊天档案、原话抽屉、拾光海报长图与 9:16 短片。',
+        '接通本地好友真实头像自动回查与展示；支持采集自动识别与手动标注联系人性别（男/女），并在聊天档案按性别筛选。',
+        '新增「不断联纪录 & 早晚安/续火花」抖音专属互动卡片、侧边栏一键「隐身展示」（Ctrl+Shift+H）以及单人聊天档案离线 HTML / Markdown 留念导出。',
+        '放开拾光未脱敏原版导出（长图/拼图/逐张 PNG/9:16 短片均支持），修复 DeepSeek DSML 工具调用原始标记泄漏，并新增「关于作者（mytu）」页面。',
+      ],
+    },
     {
       tag: '视觉焕新',
       title: '弥散渐变毛玻璃 UI、点阵数字与全新交互趋势图',
