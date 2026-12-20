@@ -115,35 +115,36 @@ pub fn get_stats_impl(
         contacts: rep
             .contacts
             .into_iter()
-            .map(|c| RankDto {
-                id: c.conv_id,
-                name: c.name,
-                messages: c.messages,
-                mine: c.mine,
-                active_days: c.active_days,
-                reply_minutes: c
-                    .my_reply_median
-                    .map(|s| ((s as f64) / 60.0).round() as i64)
-                    .unwrap_or(0),
-                is_group: c.is_group,
-                chars_mine: c.chars_mine,
-                chars_theirs: c.chars_theirs,
-                my_starts: c.my_starts,
-                their_starts: c.their_starts,
-                my_reply_median_secs: c.my_reply_median,
-                their_reply_median_secs: c.their_reply_median,
-                my_reply_samples: c.my_reply_samples,
-                their_reply_samples: c.their_reply_samples,
-                shares_sent: c.shares_sent,
-                shares_received: c.shares_received,
-                longest_streak: c.longest_streak,
-                avatar_sha: contact_meta
+            .map(|c| {
+                let (avatar_sha, gender) = contact_meta
                     .get(&c.conv_id)
-                    .and_then(|(sha, _)| sha.clone()),
-                gender: contact_meta
-                    .get(&c.conv_id)
-                    .map(|(_, g)| g.clone())
-                    .unwrap_or_default(),
+                    .map(|(sha, g)| (sha.clone(), g.clone()))
+                    .unwrap_or_else(|| (None, String::new()));
+                RankDto {
+                    id: c.conv_id,
+                    name: c.name,
+                    messages: c.messages,
+                    mine: c.mine,
+                    active_days: c.active_days,
+                    reply_minutes: c
+                        .my_reply_median
+                        .map(|s| ((s as f64) / 60.0).round() as i64)
+                        .unwrap_or(0),
+                    is_group: c.is_group,
+                    chars_mine: c.chars_mine,
+                    chars_theirs: c.chars_theirs,
+                    my_starts: c.my_starts,
+                    their_starts: c.their_starts,
+                    my_reply_median_secs: c.my_reply_median,
+                    their_reply_median_secs: c.their_reply_median,
+                    my_reply_samples: c.my_reply_samples,
+                    their_reply_samples: c.their_reply_samples,
+                    shares_sent: c.shares_sent,
+                    shares_received: c.shares_received,
+                    longest_streak: c.longest_streak,
+                    avatar_sha,
+                    gender,
+                }
             })
             .collect(),
         topics: rep
