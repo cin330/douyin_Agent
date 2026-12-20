@@ -50,6 +50,7 @@ pub fn get_stats_impl(
         .collect::<Vec<_>>();
 
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -199,6 +200,7 @@ pub fn get_slot_impl(
         return Ok(vec![]);
     }
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -210,6 +212,7 @@ pub fn get_slot_impl(
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
+            msg_id: m.msg_id,
             sender: m.sender,
             time: m.time,
             text: m.text,
@@ -408,6 +411,7 @@ pub fn get_interaction_analytics_impl(
             .map_err(|e| e.to_user_message());
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -429,6 +433,7 @@ pub fn get_period_messages_impl(
         return Ok(vec![]);
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year: None,
         since: Some(start_ts),
         until: Some(end_ts),
@@ -440,6 +445,7 @@ pub fn get_period_messages_impl(
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
+            msg_id: m.msg_id,
             sender: m.sender,
             time: m.time,
             text: m.text,
@@ -580,6 +586,7 @@ pub fn list_episodes_impl(
         return Ok(vec![]);
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,

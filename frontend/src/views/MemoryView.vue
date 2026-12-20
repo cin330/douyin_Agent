@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import {archive} from '../api/bridge'
+async function excludeContact(id:string){
+ try{await archive.exclude(id,true);app.toast('已从全员统计与年度报告中排除，可在隐私与数据中恢复');await app.refresh()}
+ catch(e){app.toast(String(e))}
+}
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import {
   CalendarDays,
@@ -788,7 +793,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         </div>
         <section class="panel">
           <h2>{{ app.scopeMode === 'multi' ? '圈子成员互动对比榜' : '消息数排行' }}</h2>
-          <button class="rank" v-for="c in contacts" :key="c.id" @click="detail(c)">
+          <div class="row" v-for="c in contacts" :key="c.id"><button class="rank" style="flex:1" @click="detail(c)">
             <Avatar :id="c.id" :name="c.name" /><span>{{ c.name }}</span>
             <div class="track">
               <i
@@ -797,6 +802,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
             </div>
             <b>{{ fmt(c.messages) }}</b>
           </button>
+          <button class="quiet" v-if="app.scopeMode==='all'" @click="excludeContact(c.id)" title="从全员统计与年度报告中排除">排除</button></div>
           <p v-if="!contacts.length">暂无联系人统计。</p>
         </section>
       </template>

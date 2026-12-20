@@ -281,6 +281,7 @@ export interface InteractionAnalyticsReport {
   spark: SparkCompanionshipReport
 }
 export interface OnThisDayCard {
+  msgId?: string
   id: string
   year: number
   yearsAgo: number
@@ -416,6 +417,7 @@ export interface DualYearComparison {
   highlightsB: YearHighlight[]
 }
 export interface Original {
+  msgId?: string
   sender: string
   time: string
   text: string

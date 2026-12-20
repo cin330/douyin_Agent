@@ -188,3 +188,22 @@ export async function onDailyMemoryOpen(receive: (payload: DailyNotificationPayl
   })
 }
 export const bridge: AppBridge = demo ? (await import('./demo')).default : desktop
+
+export interface ArchiveContact { id:string;name:string;messages:number;lastTs:number;platform:string;excluded:boolean;reason:string }
+export interface ArchiveMessage {
+ msgId:string;convId:string;contact:string;platform:string;ts:number;mine:boolean;sender:string;text:string;kind:string;sha?:string;mediaKind?:string;label?:string;title?:string;author?:string;previous?:string;next?:string
+}
+export interface ArchiveQuery {convId?:string;convIds?:string[];msgId?:string;dateFilter?:string;kindFilter?:string;query?:string;direction?:string;cursorId?:string;cursorTs?:number;page?:number;limit?:number;sort?:string;filterPlatform?:string;since?:number;until?:number;year?:number}
+const rows=<T>(name:string,q:ArchiveQuery)=>demo?Promise.resolve<T[]>([]):invoke<T[]>(name,{q})
+export const archive={
+ contacts:(q:ArchiveQuery)=>rows<ArchiveContact>('list_archive_conversations',q),
+ messages:(q:ArchiveQuery)=>rows<ArchiveMessage>('list_archive_messages',q),
+ search:(q:ArchiveQuery)=>rows<ArchiveMessage>('search_archive_messages',q),
+ locate:(q:ArchiveQuery)=>rows<ArchiveMessage>('locate_message_context',q),
+ wall:(q:ArchiveQuery)=>rows<ArchiveMessage>('list_media_wall',q),
+ days:(convId:string)=>rows<{date:string;count:number}>('get_conversation_day_counts',{convId}),
+ excluded:()=>rows<ArchiveContact>('list_excluded_conversations',{}),
+ exclude:(convId:string,excluded:boolean,reason?:string)=>demo?Promise.reject('请在桌面端管理排除名单'):invoke<void>('set_conversation_excluded',{convId,excluded,reason}),
+ media:async(sha:string)=>new Blob([await invoke<ArrayBuffer>('read_media',{sha})]),
+ save:(sha:string)=>invoke<boolean>('save_media',{sha}),
+}

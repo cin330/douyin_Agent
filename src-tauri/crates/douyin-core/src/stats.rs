@@ -226,6 +226,7 @@ pub struct StatsReport {
 
 #[derive(Debug, Clone, Default)]
 pub struct StatsFilter {
+    pub excluded_conv_ids: Vec<String>,
     pub year: Option<i32>,
     pub since: Option<i64>,
     pub until: Option<i64>,
@@ -263,11 +264,23 @@ struct CommonVideoAcc {
 }
 
 /// 统一构造 `messages JOIN conversations` 的时间、范围与群聊过滤 SQL 条件。
+pub(crate) fn exclude_from_all(conn:&Connection, sql:&mut String,args:&mut Vec<SqlValue>,column:&str,extra:&[String])->Result<()> {
+    if crate::db::table_exists(conn,"excluded_conversations")? {
+        sql.push_str(&format!(" AND {column} NOT IN (SELECT conv_id FROM excluded_conversations)"));
+    }
+    if !extra.is_empty() {
+        sql.push_str(&format!(" AND {column} NOT IN ({})",vec!["?";extra.len()].join(",")));
+        args.extend(extra.iter().cloned().map(SqlValue::Text));
+    }
+    Ok(())
+}
+
 pub(crate) fn append_filter_sql(
+    conn: &Connection,
     sql: &mut String,
     args: &mut Vec<SqlValue>,
     filter: &StatsFilter,
-) -> (Option<i64>, Option<i64>) {
+) -> Result<(Option<i64>, Option<i64>)> {
     let (since, until) = if let Some(y) = filter.year {
         let (s, u) = year_range(y);
         (Some(s), Some(u))
@@ -301,8 +314,10 @@ pub(crate) fn append_filter_sql(
                 args.push(SqlValue::Text(id.to_string()));
             }
         }
+    } else {
+        exclude_from_all(conn,sql,args,"m.conv_id",&filter.excluded_conv_ids)?;
     }
-    (since, until)
+    Ok((since, until))
 }
 
 fn top_n(map: HashMap<String, i64>, n: usize) -> Vec<(String, i64)> {
@@ -319,7 +334,7 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
          LEFT JOIN shared_videos v ON v.item_id = m.item_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let (since, until) = append_filter_sql(&mut sql, &mut args, filter);
+    let (since, until) = append_filter_sql(conn, &mut sql, &mut args, filter)?;
     sql.push_str(" ORDER BY m.conv_id, m.ts, m.id");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -822,6 +837,7 @@ pub fn stats_card(s: &StatsReport, max_contacts: usize) -> String {
 /// 热力图下钻：返回指定年份、星期几（0=周一..6=周日）、小时（0..23）的代表消息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlotMessage {
+    pub msg_id: String,
     pub sender: String,
     pub time: String,
     pub text: String,
@@ -862,11 +878,11 @@ pub fn slot_messages_filtered(
     limit: usize,
 ) -> Result<Vec<SlotMessage>> {
     let mut sql = String::from(
-        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id
+        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id, m.id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, filter)?;
     sql.push_str(" ORDER BY m.ts DESC");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -878,12 +894,13 @@ pub fn slot_messages_filtered(
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (ts, is_me_int, sender_name, conv_name, content, conv_id) = row?;
+        let (ts, is_me_int, sender_name, conv_name, content, conv_id, msg_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -896,6 +913,7 @@ pub fn slot_messages_filtered(
             };
             let platform = platform_from_conv_id(&conv_id);
             out.push(SlotMessage {
+                msg_id,
                 sender,
                 time: dt.format("%Y-%m-%d %H:%M").to_string(),
                 text: content,

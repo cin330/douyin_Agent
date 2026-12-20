@@ -158,6 +158,7 @@ struct ParsedMsg {
     ts: i64,
     msg_type: i32,
     cleaned: Cleaned,
+    media: Option<Value>,
 }
 
 #[derive(Default)]
@@ -242,6 +243,14 @@ fn reply_prefix(obj: &Map<String, Value>) -> String {
     format!("（回复{}「{}」）", author, snippet)
 }
 
+fn copy_media(obj: &Map<String, Value>, rec: &mut Map<String, Value>) {
+    for key in ["media", "photo", "sticker", "thumbnail", "file", "media_type", "localPath"] {
+        if let Some(value) = obj.get(key) {
+            rec.insert(key.into(), value.clone());
+        }
+    }
+}
+
 fn process_record(rec: Map<String, Value>, parsed: &mut Parsed, report: &mut ImportReport) {
     let kind = rec
         .get("_type")
@@ -286,8 +295,24 @@ fn process_record(rec: Map<String, Value>, parsed: &mut Parsed, report: &mut Imp
                 report.no_timestamp += 1;
                 return;
             }
-            let mtype = parse_msg_type(rec.get("type"));
-            let mut cleaned = match clean_message(mtype, rec.get("content")) {
+            let media = crate::media::descriptor(&rec);
+            let mut mtype = parse_msg_type(rec.get("type"));
+            let mut content = rec.get("content");
+            let label = Value::String("[表情]".into());
+            if let Some(v) = media.as_ref() {
+                if mtype == TEXT && content.and_then(Value::as_str).unwrap_or("").is_empty() {
+                    match v["kind"].as_str() {
+                        Some("sticker") => mtype = EMOJI,
+                        Some("image") => mtype = IMAGE,
+                        _ => {}
+                    }
+                }
+                if mtype == EMOJI && (content == v.get("localPath") ||
+                    content.and_then(Value::as_str).is_some_and(|s|s.starts_with("data:image/"))) {
+                    content = Some(&label);
+                }
+            }
+            let mut cleaned = match clean_message(mtype, content) {
                 Some(c) => c,
                 None => {
                     report.dropped += 1;
@@ -340,6 +365,7 @@ fn process_record(rec: Map<String, Value>, parsed: &mut Parsed, report: &mut Imp
                 sender_name: name,
                 ts,
                 msg_type: mtype,
+                media,
                 cleaned,
             });
         }
@@ -723,6 +749,7 @@ fn adapt_native_platform_json(
                 }
             }
 
+            copy_media(obj, &mut rec);
             rec.insert("type".into(), Value::Number(mtype.into()));
             rec.insert("content".into(), Value::String(text));
             process_record(rec, &mut parsed, report);
@@ -857,6 +884,7 @@ fn adapt_native_platform_json(
                     .or_else(|| obj.get("StrContent"))
                     .or_else(|| obj.get("msg")),
             );
+            copy_media(obj, &mut rec);
             rec.insert("type".into(), Value::Number(mtype.into()));
             rec.insert("content".into(), Value::String(content));
             process_record(rec, &mut parsed, report);
@@ -949,6 +977,7 @@ fn adapt_native_platform_json(
             content = qq_elements_text(obj.get("elements"));
         }
         let mtype = parse_msg_type(obj.get("type"));
+        copy_media(obj, &mut rec);
         rec.insert("type".into(), Value::Number(mtype.into()));
         rec.insert("content".into(), Value::String(content));
         process_record(rec, &mut parsed, report);
@@ -1146,6 +1175,9 @@ pub fn import_file(path: &Path, conn: &Connection, owner_hint: Option<&str>) -> 
                     m.cleaned.text,
                     item_id,
                 ])?;
+                if let Some(media) = &m.media {
+                    crate::media::attach(conn, path, &mid, media, m.cleaned.kind)?;
+                }
                 total_changes += changed;
             }
         }

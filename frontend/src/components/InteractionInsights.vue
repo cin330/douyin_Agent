@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useArchiveNavigation } from '../stores/nav'
+const goArchive=useArchiveNavigation()
 import { computed, ref, watch } from 'vue'
 import { init, use, type ECharts } from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
@@ -292,7 +294,7 @@ watch([lifecycle, () => app.dark], drawLifecycle, { flush: 'post' })
                     <span v-if="card.isLeapDay" class="tag-pill">闰日</span>
                   </small>
                 </div>
-                <p class="card-preview">{{ card.preview || '点击回看当日原话' }}</p>
+                <p class="card-preview" @click.stop="goArchive(card.convId,card.msgId,card.date)" title="在档案中查看">{{ card.preview || '点击回看当日原话' }}</p>
                 <small>共 {{ fmt(card.messageCount) }} 条 · 点击回看原话</small>
               </button>
             </div>

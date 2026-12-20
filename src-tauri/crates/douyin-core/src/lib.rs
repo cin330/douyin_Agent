@@ -3,6 +3,8 @@
 //! 业务逻辑独立于桌面窗口框架与 CLI，可独立编译与单元测试。
 
 pub mod agent;
+pub mod archive;
+pub mod media;
 pub mod ai;
 pub mod build;
 pub mod charts;

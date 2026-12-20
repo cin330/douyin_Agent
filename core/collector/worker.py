@@ -302,10 +302,101 @@ def is_bot_message(cj: dict | None, sender: str, pair: tuple[str, str] | None) -
     return isinstance(ext, dict) and "petai_style" in ext
 
 
+def _cache_media(messages, root: Path, content_json) -> dict:
+    """只从平台图片域下载公开的未加密资源。不转发登录态或把签名地址写进导出。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    limit = 16 * 1024 * 1024
+    hosts = ("douyinpic.com", "byteimg.com", "douyin.com", "pstatp.com", "bytedance.com",
+             "douyincdn.com", "ibytedtos.com", "bytedance.net", "snssdk.com", "zjcdn.com")
+    result = {}
+    jobs = {}
+    for m in messages:
+        kind = {2: "sticker", 3: "image", 4: "video_cover", 5: "video_cover"}.get(m["msg_type"])
+        if not kind:
+            continue
+        cj = content_json(m) or {}
+        resource = cj.get("resource_url")
+        asset = {"kind": kind, "source": "collector"}
+        result[m["msg_id"]] = asset
+        inline = cj.get("inline_pic")
+        if isinstance(inline, str) and len(inline) <= limit * 4 // 3:
+            asset["inlineBase64"] = "".join(inline.split())
+        for key in ("width", "height"):
+            if isinstance(cj.get(key), int):
+                asset[key] = cj[key]
+        local = m["media_local_path"]
+        if local and not str(local).lower().endswith(".mp4"):
+            path = Path(local)
+            if not path.anchor and ".." not in path.parts and (root / path).is_file():
+                asset["localPath"] = path.as_posix()
+                continue
+        url = m["media_url"]
+        if not url or (isinstance(resource, dict) and resource.get("skey")):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or parsed.username or parsed.port not in (None, 443):
+                continue
+            if not any((parsed.hostname or "").endswith("." + h) for h in hosts):
+                continue
+        except ValueError:
+            continue
+        rel = "archive/" + hashlib.sha256(url.encode()).hexdigest()
+        if (root / rel).is_file():
+            asset["localPath"] = rel
+        else:
+            jobs.setdefault((url, rel), []).append(asset)
+
+    if jobs:
+        import tempfile
+
+        try:
+            (root / "archive").mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return result
+        with httpx.Client(timeout=6, follow_redirects=False) as client:
+            def download(job):
+                if cancel_requested():
+                    return
+                url, rel = job
+                tmp = None
+                try:
+                    with client.stream("GET", url) as response:
+                        if response.status_code != 200:
+                            return
+                        data = bytearray()
+                        for chunk in response.iter_bytes(65536):
+                            if cancel_requested() or len(data) + len(chunk) > limit:
+                                return
+                            data.extend(chunk)
+                    if not (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
+                            or data.startswith(b"RIFF") and data[8:12] == b"WEBP"):
+                        return
+                    with tempfile.NamedTemporaryFile(dir=root / "archive", delete=False) as out:
+                        tmp = Path(out.name)
+                        out.write(data)
+                    os.replace(tmp, root / rel)
+                    for asset in jobs[job]:
+                        asset["localPath"] = rel
+                except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+                    pass
+                finally:
+                    if tmp:
+                        tmp.unlink(missing_ok=True)
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(download, jobs))
+    return result
+
+
 def export(out_dir: Path, names: set[str] | None) -> int:
     """上游 chat.db → 每个会话一个 ChatLab JSONL。
 
-    和上游 export.py 的区别：不嵌入 base64 图片；私聊也在 meta 里写 convId（本项目扩展字段），
+    和上游 export.py 的区别：正文保留文字标签，media 可含内联缩略图；私聊也在 meta 里写 convId（本项目扩展字段），
     文件名按会话固定，重复导出直接覆盖。
     """
     from common import paths
@@ -361,6 +452,10 @@ def export(out_dir: Path, names: set[str] | None) -> int:
                          conv_type=conv_type, conv_name=name)
         pair = private_pair(conv_id)
         bots = 0
+        assets = _cache_media(msgs, Path(paths.MEDIA_DIR), _get_content_json)
+        if cancel_requested():
+            event("cancelled")
+            return 0
         for m in msgs:
             uid = m["sender_uid"] or ""
             cj = _get_content_json(m)
@@ -375,6 +470,10 @@ def export(out_dir: Path, names: set[str] | None) -> int:
                 continue
             if uid and uid not in members:
                 members[uid] = sender_display_name(uid, m["sender_name"], **common_kw)
+            if asset := assets.get(m["msg_id"]):
+                if asset["kind"] == "sticker":
+                    asset["label"] = msg.get("content", "")
+                msg["media"] = asset
             share = _share_meta(cj)
             if share:
                 _normalize_share(msg, share)
