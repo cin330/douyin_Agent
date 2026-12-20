@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
 } from '@lucide/vue'
 import { useApp, fmt, failure, formatReplyDuration } from '../stores/app'
-import { bridge, onDailyMemoryOpen, type AvailableContact, type ContactGroup, type Rank, type ScopeMode } from '../api/bridge'
+import { bridge, onDailyMemoryOpen, type AvailableContact, type ContactGroup, type PersonRecord, type Rank, type ScopeMode } from '../api/bridge'
 import Heatmap from '../components/Heatmap.vue'
 import Avatar from '../components/Avatar.vue'
 import Overlay from '../components/Overlay.vue'
@@ -53,6 +53,7 @@ watch(
   (n) => {
     if (!n) return
     void app.loadContactGroups()
+    void app.loadPersons()
     if (!dailyHooked) {
       dailyHooked = true
       void onDailyMemoryOpen((payload) => {
@@ -92,13 +93,87 @@ const duplicateNames = computed(() => {
   for (const c of available.value) counts.set(c.name, (counts.get(c.name) ?? 0) + 1)
   return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name))
 })
+function platformBadge(platform?: string): string {
+  switch ((platform || '').toLowerCase()) {
+    case 'wechat':
+      return '微信'
+    case 'qq':
+      return 'QQ'
+    case 'telegram':
+      return 'Telegram'
+    case 'douyin':
+      return '抖音'
+    default:
+      return ''
+  }
+}
+
 function displayContactName(c: AvailableContact): string {
   const tag = c.isGroup ? ' · 群' : ''
+  const plat = c.platform && c.platform !== 'douyin' ? ` [${platformBadge(c.platform)}]` : ''
   if (duplicateNames.value.has(c.name)) {
     const shortId = c.id.length > 8 ? c.id.slice(-6) : c.id
-    return `${c.name} (#${shortId}${tag})`
+    return `${c.name}${plat} (#${shortId}${tag})`
   }
-  return `${c.name}${tag}`
+  return `${c.name}${plat}${tag}`
+}
+
+const personModalOpen = ref(false)
+const personName = ref('')
+const personNote = ref('')
+const personDraftIds = ref<string[]>([])
+const editingPersonId = ref<string | undefined>()
+const savingPerson = ref(false)
+
+function openPersonModal(person?: PersonRecord) {
+  void app.loadPersons()
+  if (person) {
+    editingPersonId.value = person.id
+    personName.value = person.name
+    personNote.value = person.note
+    personDraftIds.value = [...person.convIds]
+  } else {
+    editingPersonId.value = undefined
+    personName.value = ''
+    personNote.value = ''
+    personDraftIds.value = [...app.selectedConvIds]
+  }
+  personModalOpen.value = true
+}
+
+function togglePersonConv(id: string) {
+  if (personDraftIds.value.includes(id)) {
+    personDraftIds.value = personDraftIds.value.filter((x) => x !== id)
+  } else {
+    personDraftIds.value = [...personDraftIds.value, id]
+  }
+}
+
+async function savePersonAndSelect() {
+  if (!personName.value.trim() || !personDraftIds.value.length || savingPerson.value) return
+  savingPerson.value = true
+  try {
+    const saved = await app.savePerson(personName.value.trim(), [...personDraftIds.value], {
+      id: editingPersonId.value,
+      note: personNote.value.trim(),
+    })
+    app.toast(`已合并跨平台人物「${saved.name}」`)
+    personModalOpen.value = false
+    await app.setScope('single', saved.convIds, saved.id)
+  } catch (e) {
+    app.toast(failure(e))
+  } finally {
+    savingPerson.value = false
+  }
+}
+
+async function splitPerson(p: PersonRecord) {
+  try {
+    await app.deletePerson(p.id)
+    app.toast(`已拆分人物「${p.name}」（原平台记录完整保留）`)
+  } catch (e) {
+    app.toast(failure(e))
+  }
 }
 
 const singleSearch = ref('')
@@ -190,9 +265,18 @@ async function switchMode(mode: ScopeMode) {
   await app.setScope(mode)
 }
 
-async function pickSingleContact(id: string) {
-  await app.setScope('single', id ? [id] : [])
+async function pickSingleContact(val: string) {
+  if (val.startsWith('__person__:')) {
+    const pid = val.slice('__person__:'.length)
+    await app.selectPerson(pid)
+    return
+  }
+  await app.setScope('single', val ? [val] : [], null)
 }
+
+const singleSelectValue = computed(() =>
+  app.activePersonId ? `__person__:${app.activePersonId}` : (app.selectedConvIds[0] ?? ''),
+)
 
 async function applyCustomDates() {
   const s = sinceDate.value ? Math.floor(new Date(`${sinceDate.value}T00:00:00`).getTime() / 1000) : null
@@ -239,9 +323,52 @@ const totals = computed(() => {
 })
 const contacts = computed(() => stats.value?.contacts ?? [])
 const singleBilateral = computed<Rank | null>(() => {
-  if (app.scopeMode !== 'single' || contacts.value.length !== 1) return null
-  const c = contacts.value[0]!
-  return c.isGroup ? null : c
+  if (app.scopeMode !== 'single' || !contacts.value.length) return null
+  if (contacts.value.length === 1) {
+    const c = contacts.value[0]!
+    return c.isGroup ? null : c
+  }
+  // 跨平台人物合并视图：将同一人的多个非群聊平台会话聚合为单人双边指标
+  if (!app.activePerson) return null
+  const nonGroup = contacts.value.filter((c) => !c.isGroup)
+  if (!nonGroup.length) return null
+  const messages = nonGroup.reduce((s, c) => s + c.messages, 0)
+  const mine = nonGroup.reduce((s, c) => s + c.mine, 0)
+  const charsMine = nonGroup.reduce((s, c) => s + (c.charsMine ?? 0), 0)
+  const charsTheirs = nonGroup.reduce((s, c) => s + (c.charsTheirs ?? 0), 0)
+  const myStarts = nonGroup.reduce((s, c) => s + (c.myStarts ?? 0), 0)
+  const theirStarts = nonGroup.reduce((s, c) => s + (c.theirStarts ?? 0), 0)
+  const sharesSent = nonGroup.reduce((s, c) => s + (c.sharesSent ?? 0), 0)
+  const sharesReceived = nonGroup.reduce((s, c) => s + (c.sharesReceived ?? 0), 0)
+  const longestStreak = Math.max(...nonGroup.map((c) => c.longestStreak ?? 0))
+  const myMedians = nonGroup
+    .map((c) => c.myReplyMedianSecs)
+    .filter((v): v is number => v != null)
+  const theirMedians = nonGroup
+    .map((c) => c.theirReplyMedianSecs)
+    .filter((v): v is number => v != null)
+  return {
+    id: app.activePerson.id,
+    name: app.activePerson.name,
+    messages,
+    mine,
+    activeDays: stats.value?.totals.activeDays ?? nonGroup[0]!.activeDays,
+    replyMinutes: nonGroup[0]!.replyMinutes,
+    isGroup: false,
+    charsMine,
+    charsTheirs,
+    myStarts,
+    theirStarts,
+    myReplyMedianSecs: myMedians.length
+      ? Math.round(myMedians.reduce((a, b) => a + b, 0) / myMedians.length)
+      : null,
+    theirReplyMedianSecs: theirMedians.length
+      ? Math.round(theirMedians.reduce((a, b) => a + b, 0) / theirMedians.length)
+      : null,
+    sharesSent,
+    sharesReceived,
+    longestStreak,
+  }
 })
 const compare = ref<Rank[]>([])
 watch(contacts, (rows) => (compare.value = rows.slice(0, 2)), { immediate: true })
@@ -322,7 +449,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <small class="scope-badge">当前视图：{{ app.scopeLabel }}</small>
       </div>
 
-      <div v-if="app.scopeMode === 'single'" class="row scope-single-controls">
+      <div v-if="app.scopeMode === 'single'" class="row wrap scope-single-controls">
         <input
           type="search"
           v-model="singleSearch"
@@ -332,19 +459,48 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         />
         <select
           aria-label="选择单人联系人"
-          :value="app.selectedConvIds[0] ?? ''"
+          :value="singleSelectValue"
           @change="pickSingleContact(($event.target as HTMLSelectElement).value)"
         >
           <option value="">请选择联系人…</option>
-          <option v-for="c in filteredSingleContacts" :key="c.id" :value="c.id">
-            {{ displayContactName(c) }} · {{ fmt(c.messages) }} 条
-          </option>
+          <optgroup v-if="app.persons.length" label="已合并跨平台人物">
+            <option v-for="p in app.persons" :key="p.id" :value="'__person__:' + p.id">
+              {{ p.name }}（{{ p.conversations.map((c) => platformBadge(c.platform) || c.platform).join(' + ') }}）
+            </option>
+          </optgroup>
+          <optgroup label="平台会话">
+            <option v-for="c in filteredSingleContacts" :key="c.id" :value="c.id">
+              {{ displayContactName(c) }} · {{ fmt(c.messages) }} 条
+            </option>
+          </optgroup>
         </select>
+        <button class="quiet" @click="openPersonModal()">
+          <BookmarkPlus />合并跨平台人物
+        </button>
       </div>
 
       <div v-else-if="app.scopeMode === 'multi'" class="row wrap">
         <button @click="openMultiModal()">
           <BookmarkPlus />{{ app.selectedConvIds.length ? `已选 ${app.selectedConvIds.length} 人 · 调整/存圈子` : '选择圈子成员' }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="app.scopeMode === 'single' && app.persons.length" class="row wrap group-chips">
+      <small>跨平台人物：</small>
+      <div v-for="p in app.persons" :key="p.id" class="group-chip row">
+        <button
+          class="quiet"
+          :aria-pressed="app.activePersonId === p.id"
+          @click="app.selectPerson(p.id)"
+        >
+          {{ p.name }}（{{ p.convIds.length }}）
+        </button>
+        <button class="icon" title="编辑人物关联会话" @click="openPersonModal(p)">
+          <SlidersHorizontal />
+        </button>
+        <button class="icon" title="拆分人物（保留原会话）" @click="splitPerson(p)">
+          <Trash2 />
         </button>
       </div>
     </div>
@@ -437,7 +593,13 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
             <Avatar :id="singleBilateral.id" :name="singleBilateral.name" />
             <div>
               <h2>我和 {{ singleBilateral.name }} · 双边互动</h2>
-              <small>一对一私信精确统计 · 最长连续聊天 {{ singleBilateral.longestStreak ?? 0 }} 天</small>
+              <small>
+                <template v-if="app.activePerson">
+                  跨平台合并单人视图（{{ app.activePerson.conversations.map((c) => platformBadge(c.platform) || c.platform).join(' / ') }}）
+                </template>
+                <template v-else>一对一私信精确统计</template>
+                · 最长连续聊天 {{ singleBilateral.longestStreak ?? 0 }} 天
+              </small>
             </div>
           </div>
           <RouterLink to="/chat" class="quiet-link">去栖语 AI 聊这段关系<ArrowUpRight /></RouterLink>
@@ -631,6 +793,55 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     <Report v-else-if="tab === 6" />
     <MemoryTimeline v-else />
   </template>
+
+  <Overlay
+    v-if="personModalOpen"
+    :title="editingPersonId ? '编辑跨平台人物' : '合并跨平台人物'"
+    @close="personModalOpen = false"
+  >
+    <div class="stack">
+      <small>将同一个人在抖音、微信、QQ、Telegram 的会话关联到同一人物身份下，保留各自平台来源且随时可拆分。</small>
+      <label class="stack">
+        <small>人物名称</small>
+        <input
+          type="text"
+          v-model="personName"
+          placeholder="例如：林夏"
+          aria-label="人物名称"
+        />
+      </label>
+      <label class="stack">
+        <small>备注（可选）</small>
+        <input
+          type="text"
+          v-model="personNote"
+          placeholder="例如：大学同窗"
+          aria-label="人物备注"
+        />
+      </label>
+      <div class="checklist">
+        <label class="row" v-for="c in available" :key="c.id">
+          <input
+            type="checkbox"
+            :checked="personDraftIds.includes(c.id)"
+            @change="togglePersonConv(c.id)"
+          />
+          <span>{{ displayContactName(c) }}</span>
+          <small>({{ fmt(c.messages) }})</small>
+        </label>
+      </div>
+      <div class="actions">
+        <button @click="personModalOpen = false">取消</button>
+        <button
+          class="primary"
+          :disabled="!personName.trim() || !personDraftIds.length || savingPerson"
+          @click="savePersonAndSelect"
+        >
+          保存并切换单人视图（{{ personDraftIds.length }}）
+        </button>
+      </div>
+    </div>
+  </Overlay>
 
   <Overlay
     v-if="multiModalOpen"

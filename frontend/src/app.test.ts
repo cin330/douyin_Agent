@@ -599,4 +599,25 @@ describe('页面交互与错误恢复', () => {
     expect(cmp.delta.messagesDiff).toBe(cmp.statsB.messages - cmp.statsA.messages)
     expect(cmp.missingProfileYears).toContain(2025)
   })
+
+  it('Phase 5：跨平台人物合并、单人聚合视图与拆分恢复', async () => {
+    const app = useApp()
+    await app.refresh()
+    await app.loadPersons(true)
+
+    const saved = await app.savePerson('林夏跨平台', ['0', '3'], { note: '抖音+微信' })
+    expect(saved.convIds).toEqual(['0', '3'])
+    expect(saved.conversations.map((c) => c.platform)).toContain('wechat')
+
+    await app.selectPerson(saved.id)
+    expect(app.scopeMode).toBe('single')
+    expect(app.activePersonId).toBe(saved.id)
+    expect(app.activeConvIds).toEqual(['0', '3'])
+    expect(app.scopeLabel).toContain('林夏跨平台')
+
+    await app.deletePerson(saved.id)
+    expect(app.persons.some((p) => p.id === saved.id)).toBe(false)
+    expect(app.activePersonId).toBeNull()
+    expect(app.activeConvIds?.length).toBe(1)
+  })
 })

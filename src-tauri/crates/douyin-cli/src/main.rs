@@ -6,12 +6,19 @@ use douyin_core::ai::reranker::{apply_rerank, should_rerank, ApiReranker, Rerank
 use douyin_core::ai::usage::summarize_usage;
 use douyin_core::build::{build, BuildOptions};
 use douyin_core::chunker::build_chunks;
+use douyin_core::collector::{
+    compare_chatlab_jsonl_parity, resolve_collector_backend, validate_chatlab_jsonl,
+};
 use douyin_core::config::{load_config, Paths};
 use douyin_core::db;
-use douyin_core::embedder::{create_embedder, CandleEmbedder, Embedder, CANDLE_VERSION};
+use douyin_core::embedder::{
+    create_embedder, evaluate_quantization_compatibility, quantize_fp32_safetensors_to_int8,
+    resolve_candle_model_dir, CandleEmbedder, Embedder, CANDLE_VERSION,
+};
 use douyin_core::index::VectorStore;
 use douyin_core::loader::import_paths;
 use douyin_core::masking::{Masker, StreamUnmasker};
+use douyin_core::mcp::{McpServer, McpWhitelistSpec};
 use douyin_core::report;
 use douyin_core::retriever::{
     detect_contacts_in_text, extract_time_intent, resolve_contacts, search, search_enhanced,
@@ -86,6 +93,9 @@ enum Cmd {
         /// 覆盖 config.yaml 中的 embedding.batch_size
         #[arg(long)]
         batch_size: Option<usize>,
+        /// 覆盖推理精度（fp32 或 int8；int8 权重缺失或异常时自动回退 fp32）
+        #[arg(long)]
+        precision: Option<String>,
         /// 预热轮数（压测模式推荐传 2）
         #[arg(long, default_value_t = 0)]
         warmup: usize,
@@ -131,6 +141,41 @@ enum Cmd {
         /// 固定时间基准（YYYY-MM-DD），确保相对时间题目可复现
         #[arg(long)]
         ref_date: Option<String>,
+    },
+    /// 启动本地只读 MCP Server（stdio JSON-RPC 2.0，强制脱敏与联系人白名单隔离）
+    Mcp {
+        /// 允许访问的会话 ID 白名单（可重复指定，或逗号分隔）
+        #[arg(long = "allow-conv-id")]
+        allow_conv_ids: Vec<String>,
+        /// 允许访问的联系人姓名（精确匹配本地会话名并加入白名单，可重复指定）
+        #[arg(long = "allow-contact")]
+        allow_contacts: Vec<String>,
+        /// 允许访问的人物 ID（展开为 person_conversations 中的平台会话，可重复指定）
+        #[arg(long = "allow-person-id")]
+        allow_person_ids: Vec<String>,
+    },
+    /// 将本地 FP32 model.safetensors 量化为 model_int8.safetensors，并可选评测旧索引 Recall@8 兼容性
+    QuantizeEmbed {
+        /// 本地模型目录（默认自动定位当前配置的 Candle 模型目录）
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        /// 输出量化权重路径（默认写入 `<model_dir>/model_int8.safetensors`）
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// 可选：提供 JSONL 样本文件，对比 FP32 与 INT8 的余弦相似度及旧索引 Recall@8
+        #[arg(long)]
+        eval_file: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+    },
+    /// 检查原生采集后端回退状态，或对拍 Sidecar 与原生采集导出的 ChatLab JSONL
+    CollectorCheck {
+        /// Sidecar 基准导出的 ChatLab JSONL 文件路径
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// 原生采集候选导出的 ChatLab JSONL 文件路径
+        #[arg(long)]
+        candidate: Option<PathBuf>,
     },
 }
 
@@ -309,16 +354,22 @@ async fn run() -> douyin_core::error::Result<()> {
             texts,
             input_file,
             batch_size,
+            precision,
             warmup,
             runs,
             bench,
             write_db,
         } => {
             let (ids, input_texts) = load_embed_inputs(texts, input_file.as_deref())?;
+            let mut local_cfg = cfg.clone();
+            if let Some(ref prec) = precision {
+                local_cfg.embedding.precision = prec.clone();
+            }
             if bench {
-                let candle = CandleEmbedder::new(&cfg, &paths);
+                let candle = CandleEmbedder::new(&local_cfg, &paths);
                 let model_load_ms = candle.preload_ms()?;
-                let effective_bs = batch_size.unwrap_or(cfg.embedding.batch_size).max(1);
+                let prec_status = candle.precision_status();
+                let effective_bs = batch_size.unwrap_or(local_cfg.embedding.batch_size).max(1);
                 let formal_runs = runs.max(1);
 
                 for _ in 0..warmup {
@@ -399,11 +450,11 @@ async fn run() -> douyin_core::error::Result<()> {
                             "chunks_per_sec": round2(input_texts.len() as f64 / med_s),
                             "effective_tokens_per_sec": round2(eff_tokens as f64 / med_s),
                         },
+                        "precision_status": prec_status,
                         "peak_rss_mb": peak_rss_mb(),
                     }))?
                 );
             } else {
-                let mut local_cfg = cfg.clone();
                 if let Some(bs) = batch_size {
                     local_cfg.embedding.batch_size = bs.max(1);
                 }
@@ -764,6 +815,69 @@ async fn run() -> douyin_core::error::Result<()> {
                     },
                     "peak_rss_mb": peak_rss_mb(),
                     "results": results,
+                }))?
+            );
+        }
+        Cmd::Mcp {
+            allow_conv_ids,
+            allow_contacts,
+            allow_person_ids,
+        } => {
+            let spec = McpWhitelistSpec {
+                conv_ids: allow_conv_ids,
+                contacts: allow_contacts,
+                person_ids: allow_person_ids,
+            };
+            let server = McpServer::new(paths, cfg, spec);
+            server.run_stdio()?;
+        }
+        Cmd::QuantizeEmbed {
+            model_dir,
+            output,
+            eval_file,
+            top_k,
+        } => {
+            let dir = model_dir.unwrap_or_else(|| resolve_candle_model_dir(&cfg.embedding, &paths));
+            let report = quantize_fp32_safetensors_to_int8(&dir, output.as_deref())?;
+            let compat = if let Some(eval_path) = eval_file.as_deref() {
+                let (_, samples) = load_embed_inputs(Vec::new(), Some(eval_path))?;
+                let fp32 = CandleEmbedder::from_dir(&cfg.embedding.local_model, &dir, cfg.embedding.batch_size)
+                    .with_precision("fp32");
+                let int8 = CandleEmbedder::from_dir(&cfg.embedding.local_model, &dir, cfg.embedding.batch_size)
+                    .with_precision("int8");
+                let fp32_vecs = fp32.embed_documents(&samples, None)?;
+                let int8_vecs = int8.embed_documents(&samples, None)?;
+                Some(serde_json::json!({
+                    "precision_status": int8.precision_status(),
+                    "compatibility": evaluate_quantization_compatibility(&fp32_vecs, &int8_vecs, top_k),
+                }))
+            } else {
+                None
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "quantization": report,
+                    "eval": compat,
+                }))?
+            );
+        }
+        Cmd::CollectorCheck {
+            baseline,
+            candidate,
+        } => {
+            let backend = resolve_collector_backend(&cfg.collector, &paths);
+            let parity = match (baseline.as_deref(), candidate.as_deref()) {
+                (Some(b), Some(c)) => Some(serde_json::to_value(compare_chatlab_jsonl_parity(b, c)?)?),
+                (Some(b), None) => Some(serde_json::to_value(validate_chatlab_jsonl(b)?)?),
+                (None, Some(c)) => Some(serde_json::to_value(validate_chatlab_jsonl(c)?)?),
+                (None, None) => None,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "backend": backend,
+                    "parity": parity,
                 }))?
             );
         }

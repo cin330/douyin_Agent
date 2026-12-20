@@ -53,10 +53,12 @@ const blocked = computed(
 function currentScopeOpts(): ProfileScopeOptions | undefined {
   const convIds = app.activeConvIds
   const y = app.year
-  if (convIds === undefined && y === null) return undefined
+  const pid = app.activePersonId
+  if (convIds === undefined && y === null && !pid) return undefined
   return {
     ...(convIds !== undefined ? { convIds: [...convIds] } : {}),
     ...(y !== null ? { year: y } : {}),
+    ...(pid ? { personId: pid } : {}),
   }
 }
 
@@ -103,7 +105,7 @@ async function save() {
   if (blocked.value) return
   app.savingProfile = true
   const target = loadedScope.value
-  const hasScope = target.convIds !== undefined || target.year != null
+  const hasScope = target.convIds !== undefined || target.year != null || !!target.personId
   try {
     const opts =
       hasScope || savedManual.value !== manualNotes.value || manualNotes.value !== ''

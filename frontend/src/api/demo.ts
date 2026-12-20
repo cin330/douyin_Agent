@@ -9,6 +9,7 @@ import type {
   InteractionAnalyticsReport,
   MemoryItem,
   Original,
+  PersonRecord,
   ProfileData,
   ProfileScopeOptions,
   Session,
@@ -41,7 +42,10 @@ const availableContactsList: AvailableContact[] = conversations.map((c, i) => ({
   ...c,
   messages: contactWeights[i]!,
   isGroup: c.name.includes('计划') || c.name.includes('二组'),
+  platform: i === 3 ? 'wechat' : i === 5 ? 'qq' : i === 7 ? 'telegram' : 'douyin',
 }))
+
+let demoPersons: PersonRecord[] = []
 
 function normalizeIds(ids?: string[] | null): string[] | null {
   if (ids == null) return null
@@ -457,6 +461,37 @@ const mock: AppBridge = {
   },
   async deleteContactGroup(id) {
     contactGroups = contactGroups.filter((g) => g.id !== id)
+  },
+  async listPersons() {
+    return structuredClone(demoPersons)
+  },
+  async savePerson(name, convIds, opts) {
+    const trimmed = name.trim()
+    const norm = normalizeIds(convIds) ?? []
+    if (!trimmed) throw '人物名称不能为空'
+    if (!norm.length) throw '请至少关联一个平台会话'
+    const item: PersonRecord = {
+      id: opts?.id || `person:${crypto.randomUUID()}`,
+      name: trimmed,
+      note: opts?.note?.trim() ?? '',
+      convIds: norm,
+      conversations: norm.map((cid) => {
+        const hit = availableContactsList.find((c) => c.id === cid)
+        return {
+          convId: cid,
+          name: hit?.name ?? cid,
+          platform: hit?.platform ?? 'douyin',
+          isGroup: !!hit?.isGroup,
+          messages: hit?.messages ?? 0,
+        }
+      }),
+      updatedAt: Math.floor(Date.now() / 1000),
+    }
+    demoPersons = [item, ...demoPersons.filter((p) => p.id !== item.id)]
+    return structuredClone(item)
+  },
+  async deletePerson(id) {
+    demoPersons = demoPersons.filter((p) => p.id !== id)
   },
   async getInteractionAnalytics(year, opts): Promise<InteractionAnalyticsReport> {
     const selectedIds = normalizeIds(opts?.convIds)

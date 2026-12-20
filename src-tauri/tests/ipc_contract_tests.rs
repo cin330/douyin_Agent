@@ -609,3 +609,125 @@ async fn ipc_phase3_memory_items_episodes_compare_years_and_user_facts() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn ipc_phase5_multi_platform_persons_merge_split_and_traceability() {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let ts = Local
+        .with_ymd_and_hms(2025, 8, 10, 21, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+
+    let dy_file = dir.path().join("dy.jsonl");
+    fs::write(
+        &dy_file,
+        format!(
+            "{}\n{}\n",
+            r#"{"_type":"header","meta":{"platform":"douyin","type":"private","name":"林夏抖音","convId":"777","ownerId":"me"}}"#,
+            format!(
+                r#"{{"_type":"message","platformMessageId":"1","sender":"u_dy","accountName":"林夏抖音","timestamp":{},"type":0,"content":"抖音发你一条美食视频"}}"#,
+                ts
+            )
+        ),
+    )
+    .unwrap();
+
+    let wx_file = dir.path().join("wx.json");
+    fs::write(
+        &wx_file,
+        serde_json::json!({
+            "platform": "wechat",
+            "wxid": "777",
+            "remark": "林夏微信",
+            "messages": [
+                {
+                    "msgSvrId": "1",
+                    "is_sender": 0,
+                    "nickName": "林夏微信",
+                    "CreateTime": ts + 120,
+                    "Type": 1,
+                    "StrContent": "微信约周末喝手冲咖啡"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (reports, _) = import_paths(&[dy_file, wx_file], &paths, None, false).unwrap();
+    assert_eq!(reports.len(), 2);
+
+    let state = AppState::new(paths);
+
+    // 1. 合并同一人的抖音 + 微信会话
+    let person = memory::save_person_impl(
+        &state,
+        None,
+        "林夏".into(),
+        Some("跨平台好友".into()),
+        vec!["douyin:777".into(), "wechat:777".into()],
+    )
+    .unwrap();
+    assert_eq!(person.conv_ids, vec!["douyin:777", "wechat:777"]);
+    assert_eq!(memory::list_persons_impl(&state).unwrap().len(), 1);
+
+    // 2. 复用 conv_ids 统计与下钻，原话携带各自平台来源（douyin / wechat）
+    let st = memory::get_stats_impl(
+        &state,
+        Some(2025),
+        Some(person.conv_ids.clone()),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(st.totals.messages, 2);
+    assert!(st.available_contacts.iter().any(|c| c.platform == "douyin"));
+    assert!(st.available_contacts.iter().any(|c| c.platform == "wechat"));
+
+    let dt = Local.timestamp_opt(ts, 0).single().unwrap();
+    let slot = memory::get_slot_impl(
+        &state,
+        Some(2025),
+        dt.weekday().num_days_from_monday(),
+        dt.hour(),
+        Some(person.conv_ids.clone()),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(slot.len(), 2);
+    assert!(slot.iter().any(|m| m.platform.as_deref() == Some("douyin")));
+    assert!(slot.iter().any(|m| m.platform.as_deref() == Some("wechat")));
+
+    // 3. 携带 person_id 保存与读取心象，保持单人视图（scope_type = single，标题为「我和林夏 · 2025年」）
+    memory::save_profile_with_person_impl(
+        &state,
+        "# 我和林夏跨平台心象".into(),
+        Some("两平台合并备注".into()),
+        Some(person.conv_ids.clone()),
+        Some(2025),
+        Some(person.id.clone()),
+    )
+    .unwrap();
+    let prof = memory::get_profile_with_person_impl(
+        &state,
+        Some(person.conv_ids.clone()),
+        Some(2025),
+        Some(person.id.clone()),
+    )
+    .unwrap();
+    assert_eq!(prof.scope_type, "single");
+    assert_eq!(prof.title, "我和林夏 · 2025年");
+    assert_eq!(prof.text, "# 我和林夏跨平台心象");
+
+    // 4. 拆分（删除人物映射）后底层会话与统计不受损
+    memory::delete_person_impl(&state, person.id).unwrap();
+    assert!(memory::list_persons_impl(&state).unwrap().is_empty());
+    let st_after = memory::get_stats_impl(&state, Some(2025), None, None, None).unwrap();
+    assert_eq!(st_after.totals.messages, 2);
+}

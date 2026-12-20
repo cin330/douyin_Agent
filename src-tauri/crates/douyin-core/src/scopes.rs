@@ -8,6 +8,7 @@
 use crate::config::Paths;
 use crate::db;
 use crate::error::{CoreError, Result};
+use crate::loader::platform_from_conv_id;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -83,6 +84,16 @@ impl ProfileScope {
     }
 
     pub fn from_input(conv_ids: Option<&[String]>, year: Option<i32>) -> Self {
+        Self::from_input_with_person(conv_ids, None, year)
+    }
+
+    /// 若携带跨平台人物身份 `person_id`（该人物名下可能包含多个平台会话），仍保持 `Single` 单人视图语义。
+    pub fn from_input_with_person(
+        conv_ids: Option<&[String]>,
+        person_id: Option<&str>,
+        year: Option<i32>,
+    ) -> Self {
+        let has_person = person_id.map(str::trim).is_some_and(|s| !s.is_empty());
         match conv_ids {
             None => Self::all(year),
             Some(raw) => {
@@ -101,7 +112,11 @@ impl ProfileScope {
                         year,
                     },
                     _ => Self {
-                        scope_type: ScopeType::Multi,
+                        scope_type: if has_person {
+                            ScopeType::Single
+                        } else {
+                            ScopeType::Multi
+                        },
                         scope_key: hash_scope(&norm),
                         conv_ids: norm,
                         year,
@@ -134,6 +149,27 @@ pub struct ContactGroup {
     pub id: String,
     pub name: String,
     pub conv_ids: Vec<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonConversation {
+    pub conv_id: String,
+    pub name: String,
+    pub platform: String,
+    pub is_group: bool,
+    pub messages: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonRecord {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub conv_ids: Vec<String>,
+    pub conversations: Vec<PersonConversation>,
     pub updated_at: i64,
 }
 
@@ -223,6 +259,240 @@ pub fn delete_contact_group(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+// ———— 跨平台人物合并与拆分（persons + person_conversations）————
+
+fn load_person_conversations(
+    conn: &Connection,
+    person_id: &str,
+    include_groups: bool,
+) -> Result<Vec<PersonConversation>> {
+    if !db::table_exists(conn, "person_conversations")? {
+        return Ok(Vec::new());
+    }
+    let has_convs = db::table_exists(conn, "conversations")?;
+    let mut stmt = conn.prepare(
+        "SELECT conv_id FROM person_conversations WHERE person_id = ?1 ORDER BY conv_id ASC",
+    )?;
+    let conv_ids: Vec<String> = stmt
+        .query_map(params![person_id], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut out = Vec::new();
+    for cid in conv_ids {
+        let platform = platform_from_conv_id(&cid);
+        if has_convs {
+            let meta: Option<(String, String, i64)> = conn
+                .query_row(
+                    "SELECT name, type, COALESCE(msg_count, 0) FROM conversations WHERE id = ?1",
+                    params![&cid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            if let Some((name, ctype, messages)) = meta {
+                let is_group = ctype == "group";
+                if is_group && !include_groups {
+                    continue;
+                }
+                out.push(PersonConversation {
+                    conv_id: cid,
+                    name,
+                    platform,
+                    is_group,
+                    messages,
+                });
+                continue;
+            }
+        }
+        out.push(PersonConversation {
+            conv_id: cid.clone(),
+            name: cid,
+            platform,
+            is_group: false,
+            messages: 0,
+        });
+    }
+    Ok(out)
+}
+
+pub fn list_persons(conn: &Connection, include_groups: bool) -> Result<Vec<PersonRecord>> {
+    if !db::table_exists(conn, "persons")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, name, note, updated_at FROM persons ORDER BY updated_at DESC, name ASC",
+    )?;
+    let rows: Vec<(String, String, String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, name, note, updated_at) in rows {
+        let conversations = load_person_conversations(conn, &id, include_groups)?;
+        let conv_ids: Vec<String> = conversations.iter().map(|c| c.conv_id.clone()).collect();
+        out.push(PersonRecord {
+            id,
+            name,
+            note,
+            conv_ids,
+            conversations,
+            updated_at,
+        });
+    }
+    Ok(out)
+}
+
+pub fn get_person(
+    conn: &Connection,
+    person_id: &str,
+    include_groups: bool,
+) -> Result<Option<PersonRecord>> {
+    if !db::table_exists(conn, "persons")? {
+        return Ok(None);
+    }
+    let row: Option<(String, String, String, i64)> = conn
+        .query_row(
+            "SELECT id, name, note, updated_at FROM persons WHERE id = ?1",
+            params![person_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, name, note, updated_at)) = row else {
+        return Ok(None);
+    };
+    let conversations = load_person_conversations(conn, &id, include_groups)?;
+    let conv_ids: Vec<String> = conversations.iter().map(|c| c.conv_id.clone()).collect();
+    Ok(Some(PersonRecord {
+        id,
+        name,
+        note,
+        conv_ids,
+        conversations,
+        updated_at,
+    }))
+}
+
+/// 创建或更新人物映射，将一个人的多个平台会话合并到统一人物身份下（保留原始会话与来源）。
+pub fn save_person(
+    conn: &Connection,
+    id: Option<&str>,
+    name: &str,
+    note: Option<&str>,
+    conv_ids: &[String],
+    include_groups: bool,
+) -> Result<PersonRecord> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Config("人物名称不能为空".to_string()));
+    }
+    let norm = normalize_conv_ids(conv_ids);
+    if norm.is_empty() {
+        return Err(CoreError::Config("请至少关联一个平台会话".to_string()));
+    }
+    let pid = id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("person:{}", Uuid::new_v4()));
+    let now = now_secs();
+    let note_str = note.map(str::trim).unwrap_or("");
+
+    conn.execute("SAVEPOINT save_person_sp", [])?;
+    let res = (|| -> Result<()> {
+        conn.execute(
+            "INSERT INTO persons (id, name, note, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, note = excluded.note, updated_at = excluded.updated_at",
+            params![pid, trimmed, note_str, now],
+        )?;
+        conn.execute(
+            "DELETE FROM person_conversations WHERE person_id = ?1",
+            params![pid],
+        )?;
+        let mut ins = conn.prepare(
+            "INSERT OR IGNORE INTO person_conversations (person_id, conv_id) VALUES (?1, ?2)",
+        )?;
+        for cid in &norm {
+            ins.execute(params![pid, cid])?;
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute("RELEASE SAVEPOINT save_person_sp", [])?;
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK TO SAVEPOINT save_person_sp", []);
+            let _ = conn.execute("RELEASE SAVEPOINT save_person_sp", []);
+            return Err(e);
+        }
+    }
+
+    let conversations = load_person_conversations(conn, &pid, include_groups)?;
+    let eff_conv_ids = if conversations.is_empty() {
+        norm
+    } else {
+        conversations.iter().map(|c| c.conv_id.clone()).collect()
+    };
+    Ok(PersonRecord {
+        id: pid,
+        name: trimmed.to_string(),
+        note: note_str.to_string(),
+        conv_ids: eff_conv_ids,
+        conversations,
+        updated_at: now,
+    })
+}
+
+/// 拆分并删除人物映射（绝不删除底层 `conversations` 或 `messages` 聊天记录）。
+pub fn delete_person(conn: &Connection, id: &str) -> Result<()> {
+    if db::table_exists(conn, "person_conversations")? {
+        conn.execute(
+            "DELETE FROM person_conversations WHERE person_id = ?1",
+            params![id],
+        )?;
+    }
+    if db::table_exists(conn, "persons")? {
+        conn.execute("DELETE FROM persons WHERE id = ?1", params![id])?;
+    }
+    Ok(())
+}
+
+/// 从已合并人物中拆出单个平台会话（若不再关联任何会话则自动清理空人物条目）。
+pub fn remove_conversation_from_person(
+    conn: &Connection,
+    person_id: &str,
+    conv_id: &str,
+    include_groups: bool,
+) -> Result<Option<PersonRecord>> {
+    if !db::table_exists(conn, "person_conversations")? {
+        return Ok(None);
+    }
+    conn.execute(
+        "DELETE FROM person_conversations WHERE person_id = ?1 AND conv_id = ?2",
+        params![person_id, conv_id],
+    )?;
+    let remaining: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM person_conversations WHERE person_id = ?1",
+        params![person_id],
+        |r| r.get(0),
+    )?;
+    if remaining == 0 {
+        delete_person(conn, person_id)?;
+        return Ok(None);
+    }
+    conn.execute(
+        "UPDATE persons SET updated_at = ?1 WHERE id = ?2",
+        params![now_secs(), person_id],
+    )?;
+    get_person(conn, person_id, include_groups)
+}
+
+pub fn resolve_person_conv_ids(
+    conn: &Connection,
+    person_id: &str,
+    include_groups: bool,
+) -> Result<Vec<String>> {
+    let convs = load_person_conversations(conn, person_id, include_groups)?;
+    Ok(convs.into_iter().map(|c| c.conv_id).collect())
+}
+
 /// 拆分旧版 `my_profile.md`（或含 `## 手动补充` / `### 手动补充` 节的文本）为 `(正文, 人工备注)`。
 pub fn extract_body_and_manual(raw: &str) -> (String, String) {
     let split_pos = raw
@@ -274,7 +544,22 @@ pub fn resolve_scope_title(
     scope: &ProfileScope,
     include_groups: bool,
 ) -> String {
+    resolve_scope_title_with_person(conn, scope, None, include_groups)
+}
+
+/// 为指定范围生成可读标题；若携带跨平台人物 ID，优先使用人物名称以保持单人视图体验。
+pub fn resolve_scope_title_with_person(
+    conn: Option<&Connection>,
+    scope: &ProfileScope,
+    person_id: Option<&str>,
+    include_groups: bool,
+) -> String {
     let year_suffix = scope.year.map(|y| format!(" · {}年", y)).unwrap_or_default();
+    if let (Some(c), Some(pid)) = (conn, person_id.map(str::trim).filter(|s| !s.is_empty())) {
+        if let Ok(Some(person)) = get_person(c, pid, include_groups) {
+            return format!("我和{}{}", person.name, year_suffix);
+        }
+    }
     match scope.scope_type {
         ScopeType::All => format!("全员心象{}", year_suffix),
         ScopeType::Empty => "未选择对象".to_string(),
@@ -608,5 +893,75 @@ mod tests {
         let mirrored = fs::read_to_string(paths.profile()).unwrap();
         assert!(mirrored.contains("新版全员正文"));
         assert!(mirrored.contains("喜欢骑车与咖啡"));
+    }
+
+    #[test]
+    fn persons_merge_split_keeps_platform_sources_and_messages_intact() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+        let conn = db::connect(&paths).unwrap();
+        conn.execute(
+            "INSERT INTO conversations(id, name, type, msg_count) VALUES ('douyin:1001', '林夏抖音', 'private', 12)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversations(id, name, type, msg_count) VALUES ('wechat:1001', '林夏微信', 'private', 28)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversations(id, name, type, msg_count) VALUES ('telegram:1001', 'LinXia', 'private', 5)",
+            [],
+        )
+        .unwrap();
+
+        // 合并三个平台的同一人
+        let merged = save_person(
+            &conn,
+            None,
+            "林夏",
+            Some("大学同窗"),
+            &[
+                "wechat:1001".into(),
+                "douyin:1001".into(),
+                "telegram:1001".into(),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(merged.conv_ids.len(), 3);
+        let platforms: Vec<&str> = merged
+            .conversations
+            .iter()
+            .map(|c| c.platform.as_str())
+            .collect();
+        assert_eq!(platforms, vec!["douyin", "telegram", "wechat"]);
+
+        // 传入 person_id 时，多平台会话仍保持 Single 单人视图和「我和林夏」标题
+        let scope = ProfileScope::from_input_with_person(
+            Some(&merged.conv_ids),
+            Some(&merged.id),
+            Some(2025),
+        );
+        assert_eq!(scope.scope_type, ScopeType::Single);
+        assert_eq!(
+            resolve_scope_title_with_person(Some(&conn), &scope, Some(&merged.id), false),
+            "我和林夏 · 2025年"
+        );
+
+        // 拆出 Telegram 会话，仍保留抖音与微信
+        let after_split = remove_conversation_from_person(&conn, &merged.id, "telegram:1001", false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_split.conv_ids, vec!["douyin:1001", "wechat:1001"]);
+
+        // 彻底删除人物映射，底层 3 个平台会话毫发无损
+        delete_person(&conn, &merged.id).unwrap();
+        assert!(list_persons(&conn, false).unwrap().is_empty());
+        let conv_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(conv_count, 3);
     }
 }
