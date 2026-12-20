@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { demo } from '../api/bridge'
 
-const key = ref('Alt+Space'),
+const key = ref('Ctrl+Space'),
   current = ref(''),
   error = ref(''),
   busy = ref(false)

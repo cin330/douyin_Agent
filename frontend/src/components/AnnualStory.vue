@@ -33,6 +33,9 @@ const cards = computed(() =>
       )
     : [],
 )
+// 点击「我和 TA」后即进入双人模式；尚未选人时不展示全员卡片，避免误以为已切换。
+const pairMode = computed(() => !!person.value || choosing.value)
+const awaitingPerson = computed(() => choosing.value && !person.value)
 
 function choose(id: string) {
   choosing.value = false
@@ -75,12 +78,13 @@ function canvases() {
 watchEffect(
   () => {
     const items = cards.value
-    canvases().forEach((el, i) => drawCard(el, items[i]!, i))
+    const dark = app.dark
+    canvases().forEach((el, i) => drawCard(el, items[i]!, i, dark))
   },
   { flush: 'post' },
 )
 async function save(index?: number) {
-  if (busy.value || !masked.value || !data.value) return
+  if (busy.value || !masked.value || !data.value || awaitingPerson.value) return
   busy.value = true
   try {
     const name = filename(props.year, !!person.value, index)
@@ -112,14 +116,14 @@ async function save(index?: number) {
   <section class="panel stack">
     <div class="between wrap">
       <h2>拾光 · {{ year }}</h2>
-      <button class="primary" :disabled="busy || !data || !masked" @click="save()">
+      <button class="primary" :disabled="busy || !data || !masked || awaitingPerson" @click="save()">
         <Download />导出整页长图
       </button>
     </div>
     <div class="between wrap">
       <div class="row wrap">
-        <button :aria-pressed="!person" @click="choose('')">我的年度记忆</button>
-        <button :aria-pressed="!!person" :disabled="!people.length" @click="choosing = !choosing">
+        <button :aria-pressed="!pairMode" @click="choose('')">我的年度记忆</button>
+        <button :aria-pressed="pairMode" :disabled="!people.length" @click="choosing = !choosing">
           {{ person ? '我和 TA 的年度故事 · 换人' : '我和 TA 的年度故事' }}
         </button>
       </div>
@@ -141,7 +145,8 @@ async function save(index?: number) {
         ? '分享图用代号和圆点替代昵称与头像，原话仅保留常用短语。请核对后分享。'
         : '仅供本机查看，可能含昵称与原话。开启脱敏预览后可导出。'
     }}</small>
-    <div v-if="data" ref="preview" class="story-grid">
+    <p v-if="awaitingPerson" role="status" class="pick-hint">选择一位联系人，生成你们的年度故事。</p>
+    <div v-else-if="data" ref="preview" class="story-grid">
       <article v-for="(card, i) in cards" :key="i">
         <canvas
           role="img"
@@ -171,6 +176,11 @@ canvas {
 }
 article {
   text-align: right;
+}
+.pick-hint {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--muted);
 }
 button[aria-pressed='true'] {
   background: var(--selected);
