@@ -11,10 +11,15 @@ export interface LlmConfig {
   apiKey?: string
   hasKey?: boolean
 }
+export interface NotificationConfig {
+  dailyMemoryEnabled: boolean
+  fadingDays: number
+}
 export interface AppConfig {
   llm: LlmConfig
   privacy: { masking: boolean; includeGroups: boolean }
   embedding: { model: string; directory: string }
+  notifications?: NotificationConfig
 }
 export interface Contact {
   id: string
@@ -94,6 +99,180 @@ export interface ProfileData {
   scopeType?: 'all' | 'single' | 'multi' | 'empty' | string
   updatedAt?: number | null
   exists?: boolean
+}
+export interface VideoTopicResonance {
+  topic: string
+  sent: number
+  received: number
+  sentResponded: number
+  receivedResponded: number
+  sentResponseRate: number | null
+  receivedResponseRate: number | null
+  sentReplyMedianSecs: number | null
+  receivedReplyMedianSecs: number | null
+}
+export interface TopicCount {
+  topic: string
+  count: number
+}
+export interface ResonanceBadge {
+  label: string
+  topic: string
+  sampleCount: number
+  responseRate: number
+  reason: string
+}
+export interface MemberVideoResonance {
+  convId: string
+  name: string
+  isGroup: boolean
+  sent: number
+  received: number
+  sentResponded: number
+  receivedResponded: number
+  sentResponseRate: number | null
+  receivedResponseRate: number | null
+  medianReplySecs: number | null
+  resonanceIndex: number | null
+  topTopics: TopicCount[]
+  badges: ResonanceBadge[]
+}
+export interface VideoResonanceCell {
+  convId: string
+  contactName: string
+  topic: string
+  sent: number
+  received: number
+  responded: number
+  responseRate: number | null
+}
+export interface VideoResonanceReport {
+  totalShares: number
+  sentTotal: number
+  receivedTotal: number
+  overallResponseRate: number | null
+  overallMedianReplySecs: number | null
+  resonanceIndex: number | null
+  responseWindowSecs: number
+  minSamplesForIndex: number
+  minSamplesForBadge: number
+  formulaNote: string
+  caveatNote: string
+  topics: VideoTopicResonance[]
+  members: MemberVideoResonance[]
+  matrix: VideoResonanceCell[]
+  badges: ResonanceBadge[]
+}
+export interface LifecyclePoint {
+  period: string
+  startTs: number
+  endTs: number
+  messages: number
+  mine: number
+  theirs: number
+  myStarts: number
+  theirStarts: number
+  initiativeRatio: number | null
+  stage: string | null
+  isTurningPoint: boolean
+  turningNote: string | null
+}
+export interface TurningPoint {
+  period: string
+  startTs: number
+  endTs: number
+  kind: string
+  messages: number
+  note: string
+}
+export interface LifecycleReport {
+  granularity: 'week' | 'month' | string
+  sufficientHistory: boolean
+  minActiveBuckets: number
+  minMessages: number
+  currentStage: string | null
+  summaryNote: string
+  points: LifecyclePoint[]
+  turningPoints: TurningPoint[]
+}
+export interface SparkContactStat {
+  convId: string
+  name: string
+  isGroup: boolean
+  messages: number
+  mutualActiveDays: number
+  longestMutualStreak: number
+  streakStart: string | null
+  streakEnd: string | null
+  lateNightMessages: number
+  lateNightMine: number
+  lateNightTheirs: number
+  lateNightNights: number
+  lateNightRatio: number
+  myReplyMedianSecs: number | null
+  theirReplyMedianSecs: number | null
+  myReplySamples: number
+  theirReplySamples: number
+  replyGapSecs: number | null
+}
+export interface SparkCompanionshipReport {
+  localMethodologyNote: string
+  lateNightWindow: string
+  totalLateNightMessages: number
+  totalLateNightNights: number
+  streakRanking: SparkContactStat[]
+  lateNightRanking: SparkContactStat[]
+  replyComparison: SparkContactStat[]
+}
+export interface InteractionAnalyticsReport {
+  videoResonance: VideoResonanceReport
+  lifecycle: LifecycleReport
+  spark: SparkCompanionshipReport
+}
+export interface OnThisDayCard {
+  id: string
+  year: number
+  yearsAgo: number
+  date: string
+  isLeapDay: boolean
+  convId: string
+  contactName: string
+  messageCount: number
+  startTs: number
+  endTs: number
+  preview: string
+}
+export interface FadingContactCard {
+  id: string
+  convId: string
+  contactName: string
+  totalMessages: number
+  lastTs: number
+  lastDate: string
+  daysSilent: number
+  lastWindowStartTs: number
+  lastWindowEndTs: number
+}
+export interface DailyMemoryThresholds {
+  fadingDays: number
+  minHistoryMessages: number
+  minOnThisDayMessages: number
+}
+export interface DailyMemoryCardsReport {
+  referenceDate: string
+  thresholds: DailyMemoryThresholds
+  onThisDay: OnThisDayCard[]
+  fadingContacts: FadingContactCard[]
+}
+export interface DailyNotificationPayload {
+  date: string
+  title: string
+  body: string
+  cardId: string
+  convId: string
+  startTs: number
+  endTs: number
+  drawerTitle: string
 }
 export interface Original {
   sender: string
@@ -176,6 +355,21 @@ export interface AppBridge {
   listContactGroups(): Promise<ContactGroup[]>
   saveContactGroup(name: string, convIds: string[], id?: string): Promise<ContactGroup>
   deleteContactGroup(id: string): Promise<void>
+  getInteractionAnalytics(
+    year: number | null,
+    opts?: StatsFilterOptions & { granularity?: 'week' | 'month' },
+  ): Promise<InteractionAnalyticsReport>
+  getPeriodMessages(
+    startTs: number,
+    endTs: number,
+    opts?: { convIds?: string[] | null; limit?: number },
+  ): Promise<Original[]>
+  getDailyMemoryCards(opts?: {
+    convIds?: string[] | null
+    referenceDate?: string
+    fadingDays?: number
+  }): Promise<DailyMemoryCardsReport>
+  takePendingDailyReminder(): Promise<DailyNotificationPayload | null>
   getReport(year: number): Promise<string>
   exportReport(year: number): Promise<void>
   listSessions(): Promise<Session[]>

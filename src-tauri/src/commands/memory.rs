@@ -6,6 +6,9 @@ use crate::commands::{
 };
 use crate::state::AppState;
 use douyin_core::db::{self, OverviewData};
+use douyin_core::interactions::{
+    self, DailyMemoryCardsReport, DailyNotificationPayload, InteractionAnalyticsReport,
+};
 use douyin_core::profiler;
 use douyin_core::report;
 use douyin_core::scopes::{self, ContactGroup, ProfileScope};
@@ -287,6 +290,121 @@ pub fn delete_contact_group_impl(state: &AppState, id: String) -> Result<(), Str
     scopes::delete_contact_group(&conn, &id).map_err(|e| e.to_user_message())
 }
 
+pub fn get_interaction_analytics_impl(
+    state: &AppState,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+    granularity: Option<String>,
+) -> Result<InteractionAnalyticsReport, String> {
+    let cfg = state.load_config()?;
+    let gran = granularity.as_deref().unwrap_or("week");
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
+        return interactions::compute_interactions(&mem, &StatsFilter::default(), gran)
+            .map_err(|e| e.to_user_message());
+    };
+    let filter = StatsFilter {
+        year,
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    interactions::compute_interactions(&conn, &filter, gran).map_err(|e| e.to_user_message())
+}
+
+pub fn get_period_messages_impl(
+    state: &AppState,
+    start_ts: i64,
+    end_ts: i64,
+    conv_ids: Option<Vec<String>>,
+    limit: Option<usize>,
+) -> Result<Vec<OriginalDto>, String> {
+    let cfg = state.load_config()?;
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    let filter = StatsFilter {
+        year: None,
+        since: Some(start_ts),
+        until: Some(end_ts),
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    let rows = interactions::period_messages(&conn, &filter, start_ts, end_ts, limit.unwrap_or(60))
+        .map_err(|e| e.to_user_message())?;
+    Ok(rows
+        .into_iter()
+        .map(|m| OriginalDto {
+            sender: m.sender,
+            time: m.time,
+            text: m.text,
+            mine: m.mine,
+            hit: None,
+        })
+        .collect())
+}
+
+pub fn get_daily_memory_cards_impl(
+    state: &AppState,
+    conv_ids: Option<Vec<String>>,
+    reference_date: Option<String>,
+    fading_days: Option<i64>,
+) -> Result<DailyMemoryCardsReport, String> {
+    let cfg = state.load_config()?;
+    let effective_fading = fading_days.or(Some(cfg.notifications.fading_days));
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
+        return interactions::get_daily_memory_cards(
+            &mem,
+            conv_ids,
+            cfg.privacy.include_groups,
+            reference_date.as_deref(),
+            effective_fading,
+        )
+        .map_err(|e| e.to_user_message());
+    };
+    interactions::get_daily_memory_cards(
+        &conn,
+        conv_ids,
+        cfg.privacy.include_groups,
+        reference_date.as_deref(),
+        effective_fading,
+    )
+    .map_err(|e| e.to_user_message())
+}
+
+pub fn check_daily_memory_notification_impl(
+    state: &AppState,
+    reference_date: Option<&str>,
+) -> Result<Option<DailyNotificationPayload>, String> {
+    let cfg = state.load_config()?;
+    if !cfg.notifications.daily_memory_enabled {
+        return Ok(None);
+    }
+    if !state.paths.db().exists() {
+        return Ok(None);
+    }
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    let payload = interactions::check_and_mark_daily_notification(
+        &conn,
+        &cfg.notifications,
+        cfg.privacy.include_groups,
+        reference_date,
+    )
+    .map_err(|e| e.to_user_message())?;
+    if let Some(ref p) = payload {
+        state.set_daily_reminder(p.clone());
+    }
+    Ok(payload)
+}
+
+pub fn take_pending_daily_reminder_impl(state: &AppState) -> Option<DailyNotificationPayload> {
+    state.take_daily_reminder()
+}
+
 pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
@@ -397,6 +515,50 @@ pub fn save_contact_group(
 #[tauri::command]
 pub fn delete_contact_group(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     delete_contact_group_impl(&state, id)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_interaction_analytics(
+    state: tauri::State<'_, AppState>,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+    granularity: Option<String>,
+) -> Result<InteractionAnalyticsReport, String> {
+    get_interaction_analytics_impl(&state, year, conv_ids, since, until, granularity)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_period_messages(
+    state: tauri::State<'_, AppState>,
+    start_ts: i64,
+    end_ts: i64,
+    conv_ids: Option<Vec<String>>,
+    limit: Option<usize>,
+) -> Result<Vec<OriginalDto>, String> {
+    get_period_messages_impl(&state, start_ts, end_ts, conv_ids, limit)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_daily_memory_cards(
+    state: tauri::State<'_, AppState>,
+    conv_ids: Option<Vec<String>>,
+    reference_date: Option<String>,
+    fading_days: Option<i64>,
+) -> Result<DailyMemoryCardsReport, String> {
+    get_daily_memory_cards_impl(&state, conv_ids, reference_date, fading_days)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn take_pending_daily_reminder(
+    state: tauri::State<'_, AppState>,
+) -> Option<DailyNotificationPayload> {
+    take_pending_daily_reminder_impl(&state)
 }
 
 #[cfg(feature = "desktop")]

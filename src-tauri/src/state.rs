@@ -2,6 +2,7 @@
 
 use douyin_core::config::{load_config, AppConfig, Paths};
 use douyin_core::embedder::{create_embedder, Embedder};
+use douyin_core::interactions::DailyNotificationPayload;
 use douyin_core::tasks::TaskManager;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +11,7 @@ pub struct AppState {
     pub paths: Paths,
     pub tasks: TaskManager,
     embedder: Mutex<Option<(String, Arc<dyn Embedder>)>>,
+    pending_daily_reminder: Mutex<Option<DailyNotificationPayload>>,
 }
 
 impl AppState {
@@ -18,6 +20,7 @@ impl AppState {
             paths,
             tasks: TaskManager::new(),
             embedder: Mutex::new(None),
+            pending_daily_reminder: Mutex::new(None),
         }
     }
 
@@ -78,5 +81,25 @@ impl AppState {
 
     pub fn load_config(&self) -> Result<AppConfig, String> {
         load_config(&self.paths).map_err(|e| e.to_user_message())
+    }
+
+    pub fn set_daily_reminder(&self, payload: DailyNotificationPayload) {
+        if let Ok(mut guard) = self.pending_daily_reminder.lock() {
+            *guard = Some(payload);
+        }
+    }
+
+    pub fn take_daily_reminder(&self) -> Option<DailyNotificationPayload> {
+        self.pending_daily_reminder
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+    }
+
+    pub fn peek_daily_reminder(&self) -> Option<DailyNotificationPayload> {
+        self.pending_daily_reminder
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
     }
 }

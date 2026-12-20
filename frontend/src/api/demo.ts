@@ -3,6 +3,8 @@ import type {
   AppConfig,
   AvailableContact,
   ContactGroup,
+  DailyMemoryCardsReport,
+  InteractionAnalyticsReport,
   Original,
   ProfileData,
   ProfileScopeOptions,
@@ -251,6 +253,7 @@ let cfg: AppConfig = {
   llm: { model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' },
   privacy: { masking: true, includeGroups: false },
   embedding: { model: 'BAAI/bge-small-zh-v1.5', directory: '' },
+  notifications: { dailyMemoryEnabled: false, fadingDays: 30 },
 }
 
 const initialProfileBody =
@@ -389,6 +392,315 @@ const mock: AppBridge = {
   },
   async deleteContactGroup(id) {
     contactGroups = contactGroups.filter((g) => g.id !== id)
+  },
+  async getInteractionAnalytics(year, opts): Promise<InteractionAnalyticsReport> {
+    const selectedIds = normalizeIds(opts?.convIds)
+    const granularity = opts?.granularity === 'month' ? 'month' : 'week'
+    if (selectedIds !== null && selectedIds.length === 0) {
+      return {
+        videoResonance: {
+          totalShares: 0,
+          sentTotal: 0,
+          receivedTotal: 0,
+          overallResponseRate: null,
+          overallMedianReplySecs: null,
+          resonanceIndex: null,
+          responseWindowSecs: 1800,
+          minSamplesForIndex: 5,
+          minSamplesForBadge: 3,
+          formulaNote:
+            '同频指数（0–100，至少 5 次分享才计算）= 回应率×50% + 双向均衡度×30% + 回应速度分×20%；主题标签需该主题 ≥ 3 次且 30 分钟内回应率 ≥ 50%。',
+          caveatNote:
+            '时间相邻（同会话 30 分钟内有另一方发言）仅说明有回应，无法证明认同或喜欢该视频。缺少主题的视频归入「未分类」。',
+          topics: [],
+          members: [],
+          matrix: [],
+          badges: [],
+        },
+        lifecycle: {
+          granularity,
+          sufficientHistory: false,
+          minActiveBuckets: 4,
+          minMessages: 20,
+          currentStage: null,
+          summaryNote: '当前筛选范围暂无聊天记录。',
+          points: [],
+          turningPoints: [],
+        },
+        spark: {
+          localMethodologyNote:
+            '以下连续互动天数（按本机自然日双方均有发言计）、深夜陪伴（23:00–次日 03:00，跨午夜计同一夜）与回复速度均由本地聊天记录独立计算，与抖音平台官方火花标识无关。',
+          lateNightWindow: '23:00 – 次日 03:00',
+          totalLateNightMessages: 0,
+          totalLateNightNights: 0,
+          streakRanking: [],
+          lateNightRanking: [],
+          replyComparison: [],
+        },
+      }
+    }
+
+    const baseStats = stats(year, opts)
+    const activeContacts = baseStats.contacts
+    const topics = [
+      { topic: '搞笑日常', sent: 42, received: 38, sentResponded: 34, receivedResponded: 31, sentReplyMedianSecs: 95, receivedReplyMedianSecs: 120 },
+      { topic: '美食探店', sent: 28, received: 26, sentResponded: 20, receivedResponded: 19, sentReplyMedianSecs: 180, receivedReplyMedianSecs: 165 },
+      { topic: '旅行风景', sent: 24, received: 18, sentResponded: 16, receivedResponded: 12, sentReplyMedianSecs: 240, receivedReplyMedianSecs: 210 },
+      { topic: '未分类', sent: 9, received: 6, sentResponded: 3, receivedResponded: 2, sentReplyMedianSecs: 420, receivedReplyMedianSecs: 360 },
+    ].map((t) => ({
+      ...t,
+      sentResponseRate: t.sent ? Number((t.sentResponded / t.sent).toFixed(3)) : null,
+      receivedResponseRate: t.received ? Number((t.receivedResponded / t.received).toFixed(3)) : null,
+    }))
+    const members = activeContacts.slice(0, 6).map((c, i) => {
+      const sent = Math.max(4, Math.round((c.sharesSent ?? 12) * 0.4))
+      const received = Math.max(3, Math.round((c.sharesReceived ?? 10) * 0.4))
+      const sentResponded = Math.round(sent * (0.78 - i * 0.05))
+      const receivedResponded = Math.round(received * (0.74 - i * 0.04))
+      const median = 110 + i * 45
+      return {
+        convId: c.id,
+        name: c.name,
+        isGroup: !!c.isGroup,
+        sent,
+        received,
+        sentResponded,
+        receivedResponded,
+        sentResponseRate: Number((sentResponded / sent).toFixed(3)),
+        receivedResponseRate: Number((receivedResponded / received).toFixed(3)),
+        medianReplySecs: median,
+        resonanceIndex: Number((84.2 - i * 5.3).toFixed(1)),
+        topTopics: [
+          { topic: i % 2 === 0 ? '搞笑日常' : '美食探店', count: Math.max(4, Math.round((sent + received) * 0.45)) },
+          { topic: '旅行风景', count: Math.max(3, Math.round((sent + received) * 0.3)) },
+        ],
+        badges: [
+          {
+            label: i % 2 === 0 ? '搞笑搭子' : '美食同好',
+            topic: i % 2 === 0 ? '搞笑日常' : '美食探店',
+            sampleCount: Math.max(4, Math.round((sent + received) * 0.45)),
+            responseRate: 0.78,
+            reason: `与 ${c.name} 互发 30 分钟内回应率 78%`,
+          },
+        ],
+      }
+    })
+    const matrix = members.slice(0, 4).flatMap((m) =>
+      topics.slice(0, 3).map((t, j) => {
+        const s = Math.max(1, Math.round(m.sent / (j + 2)))
+        const r = Math.max(1, Math.round(m.received / (j + 2)))
+        const resp = Math.round((s + r) * (0.75 - j * 0.08))
+        return {
+          convId: m.convId,
+          contactName: m.name,
+          topic: t.topic,
+          sent: s,
+          received: r,
+          responded: resp,
+          responseRate: Number((resp / (s + r)).toFixed(3)),
+        }
+      }),
+    )
+
+    const baseYear = year ?? 2026
+    const pointCounts = granularity === 'month'
+      ? [180, 260, 420, 680, 910, 840, 610, 520, 460, 290, 170, 140]
+      : [42, 68, 95, 165, 240, 310, 285, 210, 190, 175, 92, 48]
+    const stageLabels = ['初识', '初识', '升温', '升温', '峰值', '峰值', '平稳', '平稳', '平稳', '平稳', '渐淡', '渐淡']
+    const points = pointCounts.map((cnt, i) => {
+      const start = Math.floor(
+        new Date(baseYear, granularity === 'month' ? i : 0, granularity === 'month' ? 1 : 1 + i * 7).getTime() / 1000,
+      )
+      const span = granularity === 'month' ? 28 * 86400 : 7 * 86400 - 1
+      const mine = Math.round(cnt * (0.48 + 0.08 * Math.sin(i)))
+      const myStarts = Math.max(1, Math.round(cnt / 18))
+      const theirStarts = Math.max(1, Math.round(cnt / 21))
+      const period =
+        granularity === 'month'
+          ? `${baseYear}-${String(i + 1).padStart(2, '0')}`
+          : `${baseYear}-W${String(i + 1).padStart(2, '0')}`
+      const isTurning = i === 3 || i === 5 || i === 10
+      return {
+        period,
+        startTs: start,
+        endTs: start + span,
+        messages: cnt,
+        mine,
+        theirs: cnt - mine,
+        myStarts,
+        theirStarts,
+        initiativeRatio: Number((myStarts / (myStarts + theirStarts)).toFixed(3)),
+        stage: stageLabels[i]!,
+        isTurningPoint: isTurning,
+        turningNote:
+          i === 3
+            ? `${period} 消息升至 ${cnt} 条（显著升温）`
+            : i === 5
+              ? `${period} 达到互动峰值（${cnt} 条消息）`
+              : i === 10
+                ? `${period} 消息回落至 ${cnt} 条（明显回落）`
+                : null,
+      }
+    })
+
+    const sparkStats = activeContacts.map((c, i) => ({
+      convId: c.id,
+      name: c.name,
+      isGroup: !!c.isGroup,
+      messages: c.messages,
+      mutualActiveDays: Math.max(4, Math.round(c.activeDays * 0.72)),
+      longestMutualStreak: Math.max(3, 38 - i * 4),
+      streakStart: `${baseYear}-03-04`,
+      streakEnd: `${baseYear}-04-10`,
+      lateNightMessages: Math.max(0, Math.round(c.messages * (0.14 - i * 0.01))),
+      lateNightMine: Math.max(0, Math.round(c.messages * 0.07)),
+      lateNightTheirs: Math.max(0, Math.round(c.messages * 0.06)),
+      lateNightNights: Math.max(1, 24 - i * 2),
+      lateNightRatio: Number(Math.max(0.02, 0.14 - i * 0.01).toFixed(3)),
+      myReplyMedianSecs: c.myReplyMedianSecs ?? 180 + i * 40,
+      theirReplyMedianSecs: c.theirReplyMedianSecs ?? 220 + i * 50,
+      myReplySamples: c.myReplySamples ?? 25,
+      theirReplySamples: c.theirReplySamples ?? 22,
+      replyGapSecs: (c.myReplyMedianSecs ?? 180) - (c.theirReplyMedianSecs ?? 220),
+    }))
+
+    return {
+      videoResonance: {
+        totalShares: 193,
+        sentTotal: 103,
+        receivedTotal: 90,
+        overallResponseRate: 0.725,
+        overallMedianReplySecs: 145,
+        resonanceIndex: 82.6,
+        responseWindowSecs: 1800,
+        minSamplesForIndex: 5,
+        minSamplesForBadge: 3,
+        formulaNote:
+          '同频指数（0–100，至少 5 次分享才计算）= 回应率×50% + 双向均衡度×30% + 回应速度分×20%；主题标签需该主题 ≥ 3 次且 30 分钟内回应率 ≥ 50%。',
+        caveatNote:
+          '时间相邻（同会话 30 分钟内有另一方发言）仅说明有回应，无法证明认同或喜欢该视频。缺少主题的视频归入「未分类」。',
+        topics,
+        members,
+        matrix,
+        badges: [
+          {
+            label: '搞笑搭子',
+            topic: '搞笑日常',
+            sampleCount: 80,
+            responseRate: 0.813,
+            reason: '「搞笑日常」共互发 80 次，30 分钟内回应 65 次（81%）',
+          },
+          {
+            label: '美食同好',
+            topic: '美食探店',
+            sampleCount: 54,
+            responseRate: 0.722,
+            reason: '「美食探店」共互发 54 次，30 分钟内回应 39 次（72%）',
+          },
+        ],
+      },
+      lifecycle: {
+        granularity,
+        sufficientHistory: true,
+        minActiveBuckets: 4,
+        minMessages: 20,
+        currentStage: '渐淡',
+        summaryNote: `共覆盖 ${points.length} 个${granularity === 'month' ? '月' : '周'}，峰值在 ${points[5]!.period}（${points[5]!.messages} 条），当前处于「渐淡」阶段。`,
+        points,
+        turningPoints: points
+          .filter((p) => p.isTurningPoint)
+          .map((p) => ({
+            period: p.period,
+            startTs: p.startTs,
+            endTs: p.endTs,
+            kind: p.turningNote?.includes('峰值')
+              ? '互动峰值'
+              : p.turningNote?.includes('升温')
+                ? '显著升温'
+                : '明显回落',
+            messages: p.messages,
+            note: p.turningNote ?? '',
+          })),
+      },
+      spark: {
+        localMethodologyNote:
+          '以下连续互动天数（按本机自然日双方均有发言计）、深夜陪伴（23:00–次日 03:00，跨午夜计同一夜）与回复速度均由本地聊天记录独立计算，与抖音平台官方火花标识无关。',
+        lateNightWindow: '23:00 – 次日 03:00',
+        totalLateNightMessages: sparkStats.reduce((a, b) => a + b.lateNightMessages, 0),
+        totalLateNightNights: 42,
+        streakRanking: [...sparkStats].sort((a, b) => b.longestMutualStreak - a.longestMutualStreak),
+        lateNightRanking: [...sparkStats].sort((a, b) => b.lateNightMessages - a.lateNightMessages),
+        replyComparison: sparkStats,
+      },
+    }
+  },
+  async getPeriodMessages(startTs, _endTs, opts) {
+    const norm = normalizeIds(opts?.convIds)
+    if (norm !== null && norm.length === 0) return []
+    const sender = norm?.length ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender) : source.sender
+    const d = new Date(startTs * 1000)
+    const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    return originals(0, 5, sender).map((o, i) => ({
+      ...o,
+      hit: false,
+      time: `${dayStr} 20:${String(10 + i * 2).padStart(2, '0')}`,
+    }))
+  },
+  async getDailyMemoryCards(opts): Promise<DailyMemoryCardsReport> {
+    const norm = normalizeIds(opts?.convIds)
+    const fadingDays = opts?.fadingDays ?? cfg.notifications?.fadingDays ?? 30
+    const today = opts?.referenceDate || new Date().toISOString().slice(0, 10)
+    if (norm !== null && norm.length === 0) {
+      return {
+        referenceDate: today,
+        thresholds: { fadingDays, minHistoryMessages: 30, minOnThisDayMessages: 2 },
+        onThisDay: [],
+        fadingContacts: [],
+      }
+    }
+    const mmdd = today.slice(5)
+    const pickName = (id: string) => conversations.find((c) => c.id === id)?.name ?? '小满'
+    const otdIds = norm?.length ? norm.slice(0, 2) : ['0', '1']
+    const fadeIds = norm?.length ? norm.slice(0, 2) : ['2', '3']
+    return {
+      referenceDate: today,
+      thresholds: { fadingDays, minHistoryMessages: 30, minOnThisDayMessages: 2 },
+      onThisDay: otdIds.map((id, i) => {
+        const y = 2025 - i
+        const startTs = Math.floor(new Date(`${y}-${mmdd}T20:00:00`).getTime() / 1000) || 1735689600
+        return {
+          id: `otd:${y}-${mmdd}:${id}`,
+          year: y,
+          yearsAgo: 2026 - y,
+          date: `${y}-${mmdd}`,
+          isLeapDay: mmdd === '02-29',
+          convId: id,
+          contactName: pickName(id),
+          messageCount: 18 - i * 5,
+          startTs,
+          endTs: startTs + 3600,
+          preview: i === 0 ? '周六去湖边骑车吧，四点南门见，还能拍日落。' : '那家新开的面包店居然还在排队！',
+        }
+      }),
+      fadingContacts: fadeIds.map((id, i) => {
+        const daysSilent = fadingDays + 12 + i * 19
+        const lastTs = Math.floor(Date.now() / 1000) - daysSilent * 86400
+        return {
+          id: `fade:${id}`,
+          convId: id,
+          contactName: pickName(id),
+          totalMessages: 860 - i * 240,
+          lastTs,
+          lastDate: new Date(lastTs * 1000).toISOString().slice(0, 10),
+          daysSilent,
+          lastWindowStartTs: lastTs - 3600,
+          lastWindowEndTs: lastTs + 3600,
+        }
+      }),
+    }
+  },
+  async takePendingDailyReminder() {
+    return null
   },
   async getReport(year) {
     const data = stats(year)

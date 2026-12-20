@@ -2,7 +2,7 @@
 
 use douyin_agent_desktop_lib::commands::{
     chat, memory, setup, sync, AppConfigDto, AskRequestDto, EmbeddingConfigDto, LlmConfigDto,
-    PrivacyConfigDto,
+    NotificationConfigDto, PrivacyConfigDto,
 };
 use douyin_agent_desktop_lib::state::AppState;
 use douyin_core::agent::StreamEvent;
@@ -46,6 +46,7 @@ async fn ipc_config_overview_stats_profile_and_sessions_match_frontend_contract(
                 model: "BAAI/bge-small-zh-v1.5".into(),
                 directory: String::new(),
             },
+            notifications: None,
         },
     )
     .unwrap();
@@ -72,6 +73,7 @@ async fn ipc_config_overview_stats_profile_and_sessions_match_frontend_contract(
                 model: "BAAI/bge-small-zh-v1.5".into(),
                 directory: String::new(),
             },
+            notifications: None,
         },
     )
     .unwrap();
@@ -324,6 +326,140 @@ fn ipc_phase1_scoped_stats_slot_groups_and_profiles_acceptance() {
 
     memory::delete_contact_group_impl(&state, group.id).unwrap();
     assert!(memory::list_contact_groups_impl(&state).unwrap().is_empty());
+}
+
+#[test]
+fn ipc_phase2_interactions_period_messages_daily_cards_and_notifications() {
+    use chrono::{Local, TimeZone};
+    use douyin_core::db;
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".portable"), "").unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let state = AppState::new(paths.clone());
+
+    let conn = db::connect(&paths).unwrap();
+    conn.execute_batch(
+        "INSERT INTO conversations(id, name, type, msg_count) VALUES ('c_p2', '阿远', 'private', 40);
+         INSERT INTO shared_videos(item_id, title, author, topic) VALUES
+            ('v1', '搞笑1', 'A', '搞笑日常'),
+            ('v2', '搞笑2', 'A', '搞笑日常'),
+            ('v3', '搞笑3', 'A', '搞笑日常'),
+            ('v4', '美食1', 'B', '美食探店'),
+            ('v5', '无主题', 'C', '');",
+    )
+    .unwrap();
+
+    let ts = |y, m, d, h, min| {
+        Local
+            .with_ymd_and_hms(y, m, d, h, min, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+    let mut sql = String::new();
+    // 闰日 2024-02-29 密集回忆 + 跨午夜 23:55 -> 00:05
+    let rows = [
+        ("p1", 1, ts(2024, 2, 28, 23, 55), "text", "晚安前的悄悄话", None),
+        ("p2", 0, ts(2024, 2, 29, 0, 5), "text", "闰日零点私密正文", None),
+        ("p3", 1, ts(2024, 2, 29, 20, 0), "share", "分享1", Some("v1")),
+        ("p4", 0, ts(2024, 2, 29, 20, 2), "text", "笑死", None),
+        ("p5", 0, ts(2024, 2, 29, 20, 10), "share", "分享2", Some("v2")),
+        ("p6", 1, ts(2024, 2, 29, 20, 11), "text", "哈哈哈哈", None),
+        ("p7", 1, ts(2024, 2, 29, 20, 20), "share", "分享3", Some("v3")),
+        ("p8", 0, ts(2024, 2, 29, 20, 25), "text", "太真实了", None),
+        ("p9", 0, ts(2024, 3, 1, 10, 0), "share", "美食", Some("v4")),
+        ("p10", 1, ts(2024, 3, 1, 10, 5), "text", "想去吃", None),
+        ("p11", 1, ts(2024, 3, 1, 12, 0), "share", "无主题视频", Some("v5")),
+    ];
+    for (id, is_me, t, kind, content, vid) in rows {
+        let vid_sql = match vid {
+            Some(v) => format!("'{}'", v),
+            None => "NULL".to_string(),
+        };
+        sql.push_str(&format!(
+            "INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content, item_id) \
+             VALUES ('{}', 'c_p2', 'u', '阿远', {}, {}, 0, '{}', '{}', {});\n",
+            id, is_me, t, kind, content, vid_sql
+        ));
+    }
+    // 补足历史高频消息以触发渐淡提醒
+    for i in 0..25 {
+        sql.push_str(&format!(
+            "INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) \
+             VALUES ('hf{}', 'c_p2', 'u', '阿远', {}, {}, 0, 'text', '历史聊天{}');\n",
+            i,
+            i % 2,
+            ts(2024, 4, 1 + (i % 20) as u32, 12, i as u32),
+            i
+        ));
+    }
+    conn.execute_batch(&sql).unwrap();
+    drop(conn);
+
+    // 1. 互动分析 IPC（视频共鸣 + 关系生命周期 + 本地火花）
+    let analytics = memory::get_interaction_analytics_impl(
+        &state,
+        None,
+        Some(vec!["c_p2".into()]),
+        None,
+        None,
+        Some("week".into()),
+    )
+    .unwrap();
+    let analytics_json = serde_json::to_value(&analytics).unwrap();
+    assert_eq!(analytics_json["videoResonance"]["totalShares"], 5);
+    assert!(analytics_json["videoResonance"]["resonanceIndex"].as_f64().is_some());
+    assert!(analytics.video_resonance.badges.iter().any(|b| b.label == "搞笑搭子"));
+    assert_eq!(analytics.spark.streak_ranking[0].longest_mutual_streak, 2); // 02-29 和 03-01 双方发言
+    assert_eq!(analytics.spark.streak_ranking[0].late_night_nights, 1); // 02-28 23:55 + 02-29 00:05 计同一夜
+
+    // 2. 点击生命周期某周拉取原话
+    let first_pt = &analytics.lifecycle.points[0];
+    let period_msgs = memory::get_period_messages_impl(
+        &state,
+        first_pt.start_ts,
+        first_pt.end_ts,
+        Some(vec!["c_p2".into()]),
+        Some(50),
+    )
+    .unwrap();
+    assert!(!period_msgs.is_empty());
+
+    // 3. 那年今日与渐淡提醒（非闰年 2025-02-28 命中 2024-02-29 闰日与渐淡对象）
+    let daily = memory::get_daily_memory_cards_impl(
+        &state,
+        None,
+        Some("2025-02-28".into()),
+        Some(30),
+    )
+    .unwrap();
+    assert_eq!(daily.on_this_day.len(), 1);
+    assert!(daily.on_this_day[0].is_leap_day);
+    assert_eq!(daily.fading_contacts.len(), 1);
+
+    // 4. 每日通知：默认关闭 -> 不推；开启后推一次且隐藏正文/姓名 -> 同日二次不推 -> take 返回一次
+    assert!(memory::check_daily_memory_notification_impl(&state, Some("2025-02-28"))
+        .unwrap()
+        .is_none());
+
+    let mut cfg_dto = setup::get_config_impl(&state).unwrap();
+    cfg_dto.notifications = Some(NotificationConfigDto {
+        daily_memory_enabled: true,
+        fading_days: 30,
+    });
+    setup::save_config_impl(&state, cfg_dto).unwrap();
+
+    let payload = memory::check_daily_memory_notification_impl(&state, Some("2025-02-28"))
+        .unwrap()
+        .expect("enabled notification should fire once");
+    assert!(!payload.body.contains("私密正文"));
+    assert!(!payload.body.contains("阿远"));
+    assert!(memory::check_daily_memory_notification_impl(&state, Some("2025-02-28"))
+        .unwrap()
+        .is_none());
+    assert!(memory::take_pending_daily_reminder_impl(&state).is_some());
+    assert!(memory::take_pending_daily_reminder_impl(&state).is_none());
 }
 
 #[cfg(feature = "desktop")]

@@ -477,4 +477,53 @@ describe('页面交互与错误恢复', () => {
     expect(app.profileDraft).toBe('小满草稿')
     expect(app.profileManualDraft).toBe('小满备注')
   })
+  it('Phase 2 本地互动分析、空范围处理、那年今日与每日提醒设置保存', async () => {
+    // 1. 显式空数组返回空互动分析与空记忆卡
+    const emptyAnalytics = await bridge.getInteractionAnalytics(2025, { convIds: [] })
+    expect(emptyAnalytics.videoResonance.totalShares).toBe(0)
+    expect(emptyAnalytics.videoResonance.resonanceIndex).toBeNull()
+    expect(emptyAnalytics.lifecycle.sufficientHistory).toBe(false)
+    expect(emptyAnalytics.spark.streakRanking).toHaveLength(0)
+
+    const emptyCards = await bridge.getDailyMemoryCards({ convIds: [] })
+    expect(emptyCards.onThisDay).toHaveLength(0)
+    expect(emptyCards.fadingContacts).toHaveLength(0)
+
+    // 2. 全员与单人互动分析包含明确口径说明、标签依据与原话查询
+    const full = await bridge.getInteractionAnalytics(2026, { granularity: 'week' })
+    expect(full.videoResonance.caveatNote).toContain('无法证明认同')
+    expect(full.spark.localMethodologyNote).toContain('官方火花标识无关')
+    expect(full.lifecycle.points.length).toBeGreaterThan(0)
+
+    const cards = await bridge.getDailyMemoryCards({ referenceDate: '2026-02-28', fadingDays: 30 })
+    expect(cards.onThisDay.length).toBeGreaterThan(0)
+    expect(cards.fadingContacts.length).toBeGreaterThan(0)
+    const periodMsgs = await bridge.getPeriodMessages(
+      cards.onThisDay[0]!.startTs,
+      cards.onThisDay[0]!.endTs,
+      { convIds: [cards.onThisDay[0]!.convId] },
+    )
+    expect(periodMsgs.length).toBeGreaterThan(0)
+
+    // 3. SetupView 可切换每日托盘提醒并保存渐淡天数阈值
+    const cfg = await bridge.getConfig()
+    cfg.notifications = { dailyMemoryEnabled: false, fadingDays: 30 }
+    vi.spyOn(bridge, 'getConfig').mockResolvedValue(cfg)
+    const save = vi.spyOn(bridge, 'saveConfig').mockResolvedValue()
+    const wrapper = mount(SetupView)
+    await flushPromises()
+    const switches = wrapper.findAll('[role=switch]')
+    expect(switches).toHaveLength(3)
+    await switches[2]!.setValue(true)
+    await flushPromises()
+    await wrapper.get('input[aria-label="渐淡提醒天数阈值"]').setValue('45')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0]![0].notifications).toEqual({
+      dailyMemoryEnabled: true,
+      fadingDays: 45,
+    })
+    wrapper.unmount()
+  })
 })

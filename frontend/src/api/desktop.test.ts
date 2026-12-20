@@ -191,6 +191,21 @@ describe('请求参数和 Channel', () => {
       ['delete_contact_group', { id: 'g1' }],
     ])
   })
+  it('Phase 2 互动分析、区间原话与每日记忆提醒透传约定参数名', async () => {
+    await bridge.getInteractionAnalytics(2025, { convIds: ['c_a'], granularity: 'month' })
+    await bridge.getPeriodMessages(1000, 2000, { convIds: ['c_a'], limit: 40 })
+    await bridge.getDailyMemoryCards({ convIds: ['c_a'], referenceDate: '2025-02-28', fadingDays: 45 })
+    await bridge.takePendingDailyReminder()
+    expect(calls.mock.calls).toEqual([
+      ['get_interaction_analytics', { year: 2025, convIds: ['c_a'], granularity: 'month' }],
+      ['get_period_messages', { startTs: 1000, endTs: 2000, convIds: ['c_a'], limit: 40 }],
+      [
+        'get_daily_memory_cards',
+        { convIds: ['c_a'], referenceDate: '2025-02-28', fadingDays: 45 },
+      ],
+      ['take_pending_daily_reminder', {}],
+    ])
+  })
 })
 
 it('临时输入的密钥保留在同一服务，更换接口时立即清空', async () => {

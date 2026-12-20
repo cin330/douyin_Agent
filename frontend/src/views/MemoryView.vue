@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import {
   CalendarDays,
   ChevronDown,
@@ -19,17 +19,19 @@ import {
   SlidersHorizontal,
 } from '@lucide/vue'
 import { useApp, fmt, failure, formatReplyDuration } from '../stores/app'
+import { bridge, onDailyMemoryOpen, type AvailableContact, type ContactGroup, type Rank, type ScopeMode } from '../api/bridge'
 import Heatmap from '../components/Heatmap.vue'
 import Avatar from '../components/Avatar.vue'
 import Overlay from '../components/Overlay.vue'
-import type { AvailableContact, ContactGroup, Rank, ScopeMode } from '../api/bridge'
 const Trend = defineAsyncComponent(() => import('../components/Trend.vue'))
+const InteractionInsights = defineAsyncComponent(() => import('../components/InteractionInsights.vue'))
 const Profile = defineAsyncComponent(() => import('../components/Profile.vue'))
 const Report = defineAsyncComponent(() => import('../components/Report.vue'))
 const app = useApp()
 const tabs = [
   ['聊天概览', '查看消息趋势和活跃时段'],
   ['羁绊', '对比与不同联系人的互动'],
+  ['互动分析', '视频共鸣、关系生命周期、本地火花与那年今日'],
   ['同频', '查看分享视频的主题和作者'],
   ['表达方式', '查看常用词和表情'],
   ['心象', '生成和编辑个人画像'],
@@ -40,14 +42,47 @@ const tab = ref(0),
 const stats = computed(() => app.stats)
 const info = computed(() => app.overview)
 
-// 统计就绪后才懒加载圈子列表，保持首屏只读降级边界
+// 统计就绪后才懒加载圈子列表并监听每日记忆托盘提醒，保持首屏只读降级边界
+let unlistenDaily: (() => void) | undefined
+let dailyHooked = false
+let unmounted = false
 watch(
   () => stats.value?.totals.messages,
   (n) => {
-    if (n) void app.loadContactGroups()
+    if (!n) return
+    void app.loadContactGroups()
+    if (!dailyHooked) {
+      dailyHooked = true
+      void onDailyMemoryOpen((payload) => {
+        app.pendingReminderTarget = payload
+        tab.value = 2
+      }).then((fn) => {
+        if (unmounted) fn()
+        else unlistenDaily = fn
+      })
+      void bridge
+        .takePendingDailyReminder()
+        .then((pending) => {
+          if (!unmounted && pending) {
+            app.pendingReminderTarget = pending
+            tab.value = 2
+          }
+        })
+        .catch(() => {})
+    }
   },
   { immediate: true },
 )
+watch(
+  () => app.pendingReminderTarget,
+  (target) => {
+    if (target) tab.value = 2
+  },
+)
+onUnmounted(() => {
+  unmounted = true
+  unlistenDaily?.()
+})
 
 const available = computed(() => app.availableContacts)
 const duplicateNames = computed(() => {
@@ -550,7 +585,8 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <p v-if="!contacts.length">暂无联系人统计。</p>
       </section>
     </template>
-    <div v-else-if="tab === 2" class="two">
+    <InteractionInsights v-else-if="tab === 2" />
+    <div v-else-if="tab === 3" class="two">
       <section class="panel">
         <div class="between">
           <h2>视频分享主题</h2>
@@ -578,7 +614,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <p v-if="!stats.authors.length">暂无作者数据。</p>
       </section>
     </div>
-    <div v-else-if="tab === 3" class="two">
+    <div v-else-if="tab === 4" class="two">
       <section class="panel" v-for="(list, i) in [stats.words, stats.emoji]" :key="i">
         <h2>{{ i ? '常用表情' : '高频词' }}</h2>
         <div class="chips">
@@ -589,7 +625,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <p v-if="!list.length">这个时间范围还没有相关记录。</p>
       </section>
     </div>
-    <Profile v-else-if="tab === 4" />
+    <Profile v-else-if="tab === 5" />
     <Report v-else />
   </template>
 

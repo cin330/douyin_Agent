@@ -26,6 +26,27 @@ const savedKey = ref(false)
 const confirmRemoval = ref(false)
 const savedGroups = ref(false)
 const removingKey = computed(() => savedKey.value && !cfg.value?.llm.hasKey && !cfg.value?.llm.apiKey)
+const dailyMemoryEnabled = computed({
+  get: () => !!cfg.value?.notifications?.dailyMemoryEnabled,
+  set: (v: boolean) => {
+    if (!cfg.value) return
+    cfg.value.notifications = {
+      dailyMemoryEnabled: v,
+      fadingDays: cfg.value.notifications?.fadingDays ?? 30,
+    }
+  },
+})
+const fadingDays = computed({
+  get: () => cfg.value?.notifications?.fadingDays ?? 30,
+  set: (v: number) => {
+    if (!cfg.value) return
+    const clamped = Math.min(365, Math.max(7, Math.round(Number(v) || 30)))
+    cfg.value.notifications = {
+      dailyMemoryEnabled: !!cfg.value.notifications?.dailyMemoryEnabled,
+      fadingDays: clamped,
+    }
+  },
+})
 function remember(value: AppConfig) {
   savedUrl.value = normalizeBaseUrl(value.llm.baseUrl)
   savedKey.value = !!value.llm.hasKey
@@ -226,6 +247,25 @@ function toggleStoredKey() {
           ><div>包含群聊<small>将群聊内容用于检索和心象。</small></div>
           <input type="checkbox" role="switch" v-model="cfg.privacy.includeGroups"
         /></label>
+        <label class="between"
+          ><div>
+            每日记忆托盘提醒<small
+              >每天巡检「那年今日」与长期未联系好友；系统通知隐藏聊天正文与姓名，同一天不重复推送。</small
+            >
+          </div>
+          <input type="checkbox" role="switch" v-model="dailyMemoryEnabled"
+        /></label>
+        <label v-if="dailyMemoryEnabled" class="between">
+          <div>渐淡提醒阈值（天）<small>历史高频好友连续超过该天数未联系时提醒（7–365 天）。</small></div>
+          <input
+            type="number"
+            min="7"
+            max="365"
+            v-model.number="fadingDays"
+            class="days-input"
+            aria-label="渐淡提醒天数阈值"
+          />
+        </label>
       </section>
     </fieldset>
   </form>

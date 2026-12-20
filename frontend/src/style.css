@@ -1500,3 +1500,86 @@ iframe {
 .pre-line {
   white-space: pre-line;
 }
+.days-input {
+  width: 96px;
+  text-align: right;
+}
+.memory-cards {
+  display: grid;
+  gap: 10px;
+}
+.memory-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 6px;
+  padding: 12px 14px;
+  white-space: normal;
+  background: var(--page);
+}
+.card-preview {
+  font-size: 13px;
+  margin: 0;
+  color: var(--text);
+}
+.tag-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--selected);
+  color: var(--accent);
+  margin-right: 4px;
+}
+.tag-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--page);
+  color: var(--ink);
+}
+.badge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--side);
+}
+.table-scroll {
+  overflow-x: auto;
+}
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.data-table th,
+.data-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.data-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.lifecycle-chart {
+  min-height: 260px;
+}
+.spark-list {
+  display: grid;
+  gap: 8px;
+}
+.spark-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--page);
+}
+.block {
+  display: block;
+}
