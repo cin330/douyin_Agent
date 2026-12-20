@@ -67,7 +67,10 @@ describe('桌面 IPC 隔离与概览', () => {
       expect(wrapper.text()).not.toContain('演示数据')
       await wrapper.get('.load-history').trigger('click')
       await flushPromises()
-      expect(calls).toHaveBeenLastCalledWith('list_sessions', {})
+      const afterClickDataCalls = calls.mock.calls.filter(
+        ([name]) => !String(name).startsWith('plugin:'),
+      )
+      expect(afterClickDataCalls.at(-1)).toEqual(['list_sessions', {}])
       expect(wrapper.text()).toContain('虚构历史')
     } finally {
       wrapper.unmount()

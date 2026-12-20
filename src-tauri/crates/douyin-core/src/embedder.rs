@@ -1549,6 +1549,7 @@ impl CandleEmbedder {
         Self {
             model_id: format!("local:{}", name),
             cfg,
+            network: crate::config::NetworkConfig::default(),
             model_dir: model_dir.into(),
             engine: Mutex::new(None),
             last_used: Mutex::new(None),
