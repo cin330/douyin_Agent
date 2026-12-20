@@ -565,6 +565,7 @@ canvas {
   margin-top: 6px;
 }
 .subpanel {
+  min-width: 0;
   padding: 16px 18px;
   border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--muted) 20%, transparent);
@@ -582,6 +583,7 @@ canvas {
 }
 .profile-excerpt {
   white-space: pre-line;
+  overflow-wrap: anywhere;
   font-size: 13.5px;
   line-height: 1.7;
   padding: 12px 14px;
@@ -610,7 +612,9 @@ canvas {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
   min-width: 0;
+  white-space: normal;
 }
 .anchor-main strong {
   font-size: 13.5px;
@@ -627,6 +631,9 @@ canvas {
   border-radius: 999px;
   background: var(--selected);
   color: var(--accent);
+}
+.anchor-main small {
+  overflow-wrap: anywhere;
 }
 .anchor-cta {
   font-size: 12.5px;
