@@ -1317,6 +1317,158 @@ async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses
 }
 
 #[tokio::test]
+async fn phase3_memory_is_masked_in_outbound_requests_and_restored_only_locally() {
+    use douyin_core::memories::{list_user_facts, save_user_fact};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(SseResponder)
+        .mount(&server)
+        .await;
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".into();
+    cfg.llm.model = "fake-chat".into();
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    paths.ensure().unwrap();
+    let conn = db::connect(&paths).unwrap();
+    let fact = "紧急电话 13800138000，备用邮箱 demo@example.invalid";
+    save_user_fact(&conn, None, None, fact, None, true).unwrap();
+    let ids: Vec<_> = (0..5).map(|n| format!("private-conv-{n}")).collect();
+    for (n, id) in ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO conversations(id, name, type) VALUES (?1, ?2, 'private')",
+            rusqlite::params![id, format!("测试朋友{n}")],
+        )
+        .unwrap();
+    }
+    save_user_fact(
+        &conn,
+        None,
+        Some(&ids[0]),
+        "专属微信号：demo_wx01",
+        None,
+        true,
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO memory_items(id, conv_id, category, summary, quote_msg_id, ts) VALUES
+         ('a', 'private-conv-0', 'plan', '集合地点 https://example.invalid/place', 'ma', 10),
+         ('b', 'private-conv-other', 'plan', '范围外待办', 'mb', 11);",
+    )
+    .unwrap();
+    fs::write(paths.profile(), "档案邮箱 profile@example.invalid").unwrap();
+    db::set_meta(&conn, "stats_card", "统计链接 https://example.invalid/stats").unwrap();
+    drop(conn);
+
+    // 用真实的 HTTP 请求体检查外发边界，避免仅验证某个中间拼接步骤。
+    let single = Some(vec![ids[0].clone()]);
+    for (masking, contacts, reply_in_style) in [
+        (true, None, false),
+        (true, single.clone(), false),
+        (true, Some(ids), false),
+        (true, single, true),
+        (false, None, false),
+    ] {
+        cfg.privacy.masking = masking;
+        let focused = contacts.is_some();
+        let answer = ask_stream(
+            &paths,
+            Some(&cfg),
+            AskParams {
+                question: "帮我看看今天的安排".into(),
+                contacts,
+                reply_in_style,
+                ..Default::default()
+            },
+            Some(Arc::new(FakeEmbedder::new())),
+            Some(Arc::new(LlmClient::new(cfg.llm.clone()))),
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        let payload = body.to_string();
+        if masking {
+            assert!(!payload.contains("13800138000"), "全局事实中的电话外泄");
+            assert!(!payload.contains("example.invalid"), "邮箱或链接外泄");
+            assert!(!payload.contains("demo_wx01"));
+            assert!(payload.contains("紧急电话 [手机号1]，备用邮箱 [邮箱"));
+            assert!(payload.contains("集合地点 [链接"));
+            assert!(answer.contains("13800138000"), "流式占位符应在本地还原");
+            if !reply_in_style {
+                assert!(payload.contains("档案邮箱 [邮箱"));
+                assert!(payload.contains("统计链接 [链接"));
+            }
+        } else {
+            assert!(payload.contains(fact));
+            assert!(payload.contains("https://example.invalid/place"));
+        }
+        assert!(!payload.contains("private-conv-"), "不应拼入内部会话 ID");
+        assert_eq!(payload.contains("专属微信号"), focused);
+        assert_eq!(payload.contains("范围外待办"), !focused);
+    }
+    let conn = db::connect(&paths).unwrap();
+    assert!(list_user_facts(&conn, None, true)
+        .unwrap()
+        .iter()
+        .any(|f| f.content == fact));
+}
+
+#[tokio::test]
+async fn phase3_extraction_masks_message_before_sending_and_restores_saved_summary() {
+    use douyin_core::memories::{extract_memory_items_with_router, list_memory_items};
+
+    let server = MockServer::start().await;
+    let content = json!({
+        "items": [{"tag": "M1", "category": "plan", "summary": "联系 [邮箱1]"}]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"role": "assistant", "content": content.to_string()}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".into();
+    cfg.llm.model = "fake-chat".into();
+    let router = LlmRouter::single(Arc::new(LlmClient::new(cfg.llm)), None);
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    paths.ensure().unwrap();
+    let conn = db::connect(&paths).unwrap();
+    conn.execute_batch(
+        "INSERT INTO conversations(id, name, type) VALUES ('private-id', '测试朋友', 'private');
+         INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content)
+         VALUES ('msg', 'private-id', 'sender', '测试朋友', 0, 10, 0, 'text',
+                 '请在周五联系 demo@example.invalid，详情 https://example.invalid/place');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let inserted = extract_memory_items_with_router(&paths, &router, true, false, 10)
+        .await
+        .unwrap();
+    assert_eq!(inserted, 1);
+    let requests = server.received_requests().await.unwrap();
+    let payload = std::str::from_utf8(&requests[0].body).unwrap();
+    assert!(payload.contains("[M1] 请在周五联系 [邮箱1]，详情 [链接1]"));
+    assert!(!payload.contains("example.invalid"));
+    assert!(!payload.contains("private-id"));
+    let conn = db::connect(&paths).unwrap();
+    let items = list_memory_items(&conn, None, None, None, false, 10).unwrap();
+    assert_eq!(items[0].summary, "联系 demo@example.invalid");
+}
+
+#[tokio::test]
 async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
     use chrono::{Local, TimeZone};
     use douyin_core::memories::{

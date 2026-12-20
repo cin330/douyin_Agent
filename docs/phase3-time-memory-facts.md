@@ -32,6 +32,14 @@ Phase 3 围绕「让记忆保留时间感与可追溯出处」完成了四项核
    - 流式事件：`src-tauri/crates/douyin-core/src/agent.rs` 新增 `StreamEvent::MemorySuggestion`，仅在普通问答中检测用户主动补充的背景事实（不干扰 `style_reply`），**绝不未经确认自动落库**。
    - 上下文注入规则：`active_user_facts_for_prompt` 与 `open_memory_items_for_prompt` 仅注入已确认且 `enabled = 1` 的事实卡片与 `status = 'open'` 的待办清单；未确认、停用或删除的事实以及 `done / dismissed` 条目不会进入待办/事实上下文。
 
+### 发送前脱敏与范围隔离
+
+开启「发送前脱敏」后，普通问答会在系统提示词组装完成后统一处理全局和联系人记忆、待办、画像、统计及技能。它们与检索片段、历史对话和本轮问题共用同一套占位符，流式回复在本地还原。原始记忆保留在本机。关闭该设置后，模型会收到未替换的内容。
+
+清单与事实卡片的联系人标签使用展示名，缺少展示名时使用「未命名联系人」，不附加内部会话 ID。普通昵称仍可能出现在模型请求中。选择超过四位联系人时，专属画像和统计仍受数量限制，清单和事实按选择范围查询，保留全局事实，不引入其他联系人的待办。
+
+在 `src-tauri/` 运行 `cargo test --locked -p douyin-core --test integration_tests phase3_`。离线回归测试使用虚构数据和本地模拟模型，检查全员、单人、五人、随手帮回和清单提炼的 HTTP 请求体、开关行为以及本地占位符还原。
+
 ## 2. Tauri IPC 契约清单
 
 实现位置：`src-tauri/src/commands/memory.rs`，注册位置：`src-tauri/src/lib.rs`，前端桥接：`frontend/src/api/bridge.ts`、`frontend/src/api/types.ts`、`frontend/src/api/demo.ts`。
