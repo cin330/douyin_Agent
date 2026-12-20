@@ -189,6 +189,8 @@ export function storyCards(
   const best = spark.streakRanking[0]
   const names = [
     ...(stats.availableContacts ?? stats.contacts).map((c) => c.name),
+    ...(stats.monthlyTopContacts ?? []).map((c) => c.name),
+    ...(stats.mostReciprocalContacts ?? []).map((c) => c.name),
     ...spark.streakRanking.map((c) => c.name),
     ...spark.lateNightRanking.map((c) => c.name),
     stats.busiestDay?.contact ?? '',
@@ -199,18 +201,7 @@ export function storyCards(
     partner ?? '',
   ].filter(Boolean)
 
-  const aliases = new Map<string, string>()
-  const label = (n: string) => {
-    if (!n) return partner !== undefined ? 'TA' : '伙伴'
-    if (!masked) return n
-    if (partner !== undefined) return 'TA'
-    if (!aliases.has(n)) aliases.set(n, '伙伴 ' + String(aliases.size + 1).padStart(2, '0'))
-    return aliases.get(n)!
-  }
-  // 预先按消息榜注册代号，确保「伙伴 01」在全套卡片中指向同一位常聊好友。
-  if (masked && partner === undefined) {
-    stats.contacts.forEach((c) => label(c.name))
-  }
+  const label = contactLabels(stats, masked, partner !== undefined)
 
   const heading = partner === undefined ? '我的年度记忆' : '我和 ' + label(partner) + ' 的年度故事'
 
@@ -226,7 +217,7 @@ export function storyCards(
           .slice(0, 2)
           .map(
             (c) =>
-              `${label(c.name)} ${Math.round((c.messages / Math.max(1, stats.totals.messages)) * 100)}%`,
+              `${label(c.name, c.id)} ${Math.round((c.messages / Math.max(1, stats.totals.messages)) * 100)}%`,
           )
           .join(' · ')
       : `日均 ${Math.max(1, Math.round(stats.totals.messages / Math.max(1, stats.totals.activeDays)))} 条`
@@ -303,7 +294,7 @@ export function storyCards(
         label: partner === undefined && nightPartner ? '最常熬夜搭子' : '黄金活跃时段',
         value:
           partner === undefined && nightPartner && nightPartner.lateNightNights > 0
-            ? `${label(nightPartner.name)} · ${nightPartner.lateNightNights} 夜`
+            ? `${label(nightPartner.name, nightPartner.convId)} · ${nightPartner.lateNightNights} 夜`
             : `${String(Math.max(0, peakHour)).padStart(2, '0')}:00 · 凌晨占 ${Math.round(lateRatio * 100)}%`,
       },
     ],
@@ -435,13 +426,13 @@ export function storyCards(
         streakStartStr && streakEndStr
           ? `${streakStartStr}  至  ${streakEndStr} 每天都有来有回`
           : '这段时间里，每天都有双向回应',
-        `全年与 ${label(best!.name)} 双向互动 ${best!.mutualActiveDays} 天`,
+        `全年与 ${label(best!.name, best!.convId)} 双向互动 ${best!.mutualActiveDays} 天`,
         ...(partner === undefined && spark.streakRanking.length > 1
           ? [
               '火花同行：' +
                 spark.streakRanking
                   .slice(0, 3)
-                  .map((s) => `${label(s.name)} ${s.longestMutualStreak}天`)
+                  .map((s) => `${label(s.name, s.convId)} ${s.longestMutualStreak}天`)
                   .join(' · '),
             ]
           : stageSeq.length
@@ -457,7 +448,9 @@ export function storyCards(
     kicker: '陪伴火花 · 关系轨迹',
     title: sections[4]!,
     value: streak + ' 天',
-    note: streak ? `与 ${label(best!.name)} 最长连续双向聊天` : '细水长流的日常联络，不靠打卡维系',
+    note: streak
+      ? `与 ${label(best!.name, best!.convId)} 最长连续双向聊天`
+      : '细水长流的日常联络，不靠打卡维系',
     curve:
       lifecyclePts.length >= 4
         ? { values: lifecyclePts.map((p) => p.messages), stages: stageSeq }
@@ -503,7 +496,7 @@ export function storyCards(
       : `${stats.totals.activeDays} 个活跃日、${month} 月达到峰值；那些随口聊起的日常，拼成了你的 ${year}。`)
 
   const pickedQuotes = highlights(lines, names).map((l) => ({
-    sender: l.mine ? '我' : label(l.sender),
+    sender: l.mine ? '我' : label(l.sender, l.convId),
     text: masked ? l.safe : l.text,
     mine: l.mine,
   }))
@@ -816,4 +809,132 @@ export function exportCanvas(cards: HTMLCanvasElement[], selection?: number | nu
   const ctx = page.getContext('2d')!
   list.forEach((card, i) => ctx.drawImage(card, 0, i * card.height))
   return page
+}
+
+// 所有导出按会话 ID 共用编号。同名且来源不明确时，不把原话误归给其中一位。
+function contactLabels(stats: StatsData, masked: boolean, pair: boolean) {
+  const byId = new Map<string, string>(),
+    byName = new Map<string, string>()
+  stats.contacts.forEach((c, i) => {
+    const alias = '伙伴 ' + String(i + 1).padStart(2, '0')
+    byId.set(c.id, alias)
+    byName.set(c.name, byName.has(c.name) ? '伙伴' : alias)
+  })
+  return (name: string, id?: string) => {
+    if (!masked) return name || (pair ? 'TA' : '伙伴')
+    if (pair) return 'TA'
+    return (id ? byId.get(id) : undefined) ?? byName.get(name) ?? '伙伴'
+  }
+}
+
+export function companions(stats: StatsData, masked: boolean, pair: boolean) {
+  const alias = contactLabels(stats, masked, pair)
+  return {
+    months: (stats.monthlyTopContacts ?? []).map((m) => ({
+      month: Number(m.month.split('-')[1]),
+      name: alias(m.name, m.convId),
+      messages: m.messages,
+      percent: Math.round(100 * m.share),
+      streak: m.streak,
+    })),
+    friends: (stats.mostReciprocalContacts ?? []).slice(0, 5).map((m) => ({
+      name: alias(m.name, m.convId),
+      percent: Math.round(100 * m.reciprocityScore),
+      days: m.activeDays,
+    })),
+  }
+}
+
+export function chapterFile(i: number) {
+  return String(i + 1).padStart(2, '0') + '-' + sections[i] + '.png'
+}
+
+export function pngBlob(canvas: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(Error('无法生成图片'))), 'image/png'),
+  )
+}
+
+// 保留原卡片全部内容。空余格以封面、接力轴、互动榜和统计摘要补齐。
+export function collage(
+  tiles: HTMLCanvasElement[],
+  cards: StoryCard[],
+  stats: StatsData,
+  pair: boolean,
+  side: 2 | 3,
+  portrait: boolean,
+) {
+  if (!tiles.length || tiles.length > side * side) throw Error('请勾选 1 至 ' + side * side + ' 张卡片')
+  const w = 1080,
+    h = portrait ? 1440 : 1080,
+    canvas = document.createElement('canvas')
+  canvas.width = w * side
+  canvas.height = h * side
+  const ctx = canvas.getContext('2d')!
+  const { months, friends } = companions(stats, true, pair)
+  const info = [
+    ['年度拾光', String(cards[0].year), cards[0].heading],
+    [
+      '每月陪伴接力',
+      ...months.map((m) => m.month + ' 月     ' + m.name + '     ' + m.percent + '%'),
+      ...(!months.length ? ['暂无私聊数据'] : []),
+    ],
+    [
+      '有来有往',
+      ...friends.map((m) => m.name + '     ' + m.percent + '%     ' + m.days + ' 天'),
+      ...(!friends.length ? ['暂无满 50 条的双向私聊'] : []),
+    ],
+    ['活跃日', stats.totals.activeDays + ' 天'],
+    ['视频分享', stats.totals.shares + ' 次'],
+    ['照片', stats.totals.images + ' 张'],
+    ['语音', stats.totals.voice + ' 条'],
+    ['表情', stats.totals.emoji + ' 次'],
+  ]
+  const slots = side * side
+  const offset = tiles.length < slots ? 1 : 0
+  for (let n = 0; n < slots; n++) {
+    ctx.save()
+    ctx.translate((n % side) * w, Math.floor(n / side) * h)
+    const idx = n - offset,
+      tile = tiles[idx]
+    const [bg, accent, ink] = palettes.light[n % 6]!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = tile ? bg : n % 2 ? accent : ink
+    ctx.beginPath()
+    ctx.roundRect(10, 10, w - 20, h - 20, 52)
+    ctx.fill()
+    ctx.clip()
+    if (tile) {
+      const pad = (h - 880) / 2
+      ctx.drawImage(tile, 0, pad)
+      if (portrait) {
+        ctx.fillStyle = accent
+        ctx.font = '700 60px "Microsoft YaHei"'
+        ctx.fillText(cards[idx].title, 68, 160)
+        ctx.font = '500 38px "Microsoft YaHei"'
+        ctx.fillText(cards[idx].kicker, 68, h - 125)
+      }
+    } else {
+      const [title, ...lines] = info[n === 0 ? 0 : n - tiles.length]
+      ctx.fillStyle = '#ffffff20'
+      ctx.beginPath()
+      ctx.arc(w - 58, h * 0.18, 334, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#fff'
+      ctx.font = '600 36px "Microsoft YaHei"'
+      ctx.fillText('栖语    /    拾光', 75, 116)
+      ctx.font = '700 78px "Microsoft YaHei"'
+      ctx.fillText(title, 72, 250)
+      const gap = Math.min(158, (h - 392) / Math.max(lines.length, 1))
+      lines.forEach((line, i) => {
+        ctx.font =
+          (lines.length <= 2 && i === 0 ? '800 148px' : lines.length > 6 ? '500 39px' : '600 56px') +
+          ' "Microsoft YaHei"'
+        ctx.fillText(line, 78, (lines.length <= 2 ? h * 0.55 : 360) + i * gap, 920)
+      })
+    }
+    ctx.restore()
+  }
+  return canvas
 }

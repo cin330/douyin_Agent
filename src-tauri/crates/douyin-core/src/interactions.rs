@@ -299,6 +299,7 @@ pub struct InteractionAnalyticsReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnThisDayCard {
+    pub msg_id: String,
     pub id: String,
     pub year: i32,
     pub years_ago: i32,
@@ -425,7 +426,7 @@ fn load_filtered_messages(conn: &Connection, filter: &StatsFilter) -> Result<Vec
          LEFT JOIN shared_videos v ON v.item_id = m.item_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, filter)?;
     sql.push_str(" ORDER BY m.conv_id, m.ts, m.id");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -1241,6 +1242,7 @@ pub fn period_messages(
         return Ok(Vec::new());
     }
     let scoped = StatsFilter {
+        excluded_conv_ids: filter.excluded_conv_ids.clone(),
         year: None,
         since: Some(start_ts),
         until: Some(end_ts),
@@ -1248,11 +1250,11 @@ pub fn period_messages(
         include_groups: filter.include_groups,
     };
     let mut sql = String::from(
-        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id
+        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id, m.id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, &scoped);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, &scoped)?;
     sql.push_str(" ORDER BY m.ts DESC, m.id DESC LIMIT ?");
     args.push(SqlValue::Integer(limit.clamp(1, 200) as i64));
 
@@ -1265,12 +1267,13 @@ pub fn period_messages(
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (ts, is_me_int, sender_name, conv_name, content, conv_id) = row?;
+        let (ts, is_me_int, sender_name, conv_name, content, conv_id, msg_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -1282,6 +1285,7 @@ pub fn period_messages(
         };
         let platform = platform_from_conv_id(&conv_id);
         out.push(SlotMessage {
+            msg_id,
             sender,
             time: dt.format("%Y-%m-%d %H:%M").to_string(),
             text: content,
@@ -1328,6 +1332,7 @@ pub fn get_daily_memory_cards(
     }
 
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year: None,
         since: None,
         until: None,
@@ -1335,11 +1340,11 @@ pub fn get_daily_memory_cards(
         include_groups,
     };
     let mut sql = String::from(
-        "SELECT m.conv_id, c.name, m.ts, m.content
+        "SELECT m.conv_id, c.name, m.ts, m.content, m.id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, &filter)?;
     sql.push_str(" ORDER BY m.ts ASC, m.id ASC");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -1349,6 +1354,7 @@ pub fn get_daily_memory_cards(
             r.get::<_, String>(1)?,
             r.get::<_, i64>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
         ))
     })?;
 
@@ -1356,6 +1362,7 @@ pub fn get_daily_memory_cards(
         ref_date.month() == 2 && ref_date.day() == 28 && !is_leap_year(ref_date.year());
 
     struct OtdAcc {
+        msg_id: String,
         year: i32,
         month: u32,
         day: u32,
@@ -1378,7 +1385,7 @@ pub fn get_daily_memory_cards(
     let mut fade_map: HashMap<String, FadeAcc> = HashMap::new();
 
     for row in rows {
-        let (conv_id, contact_name, ts, content) = row?;
+        let (conv_id, contact_name, ts, content, msg_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -1417,6 +1424,7 @@ pub fn get_daily_memory_cards(
                     start_ts: ts,
                     end_ts: ts,
                     preview: String::new(),
+                    msg_id: msg_id.clone(),
                 });
                 entry.count += 1;
                 if ts < entry.start_ts {
@@ -1426,6 +1434,7 @@ pub fn get_daily_memory_cards(
                     entry.end_ts = ts;
                 }
                 if entry.preview.is_empty() && !trimmed.is_empty() {
+                    entry.msg_id = msg_id;
                     entry.preview = take_chars(trimmed.lines().next().unwrap_or(trimmed), 42);
                 }
             }
@@ -1449,6 +1458,7 @@ pub fn get_daily_memory_cards(
                 start_ts: a.start_ts,
                 end_ts: a.end_ts,
                 preview: a.preview,
+                msg_id: a.msg_id,
             }
         })
         .collect();

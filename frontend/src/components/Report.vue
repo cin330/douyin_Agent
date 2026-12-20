@@ -1,35 +1,21 @@
 <script setup lang="ts">
-import { ref, watch, computed, onMounted } from 'vue'
+import { ref, watch, computed } from 'vue'
 import AnnualStory from './AnnualStory.vue'
-import { Download, FolderOpen, RotateCcw } from '@lucide/vue'
-import { bridge, demo, type StoryExportDir } from '../api/bridge'
+import { Download } from '@lucide/vue'
+import StoryExport from './StoryExport.vue'
+import { bridge, demo, storyFiles } from '../api/bridge'
 import { failure, useApp } from '../stores/app'
 const app = useApp()
-const legacy = ref(false)
+const legacy = ref(false),
+  confirming = ref(false),
+  exportError = ref('')
+watch(confirming, () => {
+  exportError.value = ''
+})
 const year = computed(() => app.year ?? app.overview?.years[0])
 const html = ref(''),
   error = ref(''),
-  busy = ref(false),
-  exportDir = ref<StoryExportDir>()
-
-const displayExportDir = computed(() =>
-  demo
-    ? '浏览器默认下载目录'
-    : (exportDir.value?.customDir ?? exportDir.value?.effectiveDir ?? '本机默认报告目录'),
-)
-
-async function refreshExportDir() {
-  try {
-    exportDir.value = await bridge.getStoryExportDir()
-  } catch {
-    // 兼容未提供命令的测试桩
-  }
-}
-
-onMounted(() => {
-  void refreshExportDir()
-})
-
+  busy = ref(false)
 watch(
   [year, legacy],
   async ([y, visible], _, onCleanup) => {
@@ -43,7 +29,6 @@ watch(
       return
     }
     if (!visible) return
-    void refreshExportDir()
     try {
       const result = await bridge.getReport(y)
       if (!stale) html.value = result
@@ -53,44 +38,22 @@ watch(
   },
   { immediate: true },
 )
-
-async function pickExportDir() {
-  if (demo) return
-  try {
-    const picked = await bridge.chooseDirectory('选择拾光导出位置')
-    if (!picked) return
-    exportDir.value = await bridge.setStoryExportDir(picked)
-    app.toast('拾光导出位置已设置为：' + exportDir.value.effectiveDir)
-  } catch (e) {
-    app.toast(failure(e))
-  }
-}
-
-async function resetExportDir() {
-  if (demo) return
-  try {
-    exportDir.value = await bridge.setStoryExportDir(null)
-    app.toast('已恢复默认拾光导出位置')
-  } catch (e) {
-    app.toast(failure(e))
-  }
-}
-
 async function save() {
   if (year.value == null || busy.value) return
   const selected = year.value
+  exportError.value = ''
   busy.value = true
   try {
-    const saved = await bridge.exportReport(selected, exportDir.value?.customDir ?? undefined)
-    app.toast(
-      demo
-        ? '已开始下载拾光演示报告'
-        : saved
-          ? '拾光 · ' + selected + ' 已导出至：' + saved
-          : '拾光 · ' + selected + ' 已导出到本机报告目录。',
-    )
+    const saved = demo
+      ? await storyFiles.save(
+          '拾光-' + selected + '-演示.html',
+          new Blob([html.value], { type: 'text/html' }),
+        )
+      : await bridge.exportReport(selected)
+    confirming.value = false
+    app.toast('已导出到 ' + saved)
   } catch (e) {
-    app.toast(failure(e))
+    exportError.value = failure(e)
   } finally {
     busy.value = false
   }
@@ -104,24 +67,20 @@ async function save() {
   <section v-if="legacy || year == null" class="panel stack">
     <div class="between wrap">
       <h2>{{ year != null ? '拾光 · ' + year : '拾光' }}</h2>
-      <div class="row wrap">
-        <button v-if="!demo" type="button" class="quiet" @click="pickExportDir">
-          <FolderOpen />自定义导出位置
-        </button>
-        <button
-          v-if="!demo && exportDir?.customDir"
-          type="button"
-          class="quiet"
-          @click="resetExportDir"
-        >
-          <RotateCcw />恢复默认
-        </button>
-        <button class="primary" :disabled="year == null || !html || busy" @click="save">
-          <Download />导出离线 HTML
-        </button>
-      </div>
+      <button class="primary" :disabled="year == null || !html || busy" @click="confirming = true">
+        <Download />导出离线 HTML
+      </button>
     </div>
-    <small v-if="!demo">当前导出位置：{{ displayExportDir }}</small>
+    <StoryExport
+      v-if="confirming"
+      html
+      :count="1"
+      :busy="busy"
+      :error="exportError"
+      @close="confirming = false"
+      @directory-changed="exportError = ''"
+      @confirm="save"
+    />
     <iframe
       v-if="html"
       sandbox=""

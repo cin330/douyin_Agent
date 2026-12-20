@@ -222,10 +222,109 @@ pub struct StatsReport {
     /// 双方均分享过的相同视频（仅桌面端使用，跳过序列化以保持 Python 对拍一致）。
     #[serde(skip)]
     pub common_shares: Vec<CommonShareStat>,
+    #[serde(skip)]
+    pub monthly_top_contacts: Vec<MonthlyLeader>,
+    #[serde(skip)]
+    pub most_reciprocal_contacts: Vec<ReciprocalContact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyLeader {
+    pub month: String,
+    pub conv_id: String,
+    pub name: String,
+    pub messages: i64,
+    pub share: f64,
+    pub streak: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReciprocalContact {
+    pub conv_id: String,
+    pub name: String,
+    pub messages: i64,
+    pub active_days: i64,
+    pub reciprocity_score: f64,
+}
+
+type MonthlyCounts = BTreeMap<i32, BTreeMap<String, i64>>;
+
+fn monthly_top_contacts(contacts: &[ContactStat], counts: MonthlyCounts) -> Vec<MonthlyLeader> {
+    let names: HashMap<_, _> = contacts.iter().map(|c| (&c.conv_id, &c.name)).collect();
+    let mut result = Vec::new();
+    let mut last = (0, String::new(), 0);
+    for (month, by_id) in counts {
+        // 并列按会话 ID 排序，避免重名串人，跨空白月份重新计数。
+        let Some((id, &messages)) = by_id.iter().min_by_key(|(_, n)| -**n) else {
+            continue;
+        };
+        let streak = if month == last.0 + 1 && id == &last.1 {
+            last.2 + 1
+        } else {
+            1
+        };
+        last = (month, id.clone(), streak);
+        result.push(MonthlyLeader {
+            month: format!(
+                "{:04}-{:02}",
+                month.div_euclid(12),
+                month.rem_euclid(12) + 1
+            ),
+            conv_id: id.clone(),
+            name: names[id].clone(),
+            messages,
+            share: messages as f64 / by_id.values().sum::<i64>() as f64,
+            streak,
+        });
+    }
+    result
+}
+
+fn most_reciprocal_contacts(contacts: &[ContactStat]) -> Vec<ReciprocalContact> {
+    let mut result: Vec<_> = contacts
+        .iter()
+        .filter(|c| !c.is_group && c.messages >= 50 && c.mine > 0 && c.theirs > 0)
+        .map(|c| ReciprocalContact {
+            conv_id: c.conv_id.clone(),
+            name: c.name.clone(),
+            messages: c.messages,
+            active_days: c.active_days,
+            reciprocity_score: 1.0 - (c.mine - c.theirs).abs() as f64 / c.messages as f64,
+        })
+        .collect();
+    result.sort_by(|a, b| {
+        b.reciprocity_score
+            .total_cmp(&a.reciprocity_score)
+            .then_with(|| b.active_days.cmp(&a.active_days))
+            .then_with(|| a.conv_id.cmp(&b.conv_id))
+    });
+    result
+}
+
+/// 仅提供本地摘要，在私密预览中按需加载原图。
+pub fn top_stickers(conn: &Connection, filter: &StatsFilter) -> Result<Vec<String>> {
+    if !crate::db::table_exists(conn, "media_assets")? {
+        return Ok(Vec::new());
+    }
+    let mut sql = format!(
+        "SELECT mm.media_sha256 FROM media_assets a
+         JOIN message_media mm ON mm.media_sha256=a.sha256 JOIN messages m ON m.id=mm.msg_id
+         JOIN conversations c ON c.id=m.conv_id WHERE ({})='sticker'",
+        crate::media::MESSAGE_KIND_SQL
+    );
+    let mut args = Vec::new();
+    append_filter_sql(conn, &mut sql, &mut args, filter)?;
+    sql.push_str(" GROUP BY mm.media_sha256 ORDER BY count(*) DESC, mm.media_sha256 LIMIT 3");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct StatsFilter {
+    pub excluded_conv_ids: Vec<String>,
     pub year: Option<i32>,
     pub since: Option<i64>,
     pub until: Option<i64>,
@@ -263,11 +362,34 @@ struct CommonVideoAcc {
 }
 
 /// 统一构造 `messages JOIN conversations` 的时间、范围与群聊过滤 SQL 条件。
+pub(crate) fn exclude_from_all(
+    conn: &Connection,
+    sql: &mut String,
+    args: &mut Vec<SqlValue>,
+    column: &str,
+    extra: &[String],
+) -> Result<()> {
+    if crate::db::table_exists(conn, "excluded_conversations")? {
+        sql.push_str(&format!(
+            " AND {column} NOT IN (SELECT conv_id FROM excluded_conversations)"
+        ));
+    }
+    if !extra.is_empty() {
+        sql.push_str(&format!(
+            " AND {column} NOT IN ({})",
+            vec!["?"; extra.len()].join(",")
+        ));
+        args.extend(extra.iter().cloned().map(SqlValue::Text));
+    }
+    Ok(())
+}
+
 pub(crate) fn append_filter_sql(
+    conn: &Connection,
     sql: &mut String,
     args: &mut Vec<SqlValue>,
     filter: &StatsFilter,
-) -> (Option<i64>, Option<i64>) {
+) -> Result<(Option<i64>, Option<i64>)> {
     let (since, until) = if let Some(y) = filter.year {
         let (s, u) = year_range(y);
         (Some(s), Some(u))
@@ -301,8 +423,10 @@ pub(crate) fn append_filter_sql(
                 args.push(SqlValue::Text(id.to_string()));
             }
         }
+    } else {
+        exclude_from_all(conn, sql, args, "m.conv_id", &filter.excluded_conv_ids)?;
     }
-    (since, until)
+    Ok((since, until))
 }
 
 fn top_n(map: HashMap<String, i64>, n: usize) -> Vec<(String, i64)> {
@@ -319,7 +443,7 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
          LEFT JOIN shared_videos v ON v.item_id = m.item_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let (since, until) = append_filter_sql(&mut sql, &mut args, filter);
+    let (since, until) = append_filter_sql(conn, &mut sql, &mut args, filter)?;
     sql.push_str(" ORDER BY m.conv_id, m.ts, m.id");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -340,6 +464,7 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
     })?;
 
     let mut totals = StatsTotals::default();
+    let mut leaders = MonthlyCounts::new();
     let mut monthly: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut heatmap = vec![vec![0i64; 24]; 7];
     let mut days_all: HashMap<String, i64> = HashMap::new();
@@ -355,7 +480,19 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
     let mut row_count = 0i64;
 
     for row in rows {
-        let (conv_id, name, conv_type, ts, is_me_int, kind, content, topic, author, item_id, video_title) = row?;
+        let (
+            conv_id,
+            name,
+            conv_type,
+            ts,
+            is_me_int,
+            kind,
+            content,
+            topic,
+            author,
+            item_id,
+            video_title,
+        ) = row?;
         row_count += 1;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
@@ -386,6 +523,13 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
         }
 
         let month_key = dt.format("%Y-%m").to_string();
+        if conv_type != "group" {
+            *leaders
+                .entry(dt.year() * 12 + dt.month0() as i32)
+                .or_default()
+                .entry(conv_id.clone())
+                .or_default() += 1;
+        }
         let m_entry = monthly.entry(month_key).or_insert((0, 0));
         if me {
             m_entry.0 += 1;
@@ -484,7 +628,11 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
                     count_theirs: 0,
                 });
                 if entry.title.is_empty() {
-                    if let Some(vt) = video_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(vt) = video_title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         entry.title = vt.to_string();
                     }
                 }
@@ -591,7 +739,11 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
             }
         })
         .collect();
-    contacts.sort_by(|a, b| b.messages.cmp(&a.messages).then_with(|| a.conv_id.cmp(&b.conv_id)));
+    contacts.sort_by(|a, b| {
+        b.messages
+            .cmp(&a.messages)
+            .then_with(|| a.conv_id.cmp(&b.conv_id))
+    });
 
     totals.active_days = days_all.len() as i64;
     totals.contacts = contacts.len() as i64;
@@ -664,6 +816,8 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
     common_shares.truncate(20);
 
     Ok(StatsReport {
+        monthly_top_contacts: monthly_top_contacts(&contacts, leaders),
+        most_reciprocal_contacts: most_reciprocal_contacts(&contacts),
         range: StatsRange {
             since,
             until,
@@ -698,7 +852,10 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
 }
 
 /// 列出可供筛选的全部会话（遵守 `include_groups` 设置），按消息数降序排列。
-pub fn list_available_contacts(conn: &Connection, include_groups: bool) -> Result<Vec<AvailableContact>> {
+pub fn list_available_contacts(
+    conn: &Connection,
+    include_groups: bool,
+) -> Result<Vec<AvailableContact>> {
     let where_clause = if include_groups {
         ""
     } else {
@@ -822,6 +979,7 @@ pub fn stats_card(s: &StatsReport, max_contacts: usize) -> String {
 /// 热力图下钻：返回指定年份、星期几（0=周一..6=周日）、小时（0..23）的代表消息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlotMessage {
+    pub msg_id: String,
     pub sender: String,
     pub time: String,
     pub text: String,
@@ -862,11 +1020,11 @@ pub fn slot_messages_filtered(
     limit: usize,
 ) -> Result<Vec<SlotMessage>> {
     let mut sql = String::from(
-        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id
+        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id, m.id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, filter)?;
     sql.push_str(" ORDER BY m.ts DESC");
 
     let mut stmt = conn.prepare(&sql)?;
@@ -878,12 +1036,13 @@ pub fn slot_messages_filtered(
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (ts, is_me_int, sender_name, conv_name, content, conv_id) = row?;
+        let (ts, is_me_int, sender_name, conv_name, content, conv_id, msg_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -896,6 +1055,7 @@ pub fn slot_messages_filtered(
             };
             let platform = platform_from_conv_id(&conv_id);
             out.push(SlotMessage {
+                msg_id,
                 sender,
                 time: dt.format("%Y-%m-%d %H:%M").to_string(),
                 text: content,
@@ -948,8 +1108,24 @@ mod tests {
         let msgs = [
             ("m1", "c_a", 0, t_2025_1, "text", "你好呀", None),
             ("m2", "c_a", 1, t_2025_1_same_sec, "text", "秒回！", None),
-            ("m3", "c_a", 1, t_2025_2, "share", "分享视频", Some("v_common")),
-            ("m4", "c_a", 0, t_2025_2 + 10, "share", "我也看了", Some("v_common")),
+            (
+                "m3",
+                "c_a",
+                1,
+                t_2025_2,
+                "share",
+                "分享视频",
+                Some("v_common"),
+            ),
+            (
+                "m4",
+                "c_a",
+                0,
+                t_2025_2 + 10,
+                "share",
+                "我也看了",
+                Some("v_common"),
+            ),
             ("m5", "c_a", 1, t_2024, "text", "去年的消息", None),
             ("m6", "c_b", 0, t_2025_1, "text", "B在2025发的", None),
             ("m7", "c_b", 1, t_2024, "text", "B在2024发的", None),
@@ -1010,7 +1186,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(rep_ab.totals.messages, rep_a.totals.messages + rep_b.totals.messages);
+        assert_eq!(
+            rep_ab.totals.messages,
+            rep_a.totals.messages + rep_b.totals.messages
+        );
         assert_eq!(rep_ab.totals.active_days, 1);
         assert_eq!(rep_ab.contacts.len(), 2); // c_g 被 include_groups=false 挡住
 
@@ -1038,6 +1217,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(slot.len(), 5);
-        assert!(slot.iter().all(|m| !m.text.contains("C的干扰") && !m.text.contains("2024") && !m.text.contains("去年")));
+        assert!(slot.iter().all(|m| !m.text.contains("C的干扰")
+            && !m.text.contains("2024")
+            && !m.text.contains("去年")));
     }
 }

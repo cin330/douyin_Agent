@@ -280,7 +280,7 @@ pub fn make_plan_scoped(
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, &filter)?;
     sql.push_str(" GROUP BY c.id, c.name HAVING cnt > 0 ORDER BY cnt DESC, c.id ASC");
     if scope.scope_type == ScopeType::All {
         sql.push_str(" LIMIT ?");
@@ -385,7 +385,7 @@ fn owner_samples_scoped(
          WHERE m.is_me = 1 AND m.kind IN ('text', 'voice')",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, &filter)?;
     sql.push_str(" ORDER BY m.ts");
     let mut stmt = conn.prepare(&sql)?;
     let rows: Vec<(i64, String)> = stmt

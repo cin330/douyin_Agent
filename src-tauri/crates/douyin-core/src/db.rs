@@ -53,6 +53,24 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conv_id, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind);
 
+CREATE INDEX IF NOT EXISTS idx_archive_cursor ON messages(conv_id, ts, id);
+CREATE INDEX IF NOT EXISTS idx_archive_global ON messages(ts, id);
+CREATE TABLE IF NOT EXISTS media_assets (
+    sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, mime TEXT NOT NULL, rel_path TEXT NOT NULL,
+    width INTEGER, height INTEGER, bytes INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_media (
+    msg_id TEXT NOT NULL, slot INTEGER NOT NULL DEFAULT 0, media_sha256 TEXT NOT NULL,
+    PRIMARY KEY(msg_id, slot)
+);
+CREATE INDEX IF NOT EXISTS idx_message_media_sha ON message_media(media_sha256);
+CREATE TRIGGER IF NOT EXISTS archive_remove_media AFTER DELETE ON messages
+BEGIN DELETE FROM message_media WHERE msg_id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS excluded_conversations (
+    conv_id TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', excluded_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS shared_videos (
     item_id     TEXT PRIMARY KEY,
     title       TEXT NOT NULL DEFAULT '',
@@ -402,6 +420,17 @@ pub fn connect_path(db_path: &Path) -> Result<Connection> {
         }
     }
     let conn = Connection::open(db_path)?;
+    if table_exists(&conn, "messages")? && !table_exists(&conn, "media_assets")? {
+        let snapshot = db_path.with_extension("before-archive.db");
+        if !snapshot.exists() {
+            let tmp = db_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            backup_to(db_path, &tmp)?;
+            if let Err(err) = std::fs::rename(&tmp, &snapshot) {
+                if !snapshot.exists() { return Err(err.into()); }
+                let _ = std::fs::remove_file(tmp);
+            }
+        }
+    }
     init_connection(&conn)?;
     Ok(conn)
 }
@@ -417,12 +446,15 @@ pub fn init_connection(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_secs(30))?;
     // 内存库设置 WAL 会返回 memory，不报错
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let tx = conn.unchecked_transaction()?;
     conn.execute_batch(SCHEMA)?;
+    conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('archive_version','1')", [])?;
     migrate(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?1)",
         params![SCHEMA_VERSION],
     )?;
+    tx.commit()?;
     Ok(())
 }
 

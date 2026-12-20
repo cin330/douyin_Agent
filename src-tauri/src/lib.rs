@@ -7,6 +7,7 @@ pub mod commands;
 mod quick;
 pub mod state;
 pub mod story;
+pub mod story_files;
 
 #[cfg(feature = "desktop")]
 fn install_panic_log(logs: std::path::PathBuf) {
@@ -318,7 +319,21 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            story::story_directory,
+            story::mask_story_lines,
+            story::choose_story_directory,
             story::export_story,
+            commands::archive::list_archive_conversations,
+            commands::archive::list_archive_messages,
+            commands::archive::get_conversation_day_counts,
+            commands::archive::search_archive_messages,
+            commands::archive::locate_message_context,
+            commands::archive::list_media_wall,
+            commands::archive::read_media,
+            commands::archive::save_media,
+            commands::archive::list_excluded_conversations,
+            commands::archive::set_conversation_excluded,
+
             quick::quick_shortcut,
             quick::quick_snapshot,
             quick::quick_contacts,

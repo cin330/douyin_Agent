@@ -417,6 +417,9 @@ pub fn list_memory_items(
     if !include_groups {
         sql.push_str(" AND COALESCE(c.type, 'private') != 'group'");
     }
+    if conv_ids.is_none() {
+        crate::stats::exclude_from_all(conn,&mut sql,&mut args,"mi.conv_id",&[])?;
+    }
     if let Some(cids) = conv_ids {
         let uniq: BTreeSet<&str> = cids
             .iter()
@@ -672,6 +675,9 @@ pub fn list_episodes(
         sql.push_str(" AND e.start_ts <= ?");
         args.push(SqlValue::Integer(u));
     }
+    if filter.conv_ids.is_none(){
+        crate::stats::exclude_from_all(conn,&mut sql,&mut args,"e.conv_id",&filter.excluded_conv_ids)?;
+    }
     if let Some(cids) = &filter.conv_ids {
         let uniq: BTreeSet<&str> = cids
             .iter()
@@ -736,7 +742,7 @@ fn year_highlights(
          WHERE m.kind = 'text' AND length(m.content) >= 12",
     );
     let mut args: Vec<SqlValue> = Vec::new();
-    let _ = append_filter_sql(&mut sql, &mut args, &filter);
+    let _ = append_filter_sql(conn, &mut sql, &mut args, &filter)?;
     sql.push_str(" ORDER BY length(m.content) DESC, m.ts DESC LIMIT ?");
     args.push(SqlValue::Integer((limit * 3).max(6) as i64));
 

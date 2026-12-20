@@ -56,6 +56,7 @@ pub fn get_stats_impl(
         .collect::<Vec<_>>();
 
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -65,6 +66,9 @@ pub fn get_stats_impl(
     let rep = stats::compute(&conn, &filter).map_err(|e| e.to_user_message())?;
 
     Ok(StatsDataDto {
+        monthly_top_contacts: rep.monthly_top_contacts,
+        most_reciprocal_contacts: rep.most_reciprocal_contacts,
+        top_stickers: stats::top_stickers(&conn, &filter).map_err(|e| e.to_user_message())?,
         totals: StatsTotalsDto {
             messages: rep.totals.messages,
             mine: rep.totals.mine,
@@ -158,6 +162,9 @@ pub fn get_stats_impl(
 
 fn empty_stats(available_contacts: Vec<AvailableContactDto>) -> StatsDataDto {
     StatsDataDto {
+        monthly_top_contacts: vec![],
+        most_reciprocal_contacts: vec![],
+        top_stickers: vec![],
         totals: StatsTotalsDto {
             messages: 0,
             mine: 0,
@@ -207,6 +214,7 @@ pub fn get_slot_impl(
         return Ok(vec![]);
     }
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -218,6 +226,7 @@ pub fn get_slot_impl(
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
+            msg_id: m.msg_id,
             sender: m.sender,
             time: m.time,
             text: m.text,
@@ -434,6 +443,7 @@ pub fn get_interaction_analytics_impl(
             .map_err(|e| e.to_user_message());
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -457,6 +467,7 @@ pub fn get_period_messages_impl(
         return Ok(vec![]);
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year: None,
         since: Some(start_ts),
         until: Some(end_ts),
@@ -468,6 +479,7 @@ pub fn get_period_messages_impl(
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
+            msg_id: m.msg_id,
             sender: m.sender,
             time: m.time,
             text: m.text,
@@ -627,6 +639,7 @@ pub fn list_episodes_impl(
         return Ok(vec![]);
     };
     let filter = StatsFilter {
+        excluded_conv_ids: Vec::new(),
         year,
         since,
         until,
@@ -796,6 +809,9 @@ pub fn export_report_impl(
     state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let paths = state.paths();
+    if douyin_core::media::locked(&paths) {
+        return Err("应用已锁定".to_string());
+    }
     let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Err("还没有聊天数据，无法导出拾光".to_string());
     };

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useArchiveNavigation } from '../stores/nav'
+const goArchive=useArchiveNavigation()
 import type { Original } from '../api/bridge'
 defineProps<{ items: Original[] }>()
 function platformLabel(p?: string) {
@@ -24,6 +26,7 @@ function platformLabel(p?: string) {
       <span v-if="o.platform" class="platform-tag"> · {{ platformLabel(o.platform) }}</span>
     </small>
     <div>{{ o.text }}</div>
+    <button v-if="o.convId && o.msgId" class="quiet" @click="goArchive(o.convId,o.msgId)">在档案中查看</button>
   </div>
   <p v-if="!items.length" class="muted">这个范围没有聊天记录。</p>
 </template>
