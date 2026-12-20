@@ -1,8 +1,8 @@
 //! MemoryView 对应 IPC 服务与 Tauri 命令：只读概览、统一范围统计、热力图下钻、圈子预设、范围化心象与离线年度报告。
 
 use crate::commands::{
-    AvailableContactDto, CommonShareDto, MonthlyDto, OriginalDto, ProfileDto, RankDto,
-    StatsDataDto, StatsTotalsDto, TopicDto,
+    AvailableContactDto, BusiestDayDto, CommonShareDto, LatestNightDto, MonthlyDto, OriginalDto,
+    ProfileDto, RankDto, StatsDataDto, StatsTotalsDto, TopicDto,
 };
 use crate::state::AppState;
 use douyin_core::ai::router::LlmRouter;
@@ -67,6 +67,10 @@ pub fn get_stats_impl(
             contacts: rep.totals.contacts,
             active_days: rep.totals.active_days,
             shares: rep.totals.shares,
+            voice: rep.totals.voice,
+            emoji: rep.totals.emoji,
+            images: rep.totals.images,
+            videos: rep.totals.videos,
         },
         monthly: rep
             .monthly
@@ -78,6 +82,18 @@ pub fn get_stats_impl(
             })
             .collect(),
         heatmap: rep.heatmap,
+        hours: rep.hours,
+        late_night_ratio: rep.late_night_ratio,
+        busiest_day: rep.busiest_day.map(|b| BusiestDayDto {
+            date: b.date,
+            count: b.count,
+            contact: b.contact,
+        }),
+        latest_night: rep.latest_night.map(|n| LatestNightDto {
+            time: n.time,
+            date: n.date,
+            contact: n.contact,
+        }),
         contacts: rep
             .contacts
             .into_iter()
@@ -144,9 +160,17 @@ fn empty_stats(available_contacts: Vec<AvailableContactDto>) -> StatsDataDto {
             contacts: 0,
             active_days: 0,
             shares: 0,
+            voice: 0,
+            emoji: 0,
+            images: 0,
+            videos: 0,
         },
         monthly: vec![],
         heatmap: vec![vec![0; 24]; 7],
+        hours: vec![0; 24],
+        late_night_ratio: 0.0,
+        busiest_day: None,
+        latest_night: None,
         contacts: vec![],
         topics: vec![],
         authors: vec![],

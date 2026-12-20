@@ -61,6 +61,16 @@ export interface Rank extends Contact {
   sharesReceived?: number
   longestStreak?: number
 }
+export interface BusiestDay {
+  date: string
+  count: number
+  contact: string
+}
+export interface LatestNight {
+  time: string
+  date: string
+  contact: string
+}
 export interface StatsData {
   totals: {
     messages: number
@@ -71,9 +81,17 @@ export interface StatsData {
     contacts: number
     activeDays: number
     shares: number
+    voice?: number
+    emoji?: number
+    images?: number
+    videos?: number
   }
   monthly: { month: string; mine: number; theirs: number }[]
   heatmap: number[][]
+  hours?: number[]
+  lateNightRatio?: number
+  busiestDay?: BusiestDay | null
+  latestNight?: LatestNight | null
   contacts: Rank[]
   topics: { name: string; sent: number; received: number }[]
   authors: [string, number][]
@@ -447,10 +465,7 @@ export interface AppBridge {
     opts?: StatsFilterOptions,
   ): Promise<Original[]>
   getProfile(opts?: ProfileScopeOptions): Promise<ProfileData>
-  saveProfile(
-    text: string,
-    opts?: ProfileScopeOptions & { manualNotes?: string },
-  ): Promise<void>
+  saveProfile(text: string, opts?: ProfileScopeOptions & { manualNotes?: string }): Promise<void>
   listContactGroups(): Promise<ContactGroup[]>
   saveContactGroup(name: string, convIds: string[], id?: string): Promise<ContactGroup>
   deleteContactGroup(id: string): Promise<void>

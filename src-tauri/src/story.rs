@@ -44,12 +44,22 @@ fn valid_filename(name: &str) -> bool {
         return false;
     };
     let parts: Vec<_> = stem.split('-').collect();
-    matches!(parts.as_slice(),["story",year,"all"|"pair","full"|"trend"|"video"|"streak"|"moments"] if year.len()==4 && year.bytes().all(|c|c.is_ascii_digit()))
+    matches!(
+        parts.as_slice(),
+        [
+            "story",
+            year,
+            "all" | "pair",
+            "full" | "trend" | "night" | "chemistry" | "video" | "streak" | "moments"
+        ] if year.len() == 4 && year.bytes().all(|c| c.is_ascii_digit())
+    )
 }
 
 #[test]
 fn only_anonymous_story_names() {
     assert!(valid_filename("story-2026-all-full.png"));
+    assert!(valid_filename("story-2026-all-night.png"));
+    assert!(valid_filename("story-2026-pair-chemistry.png"));
     assert!(valid_filename("story-2026-pair-moments.png"));
     for name in [
         "../story-2026-pair-full.png",

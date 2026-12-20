@@ -113,6 +113,26 @@ pub struct StatsTotalsDto {
     pub contacts: i64,
     pub active_days: i64,
     pub shares: i64,
+    pub voice: i64,
+    pub emoji: i64,
+    pub images: i64,
+    pub videos: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusiestDayDto {
+    pub date: String,
+    pub count: i64,
+    pub contact: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestNightDto {
+    pub time: String,
+    pub date: String,
+    pub contact: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +177,10 @@ pub struct StatsDataDto {
     pub totals: StatsTotalsDto,
     pub monthly: Vec<MonthlyDto>,
     pub heatmap: Vec<Vec<i64>>,
+    pub hours: Vec<i64>,
+    pub late_night_ratio: f64,
+    pub busiest_day: Option<BusiestDayDto>,
+    pub latest_night: Option<LatestNightDto>,
     pub contacts: Vec<RankDto>,
     pub topics: Vec<TopicDto>,
     pub authors: Vec<(String, i64)>,

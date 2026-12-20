@@ -69,9 +69,17 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
         contacts: 0,
         activeDays: 0,
         shares: 0,
+        voice: 0,
+        emoji: 0,
+        images: 0,
+        videos: 0,
       },
       monthly: [],
       heatmap: Array.from({ length: 7 }, () => Array(24).fill(0)),
+      hours: Array(24).fill(0),
+      lateNightRatio: 0,
+      busiestDay: null,
+      latestNight: null,
       contacts: [],
       topics: [],
       authors: [],
@@ -111,7 +119,9 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
   const contacts = conversations
     .map((contact, i) => {
       if (selectedSet && !selectedSet.has(contact.id)) return null
-      const baseTotal = Math.round(contactWeights[i]! * (baseMonthly.reduce((a, b) => a + b.mine + b.theirs, 0) / 127090))
+      const baseTotal = Math.round(
+        contactWeights[i]! * (baseMonthly.reduce((a, b) => a + b.mine + b.theirs, 0) / 127090),
+      )
       const mine = Math.round(baseTotal * (0.51 + 0.1 * Math.sin(i)))
       const theirs = baseTotal - mine
       const replySecs = i === 0 ? 180 : 120 + i * 95
@@ -156,6 +166,14 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
     ? Math.min(activeDaysBase, Math.max(...contacts.map((c) => c.activeDays), 0))
     : activeDaysBase
 
+  const heatmap = Array.from({ length: 7 }, (_, i) => cells.slice(24 * i, 24 * i + 24))
+  const hours = Array.from({ length: 24 }, (_, h) => heatmap.reduce((acc, row) => acc + row[h]!, 0))
+  const lateNightRatio = messages
+    ? Number((hours.slice(0, 5).reduce((a, b) => a + b, 0) / messages).toFixed(3))
+    : 0
+  const topContactName = contacts[0]?.name ?? names[0]!
+  const targetYear = year ?? 2026
+
   return {
     totals: {
       messages,
@@ -166,10 +184,30 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
       contacts: selectedSet ? contacts.length : year ? Math.round(86 * scales[year]!) : 119,
       activeDays,
       shares: count(6342),
+      voice: count(1420),
+      emoji: count(4860),
+      images: count(2910),
+      videos: count(780),
     },
     monthly,
     contacts,
-    heatmap: Array.from({ length: 7 }, (_, i) => cells.slice(24 * i, 24 * i + 24)),
+    heatmap,
+    hours,
+    lateNightRatio,
+    busiestDay: messages
+      ? {
+          date: `${targetYear}-07-18`,
+          count: Math.max(28, count(1240)),
+          contact: topContactName,
+        }
+      : null,
+    latestNight: messages
+      ? {
+          time: '03:42',
+          date: `${targetYear}-03-14`,
+          contact: topContactName,
+        }
+      : null,
     topics: ['旅行风景', '美食探店', '搞笑日常', '音乐现场', '萌宠趣事', '运动健身'].map((name, i) => ({
       name,
       sent: count(680 - 97 * i),
@@ -262,7 +300,10 @@ let cfg: AppConfig = {
 
 const initialProfileBody =
   '## 热爱记录的行动派\n\n你喜欢和朋友分享路上的风景，也乐于把随口一提的想法变成具体的周末计划。\n\n### 聊天风格\n\n- 习惯用简短的句子表达关心。\n- 喜欢在晚上分享音乐和旅行视频。'
-const profileStore = new Map<string, { text: string; manualNotes: string; updatedAt: number; title: string }>([
+const profileStore = new Map<
+  string,
+  { text: string; manualNotes: string; updatedAt: number; title: string }
+>([
   [
     'all:all',
     {
@@ -365,7 +406,9 @@ const mock: AppBridge = {
   async getSlot(year, weekday, hour, opts) {
     const norm = normalizeIds(opts?.convIds)
     if (norm !== null && norm.length === 0) return []
-    const sender = norm?.length ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender) : source.sender
+    const sender = norm?.length
+      ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender)
+      : source.sender
     const date = new Date(year ?? 2026, 0, 1)
     date.setDate(1 + ((weekday + 8 - date.getDay()) % 7))
     return originals(0, 6, sender).map((o, i) => ({
@@ -508,10 +551,42 @@ const mock: AppBridge = {
     const baseStats = stats(year, opts)
     const activeContacts = baseStats.contacts
     const topics = [
-      { topic: '搞笑日常', sent: 42, received: 38, sentResponded: 34, receivedResponded: 31, sentReplyMedianSecs: 95, receivedReplyMedianSecs: 120 },
-      { topic: '美食探店', sent: 28, received: 26, sentResponded: 20, receivedResponded: 19, sentReplyMedianSecs: 180, receivedReplyMedianSecs: 165 },
-      { topic: '旅行风景', sent: 24, received: 18, sentResponded: 16, receivedResponded: 12, sentReplyMedianSecs: 240, receivedReplyMedianSecs: 210 },
-      { topic: '未分类', sent: 9, received: 6, sentResponded: 3, receivedResponded: 2, sentReplyMedianSecs: 420, receivedReplyMedianSecs: 360 },
+      {
+        topic: '搞笑日常',
+        sent: 42,
+        received: 38,
+        sentResponded: 34,
+        receivedResponded: 31,
+        sentReplyMedianSecs: 95,
+        receivedReplyMedianSecs: 120,
+      },
+      {
+        topic: '美食探店',
+        sent: 28,
+        received: 26,
+        sentResponded: 20,
+        receivedResponded: 19,
+        sentReplyMedianSecs: 180,
+        receivedReplyMedianSecs: 165,
+      },
+      {
+        topic: '旅行风景',
+        sent: 24,
+        received: 18,
+        sentResponded: 16,
+        receivedResponded: 12,
+        sentReplyMedianSecs: 240,
+        receivedReplyMedianSecs: 210,
+      },
+      {
+        topic: '未分类',
+        sent: 9,
+        received: 6,
+        sentResponded: 3,
+        receivedResponded: 2,
+        sentReplyMedianSecs: 420,
+        receivedReplyMedianSecs: 360,
+      },
     ].map((t) => ({
       ...t,
       sentResponseRate: t.sent ? Number((t.sentResponded / t.sent).toFixed(3)) : null,
@@ -536,7 +611,10 @@ const mock: AppBridge = {
         medianReplySecs: median,
         resonanceIndex: Number((84.2 - i * 5.3).toFixed(1)),
         topTopics: [
-          { topic: i % 2 === 0 ? '搞笑日常' : '美食探店', count: Math.max(4, Math.round((sent + received) * 0.45)) },
+          {
+            topic: i % 2 === 0 ? '搞笑日常' : '美食探店',
+            count: Math.max(4, Math.round((sent + received) * 0.45)),
+          },
           { topic: '旅行风景', count: Math.max(3, Math.round((sent + received) * 0.3)) },
         ],
         badges: [
@@ -568,13 +646,31 @@ const mock: AppBridge = {
     )
 
     const baseYear = year ?? 2026
-    const pointCounts = granularity === 'month'
-      ? [180, 260, 420, 680, 910, 840, 610, 520, 460, 290, 170, 140]
-      : [42, 68, 95, 165, 240, 310, 285, 210, 190, 175, 92, 48]
-    const stageLabels = ['初识', '初识', '升温', '升温', '峰值', '峰值', '平稳', '平稳', '平稳', '平稳', '渐淡', '渐淡']
+    const pointCounts =
+      granularity === 'month'
+        ? [180, 260, 420, 680, 910, 840, 610, 520, 460, 290, 170, 140]
+        : [42, 68, 95, 165, 240, 310, 285, 210, 190, 175, 92, 48]
+    const stageLabels = [
+      '初识',
+      '初识',
+      '升温',
+      '升温',
+      '峰值',
+      '峰值',
+      '平稳',
+      '平稳',
+      '平稳',
+      '平稳',
+      '渐淡',
+      '渐淡',
+    ]
     const points = pointCounts.map((cnt, i) => {
       const start = Math.floor(
-        new Date(baseYear, granularity === 'month' ? i : 0, granularity === 'month' ? 1 : 1 + i * 7).getTime() / 1000,
+        new Date(
+          baseYear,
+          granularity === 'month' ? i : 0,
+          granularity === 'month' ? 1 : 1 + i * 7,
+        ).getTime() / 1000,
       )
       const span = granularity === 'month' ? 28 * 86400 : 7 * 86400 - 1
       const mine = Math.round(cnt * (0.48 + 0.08 * Math.sin(i)))
@@ -702,7 +798,9 @@ const mock: AppBridge = {
   async getPeriodMessages(startTs, _endTs, opts) {
     const norm = normalizeIds(opts?.convIds)
     if (norm !== null && norm.length === 0) return []
-    const sender = norm?.length ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender) : source.sender
+    const sender = norm?.length
+      ? (conversations.find((c) => c.id === norm[0])?.name ?? source.sender)
+      : source.sender
     const d = new Date(startTs * 1000)
     const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     return originals(0, 5, sender).map((o, i) => ({
@@ -744,7 +842,8 @@ const mock: AppBridge = {
           messageCount: 18 - i * 5,
           startTs,
           endTs: startTs + 3600,
-          preview: i === 0 ? '周六去湖边骑车吧，四点南门见，还能拍日落。' : '那家新开的面包店居然还在排队！',
+          preview:
+            i === 0 ? '周六去湖边骑车吧，四点南门见，还能拍日落。' : '那家新开的面包店居然还在排队！',
         }
       }),
       fadingContacts: fadeIds.map((id, i) => {
@@ -1012,7 +1111,8 @@ const mock: AppBridge = {
             type: 'memorySuggestion',
             suggestionId: crypto.randomUUID(),
             convId: req.contacts?.length === 1 ? req.contacts[0]! : '',
-            content: req.question.replace(/^(请|帮我)?(记住|记一下)[：:，,]?/, '').trim() || req.question,
+            content:
+              req.question.replace(/^(请|帮我)?(记住|记一下)[：:，,]?/, '').trim() || req.question,
             reason: '你主动补充了一条背景事实',
             sourceSessionId: req.sessionId,
           })
