@@ -190,8 +190,9 @@ mod tests {
     #[test]
     fn custom_story_export_dir_and_utf8_header_decoding_work() {
         let dir = tempdir().unwrap();
-        fs::write(dir.path().join(".portable"), "").unwrap();
         let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join(".portable"), "").unwrap();
         let custom_dir = dir.path().join("我的拾光导出");
         let override_dir = dir.path().join("临时导出目录");
         let state = AppState::new(Paths::from_data_dir(&data_dir));

@@ -945,6 +945,7 @@ pub fn save_config_with_store(
     update_section(&mut root, "collector", &cfg.collector, &default.collector)?;
     update_section(&mut root, "notifications", &cfg.notifications, &default.notifications)?;
     update_section(&mut root, "mcp", &cfg.mcp, &default.mcp)?;
+    update_section(&mut root, "export", &cfg.export, &default.export)?;
 
     if let Some(owner) = &cfg.owner_id {
         root.insert(
