@@ -252,7 +252,12 @@ const relay = computed(() =>
   data.value ? companions(data.value.stats, masked.value, !!person.value) : null,
 )
 const reelCards = computed(() => orderedSelection.value.map((i) => cards.value[i]))
-async function save(mode: 'full' | 'batch' | 'grid' | 'reel', side: 2 | 3, portrait: boolean) {
+async function save(
+  mode: 'full' | 'batch' | 'grid' | 'reel',
+  side: 2 | 3,
+  portrait: boolean,
+  chosen?: number[],
+) {
   const index = single.value ?? (mode === 'grid' || mode === 'batch' ? mode : undefined)
   if (
     busy.value ||
@@ -267,10 +272,11 @@ async function save(mode: 'full' | 'batch' | 'grid' | 'reel', side: 2 | 3, portr
     reel.value = true
     return
   }
+  exportError.value = ''
   busy.value = true
   const year = props.year,
     pair = !!person.value
-  const indices = typeof index === 'number' ? [index] : [...orderedSelection.value]
+  const indices = typeof index === 'number' ? [index] : (chosen ?? [...orderedSelection.value])
   const selected = indices.map((i) => cards.value[i])
   // 导出只使用本次脱敏数据快照，私密视图与异步重绘都不能改变已选内容。
   let written = 0
@@ -453,10 +459,12 @@ const evidenceAnchors = computed(() => {
       <StoryExport
         v-if="exporting"
         :count="orderedSelection.length"
+        :indices="orderedSelection"
         :single="single === undefined ? undefined : sections[single]"
         :error="exportError"
         :busy="busy"
         @close="exporting = false"
+        @directory-changed="exportError = ''"
         @confirm="save"
       />
       <section class="companions" v-if="relay?.months.length">

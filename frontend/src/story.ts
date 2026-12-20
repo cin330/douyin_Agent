@@ -201,18 +201,7 @@ export function storyCards(
     partner ?? '',
   ].filter(Boolean)
 
-  const aliases = new Map<string, string>()
-  const label = (n: string) => {
-    if (!n) return partner !== undefined ? 'TA' : '伙伴'
-    if (!masked) return n
-    if (partner !== undefined) return 'TA'
-    if (!aliases.has(n)) aliases.set(n, '伙伴 ' + String(aliases.size + 1).padStart(2, '0'))
-    return aliases.get(n)!
-  }
-  // 预先按消息榜注册代号，确保「伙伴 01」在全套卡片中指向同一位常聊好友。
-  if (masked && partner === undefined) {
-    stats.contacts.forEach((c) => label(c.name))
-  }
+  const label = contactLabels(stats, masked, partner !== undefined)
 
   const heading = partner === undefined ? '我的年度记忆' : '我和 ' + label(partner) + ' 的年度故事'
 
@@ -228,7 +217,7 @@ export function storyCards(
           .slice(0, 2)
           .map(
             (c) =>
-              `${label(c.name)} ${Math.round((c.messages / Math.max(1, stats.totals.messages)) * 100)}%`,
+              `${label(c.name, c.id)} ${Math.round((c.messages / Math.max(1, stats.totals.messages)) * 100)}%`,
           )
           .join(' · ')
       : `日均 ${Math.max(1, Math.round(stats.totals.messages / Math.max(1, stats.totals.activeDays)))} 条`
@@ -305,7 +294,7 @@ export function storyCards(
         label: partner === undefined && nightPartner ? '最常熬夜搭子' : '黄金活跃时段',
         value:
           partner === undefined && nightPartner && nightPartner.lateNightNights > 0
-            ? `${label(nightPartner.name)} · ${nightPartner.lateNightNights} 夜`
+            ? `${label(nightPartner.name, nightPartner.convId)} · ${nightPartner.lateNightNights} 夜`
             : `${String(Math.max(0, peakHour)).padStart(2, '0')}:00 · 凌晨占 ${Math.round(lateRatio * 100)}%`,
       },
     ],
@@ -437,13 +426,13 @@ export function storyCards(
         streakStartStr && streakEndStr
           ? `${streakStartStr}  至  ${streakEndStr} 每天都有来有回`
           : '这段时间里，每天都有双向回应',
-        `全年与 ${label(best!.name)} 双向互动 ${best!.mutualActiveDays} 天`,
+        `全年与 ${label(best!.name, best!.convId)} 双向互动 ${best!.mutualActiveDays} 天`,
         ...(partner === undefined && spark.streakRanking.length > 1
           ? [
               '火花同行：' +
                 spark.streakRanking
                   .slice(0, 3)
-                  .map((s) => `${label(s.name)} ${s.longestMutualStreak}天`)
+                  .map((s) => `${label(s.name, s.convId)} ${s.longestMutualStreak}天`)
                   .join(' · '),
             ]
           : stageSeq.length
@@ -459,7 +448,9 @@ export function storyCards(
     kicker: '陪伴火花 · 关系轨迹',
     title: sections[4]!,
     value: streak + ' 天',
-    note: streak ? `与 ${label(best!.name)} 最长连续双向聊天` : '细水长流的日常联络，不靠打卡维系',
+    note: streak
+      ? `与 ${label(best!.name, best!.convId)} 最长连续双向聊天`
+      : '细水长流的日常联络，不靠打卡维系',
     curve:
       lifecyclePts.length >= 4
         ? { values: lifecyclePts.map((p) => p.messages), stages: stageSeq }
@@ -505,7 +496,7 @@ export function storyCards(
       : `${stats.totals.activeDays} 个活跃日、${month} 月达到峰值；那些随口聊起的日常，拼成了你的 ${year}。`)
 
   const pickedQuotes = highlights(lines, names).map((l) => ({
-    sender: l.mine ? '我' : label(l.sender),
+    sender: l.mine ? '我' : label(l.sender, l.convId),
     text: masked ? l.safe : l.text,
     mine: l.mine,
   }))
@@ -820,13 +811,24 @@ export function exportCanvas(cards: HTMLCanvasElement[], selection?: number | nu
   return page
 }
 
-export function companions(stats: StatsData, masked: boolean, pair: boolean) {
-  const alias = (name: string, id: string) => {
-    if (!masked) return name
+// 所有导出按会话 ID 共用编号。同名且来源不明确时，不把原话误归给其中一位。
+function contactLabels(stats: StatsData, masked: boolean, pair: boolean) {
+  const byId = new Map<string, string>(),
+    byName = new Map<string, string>()
+  stats.contacts.forEach((c, i) => {
+    const alias = '伙伴 ' + String(i + 1).padStart(2, '0')
+    byId.set(c.id, alias)
+    byName.set(c.name, byName.has(c.name) ? '伙伴' : alias)
+  })
+  return (name: string, id?: string) => {
+    if (!masked) return name || (pair ? 'TA' : '伙伴')
     if (pair) return 'TA'
-    const i = stats.contacts.findIndex((c) => c.id === id)
-    return i < 0 ? '伙伴' : '伙伴 ' + String(i + 1).padStart(2, '0')
+    return (id ? byId.get(id) : undefined) ?? byName.get(name) ?? '伙伴'
   }
+}
+
+export function companions(stats: StatsData, masked: boolean, pair: boolean) {
+  const alias = contactLabels(stats, masked, pair)
   return {
     months: (stats.monthlyTopContacts ?? []).map((m) => ({
       month: Number(m.month.split('-')[1]),

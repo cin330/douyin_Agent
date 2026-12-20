@@ -45,6 +45,26 @@ fn dedup_fallback_lock_and_exclusion() {
     .unwrap();
     assert_eq!(wall.len(), 100);
     let sha = wall[0].sha.as_ref().unwrap();
+    db.execute(
+        "UPDATE messages SET kind='image',content='[图片]' WHERE id=?",
+        [&wall[0].msg_id],
+    )
+    .unwrap();
+    let only_images = list_media_wall(
+        &db,
+        &Query {
+            kind_filter: "image".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(only_images.len(), 1);
+    assert_eq!(only_images[0].sha.as_ref(), Some(sha));
+    assert_eq!(only_images[0].media_kind.as_deref(), Some("image"));
+    assert_eq!(
+        douyin_core::stats::top_stickers(&db, &StatsFilter::default()).unwrap(),
+        [sha.clone()]
+    );
     let dir = paths.data.join("media").join(&sha[..2]);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     assert_eq!(

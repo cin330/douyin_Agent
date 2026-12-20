@@ -20,7 +20,8 @@ pub fn destination(paths: &Paths) -> Result<PathBuf, String> {
     match fs::read(preference(paths)) {
         Ok(bytes) => serde_json::from_slice::<PathBuf>(&bytes)
             .ok()
-            .filter(|p| p.is_absolute())
+            // 外接盘拔出或文件夹被移走时，先提示重选，避免短片编码完成才发现。
+            .filter(|p| p.is_absolute() && p.is_dir())
             .ok_or_else(|| "保存位置已失效，请重新选择文件夹".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(paths.reports()),
         Err(_) => Err("无法读取保存位置，请检查数据目录".into()),

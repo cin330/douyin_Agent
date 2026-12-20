@@ -4,8 +4,10 @@ import { FolderOpen, Images, Grid2X2, Film, ScrollText } from '@lucide/vue'
 import { storyFiles } from '../api/bridge'
 import { failure } from '../stores/app'
 import Overlay from './Overlay.vue'
+import { sections } from '../story'
 const props = defineProps<{
   count: number
+  indices?: number[]
   single?: string
   html?: boolean
   busy: boolean
@@ -13,7 +15,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
-  confirm: [mode: 'full' | 'batch' | 'grid' | 'reel', side: 2 | 3, portrait: boolean]
+  directoryChanged: []
+  confirm: [mode: 'full' | 'batch' | 'grid' | 'reel', side: 2 | 3, portrait: boolean, chosen?: number[]]
 }>()
 const modes = [
   ['full', '长图', ScrollText],
@@ -27,13 +30,32 @@ const mode = ref<(typeof modes)[number][0]>('full'),
 const dir = ref(''),
   loading = ref(true),
   error = ref('')
-const overflow = computed(() => mode.value === 'grid' && props.count > side.value ** 2)
+const gridPicks = ref([...(props.indices ?? [])])
+const amount = computed(() => (props.indices ? gridPicks.value.length : props.count))
+const overflow = computed(
+  () => mode.value === 'grid' && (amount.value > side.value ** 2 || !amount.value),
+)
+function submit() {
+  if (props.indices && mode.value === 'grid')
+    emit(
+      'confirm',
+      mode.value,
+      side.value,
+      portrait.value,
+      [...gridPicks.value].sort((a, b) => a - b),
+    )
+  else emit('confirm', mode.value, side.value, portrait.value)
+}
 const hint = computed(() => {
   if (props.html) return 'HTML 报告包含真实昵称和聊天信息，请妥善保管。'
   if (props.single) return props.single + ' · 脱敏 PNG'
   if (mode.value === 'batch') return '将按章节顺序保存 ' + props.count + ' 张脱敏 PNG。'
   if (mode.value === 'grid')
-    return overflow.value ? '四宫格最多 4 张。请减少勾选或改用九宫格。' : '空位会用封面和年度统计补齐。'
+    return !amount.value
+      ? '请选择至少一章。'
+      : overflow.value
+        ? '四宫格最多 4 张。请减少勾选或改用九宫格。'
+        : '空位会用封面和年度统计补齐。'
   if (mode.value === 'reel')
     return '用选中的 ' + props.count + ' 章制作脱敏短片，下一步可预览并选择配乐。'
   return '将选中的 ' + props.count + ' 章拼成一张脱敏长图。'
@@ -45,7 +67,10 @@ async function folder(action: 'read' | 'choose' | 'reset') {
     const path = await (action === 'read'
       ? storyFiles.directory()
       : storyFiles.choose(action === 'reset'))
-    if (path) dir.value = path
+    if (path) {
+      dir.value = path
+      if (action !== 'read') emit('directoryChanged')
+    }
   } catch (e) {
     error.value = failure(e)
   } finally {
@@ -80,6 +105,11 @@ function close() {
         <option :value="true">3:4 竖版</option>
       </select>
     </div>
+    <div v-if="indices && mode === 'grid'" class="chapters">
+      <label v-for="(title, i) in sections" :key="title" class="row"
+        ><input v-model="gridPicks" type="checkbox" :value="i" :disabled="busy" />{{ title }}</label
+      >
+    </div>
     <small :class="{ warn: overflow || html }">{{ hint }}</small>
     <div class="folder">
       <div class="between">
@@ -94,8 +124,11 @@ function close() {
         </button>
       </div>
       <div class="row">
-        <span :title="dir">{{ dir || (loading ? '读取中…' : '请选择文件夹') }}</span
-        ><button v-if="storyFiles.canChoose" :disabled="busy || loading" @click="folder('choose')">
+        <span :title="dir">{{ dir || (loading ? '读取中…' : '请选择文件夹') }}</span><button
+          v-if="storyFiles.canChoose"
+          :disabled="busy || loading"
+          @click="folder('choose')"
+        >
           <FolderOpen />选择文件夹
         </button>
       </div>
@@ -103,17 +136,22 @@ function close() {
     <p v-if="error || props.error" class="warn" role="alert">{{ error || props.error }}</p>
     <div class="actions">
       <button :disabled="busy" @click="close">取消</button>
-      <button
-        class="primary"
-        :disabled="overflow || loading || busy || !dir"
-        @click="emit('confirm', mode, side, portrait)"
-      >
+      <button class="primary" :disabled="overflow || loading || busy || !dir" @click="submit">
         {{ busy ? '正在导出…' : mode === 'reel' ? '制作短片' : '确认导出' }}
       </button>
     </div>
   </Overlay>
 </template>
 <style scoped>
+.chapters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  font-size: 13px;
+}
+.chapters label {
+  cursor: pointer;
+}
 .options {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

@@ -141,7 +141,13 @@ pub struct Message {
     pub next: Option<String>,
 }
 fn fetch(conn: &Connection, q: &Query, wall: bool, search: bool) -> Result<Vec<Message>> {
-    let mut sql="SELECT m.id,m.conv_id,c.name,m.ts,m.is_me,coalesce(nullif(m.sender_name,''),c.name),m.content,m.kind,a.sha256,a.kind,a.label,v.title,v.author".to_string();
+    let role = crate::media::MESSAGE_KIND_SQL;
+    let mut sql = format!(
+        "SELECT m.id,m.conv_id,c.name,m.ts,m.is_me,coalesce(nullif(m.sender_name,''),c.name),
+         m.content,m.kind,a.sha256,{role},
+         CASE WHEN m.kind='emoji' AND m.content<>'[表情]' THEN m.content
+              WHEN {role}=a.kind THEN a.label END,v.title,v.author"
+    );
     if search {
         for (op, dir) in [("<", "DESC"), (">", "ASC")] {
             sql.push_str(&format!(",(SELECT substr(n.content,1,80) FROM messages n WHERE n.conv_id=m.conv_id AND (n.ts,n.id){op}(m.ts,m.id) ORDER BY n.ts {dir}, n.id {dir} LIMIT 1)"));
@@ -169,11 +175,18 @@ fn fetch(conn: &Connection, q: &Query, wall: bool, search: bool) -> Result<Vec<M
         sql.push_str(" AND a.sha256 IS NOT NULL")
     }
     match q.kind_filter.as_str() {
-        "image" => sql.push_str(" AND (a.kind='image' OR (a.kind IS NULL AND m.kind='image'))"),
-        "sticker" | "emoji" => {
-            sql.push_str(" AND (a.kind='sticker' OR (a.kind IS NULL AND m.kind='emoji'))")
+        "image" | "emoji" | "sticker" | "video_cover" => {
+            if q.kind_filter == "video_cover" {
+                sql.push_str(" AND a.sha256 IS NOT NULL");
+            }
+            sql.push_str(&format!(" AND ({role})=?"));
+            let kind = if q.kind_filter == "emoji" {
+                "sticker"
+            } else {
+                &q.kind_filter
+            };
+            args.push(kind.to_owned().into());
         }
-        "video_cover" => sql.push_str(" AND a.kind='video_cover'"),
         "voice" | "share" | "text" | "video" => {
             sql.push_str(" AND m.kind=?");
             args.push(q.kind_filter.clone().into())

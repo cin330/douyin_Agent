@@ -85,6 +85,11 @@ fn load(root: &Path, rel: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX).then_some(bytes)
 }
 
+// 同一份图片可能分别作为照片、表情或封面发送，优先按该条消息的类型展示。
+pub(crate) const MESSAGE_KIND_SQL: &str = "CASE m.kind
+    WHEN 'emoji' THEN 'sticker' WHEN 'image' THEN 'image'
+    WHEN 'video' THEN 'video_cover' WHEN 'share' THEN 'video_cover' ELSE a.kind END";
+
 pub(crate) fn descriptor(rec: &Map<String, Value>) -> Option<Value> {
     if let Some(v) = rec.get("media").filter(|v| v.is_object()) {
         return Some(v.clone());

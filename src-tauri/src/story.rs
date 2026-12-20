@@ -150,6 +150,24 @@ fn only_anonymous_story_names() {
     }
 }
 #[test]
+fn unavailable_story_folder_requires_reselection() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = Paths::from_data_dir(temp.path());
+    let dir = temp.path().join("外接盘");
+    let file = preference(&paths);
+    fs::write(&file, serde_json::to_vec(&dir).unwrap()).unwrap();
+    assert!(destination(&paths).is_err());
+    assert!(prepare(&paths).is_err());
+    assert!(!dir.exists());
+    assert!(!paths.reports().exists());
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(destination(&paths).unwrap(), dir);
+    fs::remove_file(file).unwrap();
+    assert_eq!(prepare(&paths).unwrap(), paths.reports());
+    assert!(paths.reports().is_dir());
+}
+
+#[test]
 fn selected_folder_and_collisions() {
     let temp = tempfile::tempdir().unwrap();
     let paths = Paths::from_data_dir(temp.path());

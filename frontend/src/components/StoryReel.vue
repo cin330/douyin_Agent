@@ -17,7 +17,7 @@ const app = useApp(),
 const sound = ref<Sound>('synth'),
   file = ref<File>(),
   status = ref(''),
-  mode = ref<'idle' | 'playing' | 'encoding'>('idle'),
+  mode = ref<'idle' | 'playing' | 'encoding' | 'saving'>('idle'),
   pct = ref(0)
 let controller: AbortController | undefined,
   animation = 0,
@@ -60,11 +60,16 @@ watch(
 )
 onMounted(still)
 onBeforeUnmount(stop)
+watch(sound, () => {
+  file.value = undefined
+  status.value = ''
+})
 function stopPreview() {
   stop()
   still()
 }
 function close() {
+  if (mode.value === 'saving') return
   stop()
   emit('close')
 }
@@ -100,12 +105,14 @@ async function start(exporting: boolean) {
         },
       )
       signal.throwIfAborted()
+      mode.value = 'saving'
       status.value = '正在保存…'
       const saved = await storyFiles.save(
         'story-' + cards[0].year + '-' + (pair ? 'pair' : 'all') + '-reel.' + format,
         blob,
       )
       stop()
+      emit('close')
       app.toast('短片已保存 · ' + saved)
       return
     }
@@ -146,22 +153,22 @@ async function start(exporting: boolean) {
   <Overlay title="拾光短片" @close="close">
     <div class="screen"><canvas ref="stage" aria-label="拾光短片预览" /></div>
     <fieldset :disabled="mode !== 'idle'" class="options">
-      <label
+      <label class="row"
         >画幅<select aria-label="画幅" v-model="ratio">
           <option v-for="(_, k) in sizes" :key="k">{{ k }}</option>
         </select></label
       >
-      <label
+      <label class="row"
         >风格<select aria-label="风格" v-model="theme">
           <option v-for="(label, k) in themes" :key="k" :value="k">{{ label }}</option>
         </select></label
       >
-      <label
+      <label class="row"
         >时长<select aria-label="时长" v-model="duration">
           <option v-for="sec in [15, 18, 24, 30]" :value="sec" :key="sec">{{ sec }} 秒</option>
         </select></label
       >
-      <label
+      <label class="row"
         >配乐<select aria-label="配乐" v-model="sound">
           <option value="synth">柔和 Lo-Fi</option>
           <option value="local">本地音乐</option>
@@ -181,6 +188,7 @@ async function start(exporting: boolean) {
         ><button @click="start(false)">播放预览</button
         ><button class="primary" @click="start(true)">导出视频</button></template
       >
+      <button v-else-if="mode === 'saving'" disabled>保存中…</button>
       <button v-else @click="stopPreview">
         {{ mode === 'playing' ? '停止预览' : '取消导出' }}
       </button>
@@ -197,7 +205,7 @@ async function start(exporting: boolean) {
 }
 canvas {
   display: block;
-  max-height: min(42vh, 480px);
+  max-height: clamp(180px, calc(90vh - 395px), 460px);
   width: auto;
   height: auto;
   max-width: 100%;
@@ -206,19 +214,22 @@ canvas {
 }
 .options {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   border: 0;
   padding: 0;
-  margin: 14px 0;
+  margin: 0;
 }
 label {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 8px;
 }
 select {
   flex: 1;
+  width: auto;
+  padding: 8px 5px;
 }
 input {
   grid-column: 1/-1;

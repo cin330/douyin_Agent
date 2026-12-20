@@ -9,6 +9,9 @@ const app = useApp()
 const legacy = ref(false),
   confirming = ref(false),
   exportError = ref('')
+watch(confirming, () => {
+  exportError.value = ''
+})
 const year = computed(() => app.year ?? app.overview?.years[0])
 const html = ref(''),
   error = ref(''),
@@ -38,6 +41,7 @@ watch(
 async function save() {
   if (year.value == null || busy.value) return
   const selected = year.value
+  exportError.value = ''
   busy.value = true
   try {
     const saved = demo
@@ -74,6 +78,7 @@ async function save() {
       :busy="busy"
       :error="exportError"
       @close="confirming = false"
+      @directory-changed="exportError = ''"
       @confirm="save"
     />
     <iframe
