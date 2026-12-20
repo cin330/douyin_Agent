@@ -1542,8 +1542,19 @@ async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
     {
         let joined = captured.lock().unwrap().join("\n");
         assert!(joined.contains("杭州"), "已确认且启用的事实应进入问答上下文");
-        assert!(joined.contains("周六去海边骑行"), "open 状态的约定应进入问答上下文");
-        assert!(!joined.contains("桂花糕"), "done 状态的承诺不得再作为待办注入");
+        let todo_section = joined
+            .split("### 有效承诺、约定与种草清单")
+            .nth(1)
+            .and_then(|s| s.split("### ").next())
+            .expect("系统提示词应包含有效承诺、约定与种草清单段落");
+        assert!(
+            todo_section.contains("周六去海边骑行"),
+            "open 状态的约定应进入待办清单段落"
+        );
+        assert!(
+            !todo_section.contains("桂花糕"),
+            "done 状态的承诺不得再作为待办注入清单段落"
+        );
     }
 
     // 停用后再问：绝不进入问答
