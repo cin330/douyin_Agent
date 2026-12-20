@@ -5,9 +5,13 @@ use crate::commands::{
     StatsDataDto, StatsTotalsDto, TopicDto,
 };
 use crate::state::AppState;
+use douyin_core::ai::router::LlmRouter;
 use douyin_core::db::{self, OverviewData};
 use douyin_core::interactions::{
     self, DailyMemoryCardsReport, DailyNotificationPayload, InteractionAnalyticsReport,
+};
+use douyin_core::memories::{
+    self, DualYearComparison, EpisodeItem, MemoryItem, UserFact,
 };
 use douyin_core::profiler;
 use douyin_core::report;
@@ -405,6 +409,162 @@ pub fn take_pending_daily_reminder_impl(state: &AppState) -> Option<DailyNotific
     state.take_daily_reminder()
 }
 
+pub fn list_memory_items_impl(
+    state: &AppState,
+    conv_ids: Option<Vec<String>>,
+    category: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryItem>, String> {
+    let cfg = state.load_config()?;
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    memories::list_memory_items(
+        &conn,
+        conv_ids.as_deref(),
+        category.as_deref(),
+        status.as_deref(),
+        cfg.privacy.include_groups,
+        limit.unwrap_or(100),
+    )
+    .map_err(|e| e.to_user_message())
+}
+
+pub fn update_memory_item_status_impl(
+    state: &AppState,
+    id: String,
+    status: String,
+) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    memories::update_memory_item_status(&conn, &id, &status).map_err(|e| e.to_user_message())
+}
+
+pub fn delete_memory_item_impl(state: &AppState, id: String) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    memories::delete_memory_item(&conn, &id).map_err(|e| e.to_user_message())
+}
+
+pub async fn extract_memory_items_impl(state: &AppState, use_llm: bool) -> Result<usize, String> {
+    let cfg = state.load_config()?;
+    if use_llm {
+        let router = LlmRouter::from_config(&cfg, Some(&state.paths));
+        memories::extract_memory_items_with_router(
+            &state.paths,
+            &router,
+            cfg.privacy.masking,
+            cfg.privacy.include_groups,
+            40,
+        )
+        .await
+        .map_err(|e| e.to_user_message())
+    } else {
+        let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+        let inserted = memories::extract_memory_items_rule_based(&conn, cfg.privacy.include_groups)
+            .map_err(|e| e.to_user_message())?;
+        let _ = memories::build_episodes(&conn, cfg.privacy.include_groups);
+        Ok(inserted)
+    }
+}
+
+pub fn list_episodes_impl(
+    state: &AppState,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<EpisodeItem>, String> {
+    let cfg = state.load_config()?;
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    let filter = StatsFilter {
+        year,
+        since,
+        until,
+        conv_ids,
+        include_groups: cfg.privacy.include_groups,
+    };
+    memories::list_episodes(&conn, &filter, limit.unwrap_or(60)).map_err(|e| e.to_user_message())
+}
+
+pub fn compare_years_impl(
+    state: &AppState,
+    year_a: i32,
+    year_b: i32,
+    conv_ids: Option<Vec<String>>,
+) -> Result<DualYearComparison, String> {
+    let cfg = state.load_config()?;
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
+        return memories::compare_years(
+            &mem,
+            &state.paths,
+            year_a,
+            year_b,
+            conv_ids.as_deref(),
+            cfg.privacy.include_groups,
+        )
+        .map_err(|e| e.to_user_message());
+    };
+    memories::compare_years(
+        &conn,
+        &state.paths,
+        year_a,
+        year_b,
+        conv_ids.as_deref(),
+        cfg.privacy.include_groups,
+    )
+    .map_err(|e| e.to_user_message())
+}
+
+pub fn list_user_facts_impl(
+    state: &AppState,
+    conv_id: Option<String>,
+    include_disabled: bool,
+) -> Result<Vec<UserFact>, String> {
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    memories::list_user_facts(&conn, conv_id.as_deref(), include_disabled)
+        .map_err(|e| e.to_user_message())
+}
+
+pub fn save_user_fact_impl(
+    state: &AppState,
+    id: Option<String>,
+    conv_id: Option<String>,
+    content: String,
+    source_session_id: Option<String>,
+    enabled: Option<bool>,
+) -> Result<UserFact, String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    memories::save_user_fact(
+        &conn,
+        id.as_deref(),
+        conv_id.as_deref(),
+        &content,
+        source_session_id.as_deref(),
+        enabled.unwrap_or(true),
+    )
+    .map_err(|e| e.to_user_message())
+}
+
+pub fn toggle_user_fact_impl(
+    state: &AppState,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    memories::toggle_user_fact(&conn, &id, enabled).map_err(|e| e.to_user_message())
+}
+
+pub fn delete_user_fact_impl(state: &AppState, id: String) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    memories::delete_user_fact(&conn, &id).map_err(|e| e.to_user_message())
+}
+
 pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
@@ -559,6 +719,106 @@ pub fn take_pending_daily_reminder(
     state: tauri::State<'_, AppState>,
 ) -> Option<DailyNotificationPayload> {
     take_pending_daily_reminder_impl(&state)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn list_memory_items(
+    state: tauri::State<'_, AppState>,
+    conv_ids: Option<Vec<String>>,
+    category: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryItem>, String> {
+    list_memory_items_impl(&state, conv_ids, category, status, limit)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn update_memory_item_status(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    status: String,
+) -> Result<(), String> {
+    update_memory_item_status_impl(&state, id, status)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn delete_memory_item(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_memory_item_impl(&state, id)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn extract_memory_items(
+    state: tauri::State<'_, AppState>,
+    use_llm: Option<bool>,
+) -> Result<usize, String> {
+    extract_memory_items_impl(&state, use_llm.unwrap_or(false)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn list_episodes(
+    state: tauri::State<'_, AppState>,
+    year: Option<i32>,
+    conv_ids: Option<Vec<String>>,
+    since: Option<i64>,
+    until: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<EpisodeItem>, String> {
+    list_episodes_impl(&state, year, conv_ids, since, until, limit)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn compare_years(
+    state: tauri::State<'_, AppState>,
+    year_a: i32,
+    year_b: i32,
+    conv_ids: Option<Vec<String>>,
+) -> Result<DualYearComparison, String> {
+    compare_years_impl(&state, year_a, year_b, conv_ids)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn list_user_facts(
+    state: tauri::State<'_, AppState>,
+    conv_id: Option<String>,
+    include_disabled: Option<bool>,
+) -> Result<Vec<UserFact>, String> {
+    list_user_facts_impl(&state, conv_id, include_disabled.unwrap_or(true))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn save_user_fact(
+    state: tauri::State<'_, AppState>,
+    id: Option<String>,
+    conv_id: Option<String>,
+    content: String,
+    source_session_id: Option<String>,
+    enabled: Option<bool>,
+) -> Result<UserFact, String> {
+    save_user_fact_impl(&state, id, conv_id, content, source_session_id, enabled)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn toggle_user_fact(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    toggle_user_fact_impl(&state, id, enabled)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn delete_user_fact(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_user_fact_impl(&state, id)
 }
 
 #[cfg(feature = "desktop")]

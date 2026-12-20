@@ -9,6 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::index::{KeywordStore, VectorStore};
 use crate::llm::LlmClient;
 use crate::masking::Masker;
+use crate::memories::{build_episodes, extract_memory_items_rule_based};
 use crate::stats::{compute as compute_stats, stats_card, StatsFilter};
 use crate::textutil::add_words;
 use crate::video_topics::classify_pending_with_router;
@@ -330,7 +331,9 @@ pub async fn build(
     }
     report.seconds_embed = t_emb.elapsed().as_secs_f64();
 
-    // 4. 统计卡片
+    // 4. 统计卡片、承诺/约定规则初筛（去重并保留已处理状态）与事件摘要
+    let _ = extract_memory_items_rule_based(&conn, cfg.privacy.include_groups)?;
+    let _ = build_episodes(&conn, cfg.privacy.include_groups)?;
     let st = compute_stats(
         &conn,
         &StatsFilter {

@@ -4,13 +4,17 @@ import type {
   AvailableContact,
   ContactGroup,
   DailyMemoryCardsReport,
+  DualYearComparison,
+  EpisodeItem,
   InteractionAnalyticsReport,
+  MemoryItem,
   Original,
   ProfileData,
   ProfileScopeOptions,
   Session,
   StatsData,
   StatsFilterOptions,
+  UserFact,
 } from './types'
 
 // 浏览器只演示交互，不访问磁盘、登录凭据或外部服务。
@@ -289,6 +293,67 @@ function scopeTitle(opts?: ProfileScopeOptions): string {
 }
 
 let builtAt = Date.parse('2026-12-15T19:32:00') / 1000
+let demoMemoryItems: MemoryItem[] = [
+  {
+    id: 'mi-demo-1',
+    convId: '0',
+    contactName: '小满',
+    category: 'plan',
+    summary: '周六去湖边骑车拍日落，四点南门见',
+    quoteMsgId: 'msg-demo-1',
+    quoteText: '周六去湖边骑车吧，四点南门见，还能拍日落。',
+    ts: Math.floor(Date.parse('2026-10-12T21:16:00') / 1000),
+    time: '2026-10-12 21:16',
+    status: 'open',
+  },
+  {
+    id: 'mi-demo-2',
+    convId: '1',
+    contactName: '阿远',
+    category: 'promise',
+    summary: '下次请你吃火锅，说到做到',
+    quoteMsgId: 'msg-demo-2',
+    quoteText: '下次请你吃火锅，说到做到！',
+    ts: Math.floor(Date.parse('2026-09-20T20:40:00') / 1000),
+    time: '2026-09-20 20:40',
+    status: 'open',
+  },
+  {
+    id: 'mi-demo-3',
+    convId: '2',
+    contactName: '橘子汽水',
+    category: 'wishlist',
+    summary: '种草了巷子口那家酸种面包店，好想去吃',
+    quoteMsgId: 'msg-demo-3',
+    quoteText: '种草了巷子口那家酸种面包店，好想去吃。',
+    ts: Math.floor(Date.parse('2026-08-05T14:22:00') / 1000),
+    time: '2026-08-05 14:22',
+    status: 'open',
+  },
+  {
+    id: 'mi-demo-4',
+    convId: '3',
+    contactName: '林小夏',
+    category: 'recommendation',
+    summary: '强烈推荐你看那部徒步纪录片',
+    quoteMsgId: 'msg-demo-4',
+    quoteText: '强烈推荐你看那部徒步纪录片，风景太治愈了。',
+    ts: Math.floor(Date.parse('2025-11-18T22:10:00') / 1000),
+    time: '2025-11-18 22:10',
+    status: 'done',
+  },
+]
+let demoUserFacts: UserFact[] = [
+  {
+    id: 'fact-demo-1',
+    convId: '',
+    contactName: null,
+    content: '偏好清淡饮食，周末更喜欢户外散步或骑行',
+    sourceSessionId: 'demo-seed',
+    createdAt: Math.floor(Date.parse('2026-10-01T10:00:00') / 1000),
+    enabled: true,
+  },
+]
 const running = new Map<string, () => void>()
 const mock: AppBridge = {
   async getOverview() {
@@ -702,6 +767,197 @@ const mock: AppBridge = {
   async takePendingDailyReminder() {
     return null
   },
+  async listMemoryItems(opts) {
+    const ids = normalizeIds(opts?.convIds)
+    return structuredClone(
+      demoMemoryItems.filter((it) => {
+        if (ids !== null && !ids.includes(it.convId)) return false
+        if (opts?.category && it.category !== opts.category) return false
+        if (opts?.status && it.status !== opts.status) return false
+        return true
+      }),
+    ).slice(0, opts?.limit ?? 100)
+  },
+  async updateMemoryItemStatus(id, status) {
+    const hit = demoMemoryItems.find((it) => it.id === id)
+    if (hit) hit.status = status
+  },
+  async deleteMemoryItem(id) {
+    demoMemoryItems = demoMemoryItems.filter((it) => it.id !== id)
+  },
+  async extractMemoryItems() {
+    await wait(240)
+    return 0
+  },
+  async listEpisodes(year, opts): Promise<EpisodeItem[]> {
+    const ids = normalizeIds(opts?.convIds)
+    const all: EpisodeItem[] = [
+      {
+        id: 'ep-demo-1',
+        convId: '0',
+        contactName: '小满',
+        startTs: Math.floor(Date.parse('2026-10-12T21:10:00') / 1000),
+        endTs: Math.floor(Date.parse('2026-10-12T21:40:00') / 1000),
+        startTime: '2026-10-12 21:10',
+        endTime: '2026-10-12 21:40',
+        msgCount: 14,
+        title: '2026-10-12 · 湖边 / 骑车 / 日落',
+        summary: '小满: 周六去湖边骑车吧，四点南门见；我: 好呀，顺路带相机拍日落',
+      },
+      {
+        id: 'ep-demo-2',
+        convId: '1',
+        contactName: '阿远',
+        startTs: Math.floor(Date.parse('2025-09-20T20:20:00') / 1000),
+        endTs: Math.floor(Date.parse('2025-09-20T21:05:00') / 1000),
+        startTime: '2025-09-20 20:20',
+        endTime: '2025-09-20 21:05',
+        msgCount: 11,
+        title: '2025-09-20 · 火锅 / 周末 / 咖啡',
+        summary: '阿远: 下次请你吃火锅，说到做到；我: 那我先挑家安静的店',
+      },
+    ]
+    return all.filter((ep) => {
+      if (ids !== null && !ids.includes(ep.convId)) return false
+      if (year && !ep.startTime.startsWith(String(year))) return false
+      return true
+    })
+  },
+  async compareYears(yearA, yearB, opts): Promise<DualYearComparison> {
+    const a = stats(yearA, opts)
+    const b = stats(yearB, opts)
+    const msgDiff = b.totals.messages - a.totals.messages
+    const pct = a.totals.messages > 0 ? Math.round((msgDiff / a.totals.messages) * 1000) / 10 : null
+    const keyA = profileScopeKey({ convIds: opts?.convIds, year: yearA })
+    const keyB = profileScopeKey({ convIds: opts?.convIds, year: yearB })
+    const profA = profileStore.get(keyA)
+    const profB = profileStore.get(keyB)
+    const missingProfileYears: number[] = []
+    if (!profA && a.totals.messages > 0) missingProfileYears.push(yearA)
+    if (!profB && b.totals.messages > 0) missingProfileYears.push(yearB)
+    const contactName =
+      opts?.convIds?.length === 1
+        ? (conversations.find((c) => c.id === opts.convIds?.[0])?.name ?? '小满')
+        : '小满'
+    const cid = opts?.convIds?.[0] ?? '0'
+    return {
+      yearA,
+      yearB,
+      statsA: {
+        year: yearA,
+        messages: a.totals.messages,
+        mine: Math.round(a.totals.messages * 0.48),
+        theirs: Math.round(a.totals.messages * 0.52),
+        activeDays: a.totals.activeDays,
+        contacts: a.totals.contacts,
+        shares: a.totals.shares,
+        lateNightRatio: 0.14,
+        topWords: a.words.slice(0, 6),
+        topTopics: a.topics.slice(0, 4).map((t) => [t.name, t.sent + t.received]),
+      },
+      statsB: {
+        year: yearB,
+        messages: b.totals.messages,
+        mine: Math.round(b.totals.messages * 0.51),
+        theirs: Math.round(b.totals.messages * 0.49),
+        activeDays: b.totals.activeDays,
+        contacts: b.totals.contacts,
+        shares: b.totals.shares,
+        lateNightRatio: 0.11,
+        topWords: b.words.slice(0, 6),
+        topTopics: b.topics.slice(0, 4).map((t) => [t.name, t.sent + t.received]),
+      },
+      delta: {
+        messagesDiff: msgDiff,
+        messagesPct: pct,
+        activeDaysDiff: b.totals.activeDays - a.totals.activeDays,
+        sharesDiff: b.totals.shares - a.totals.shares,
+        lateNightRatioDiff: -0.03,
+      },
+      profileA: profA
+        ? {
+            year: yearA,
+            title: profA.title,
+            contentMd: profA.text,
+            manualNotes: profA.manualNotes,
+            updatedAt: profA.updatedAt,
+          }
+        : null,
+      profileB: profB
+        ? {
+            year: yearB,
+            title: profB.title,
+            contentMd: profB.text,
+            manualNotes: profB.manualNotes,
+            updatedAt: profB.updatedAt,
+          }
+        : null,
+      missingProfileYears,
+      highlightsA: [
+        {
+          convId: cid,
+          contactName,
+          sender: contactName,
+          ts: Math.floor(Date.parse(`${yearA}-05-12T21:15:00`) / 1000),
+          time: `${yearA}-05-12 21:15`,
+          text: `${yearA} 年初夏聊起第一次去湖边散步的计划。`,
+          mine: false,
+        },
+      ],
+      highlightsB: [
+        {
+          convId: cid,
+          contactName,
+          sender: '我',
+          ts: Math.floor(Date.parse(`${yearB}-10-12T21:18:00`) / 1000),
+          time: `${yearB}-10-12 21:18`,
+          text: `${yearB} 年秋天已经养成一起骑车看日落的默契。`,
+          mine: true,
+        },
+      ],
+    }
+  },
+  async listUserFacts(opts) {
+    return structuredClone(
+      demoUserFacts.filter((f) => {
+        if (opts?.convId !== undefined && f.convId !== opts.convId) return false
+        if (opts?.includeDisabled === false && !f.enabled) return false
+        return true
+      }),
+    )
+  },
+  async saveUserFact(input) {
+    const content = input.content.trim()
+    if (!content) throw '事实内容不能为空'
+    const cid = input.convId?.trim() ?? ''
+    const existing = input.id ? demoUserFacts.find((f) => f.id === input.id) : undefined
+    const contactName = cid ? (conversations.find((c) => c.id === cid)?.name ?? cid) : null
+    if (existing) {
+      existing.convId = cid
+      existing.contactName = contactName
+      existing.content = content
+      existing.enabled = input.enabled ?? existing.enabled
+      return structuredClone(existing)
+    }
+    const created: UserFact = {
+      id: crypto.randomUUID(),
+      convId: cid,
+      contactName,
+      content,
+      sourceSessionId: input.sourceSessionId ?? '',
+      createdAt: Math.floor(Date.now() / 1000),
+      enabled: input.enabled ?? true,
+    }
+    demoUserFacts = [created, ...demoUserFacts]
+    return structuredClone(created)
+  },
+  async toggleUserFact(id, enabled) {
+    const hit = demoUserFacts.find((f) => f.id === id)
+    if (hit) hit.enabled = enabled
+  },
+  async deleteUserFact(id) {
+    demoUserFacts = demoUserFacts.filter((f) => f.id !== id)
+  },
   async getReport(year) {
     const data = stats(year)
     return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>拾光 · ${year}（演示）</title>
@@ -751,6 +1007,16 @@ const mock: AppBridge = {
       if (index >= reply.length) {
         clearInterval(timer)
         entry.messages.push({ role: 'assistant', text: reply, sources, skills: req.skills })
+        if (!req.replyInStyle && /记住|记一下|其实我|我现在在|我不吃/.test(req.question)) {
+          emit({
+            type: 'memorySuggestion',
+            suggestionId: crypto.randomUUID(),
+            convId: req.contacts?.length === 1 ? req.contacts[0]! : '',
+            content: req.question.replace(/^(请|帮我)?(记住|记一下)[：:，,]?/, '').trim() || req.question,
+            reason: '你主动补充了一条背景事实',
+            sourceSessionId: req.sessionId,
+          })
+        }
         emit({ type: 'done', messageId: crypto.randomUUID() })
       }
     }, 65)

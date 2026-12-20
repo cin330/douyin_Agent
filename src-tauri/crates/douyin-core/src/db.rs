@@ -160,6 +160,45 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_scope_year
     ON profiles(scope_type, scope_key, year) WHERE year IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_scope_alltime
     ON profiles(scope_type, scope_key) WHERE year IS NULL;
+
+CREATE TABLE IF NOT EXISTS memory_items (
+    id           TEXT PRIMARY KEY,
+    conv_id      TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    quote_msg_id TEXT NOT NULL,
+    ts           INTEGER NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'open'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_items_source
+    ON memory_items(conv_id, quote_msg_id);
+CREATE INDEX IF NOT EXISTS idx_memory_items_conv_status
+    ON memory_items(conv_id, status, ts);
+
+CREATE TABLE IF NOT EXISTS user_facts (
+    id                TEXT PRIMARY KEY,
+    conv_id           TEXT NOT NULL DEFAULT '',
+    content           TEXT NOT NULL,
+    source_session_id TEXT NOT NULL DEFAULT '',
+    created_at        INTEGER NOT NULL,
+    enabled           INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_user_facts_conv
+    ON user_facts(conv_id, enabled);
+
+CREATE TABLE IF NOT EXISTS episodes (
+    id            TEXT PRIMARY KEY,
+    conv_id       TEXT NOT NULL,
+    contact_name  TEXT NOT NULL,
+    start_ts      INTEGER NOT NULL,
+    end_ts        INTEGER NOT NULL,
+    msg_count     INTEGER NOT NULL,
+    title         TEXT NOT NULL,
+    summary       TEXT NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episodes_conv_ts
+    ON episodes(conv_id, start_ts);
 "#;
 
 const MIGRATIONS: &[(&str, &str, &str)] = &[

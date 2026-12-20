@@ -198,21 +198,6 @@ pub fn extract_time_intent(question: &str, now: DateTime<Local>) -> TimeIntent {
     let today = now.date_naive();
     let cur_year = today.year();
 
-    let bias = if earliest_re().is_match(question) {
-        TimeBias::Earliest
-    } else if overview_re().is_match(question)
-        || question.contains("今天")
-        || question.contains("昨天")
-        || question.contains("最近")
-        || question.contains("近来")
-        || question.contains("这个月")
-        || question.contains("本月")
-    {
-        TimeBias::Recent
-    } else {
-        TimeBias::None
-    };
-
     // 跨时期变化/对比问句（例如「以前熬夜到几点，今年体检后作息怎么改的」）：不施加单一年度硬过滤，保留前后两段记忆
     let has_past_anchor = ["以前", "之前", "原来", "当初", "刚开始", "最早", "从前"]
         .iter()
@@ -227,6 +212,22 @@ pub fn extract_time_intent(question: &str, now: DateTime<Local>) -> TimeIntent {
             bias: TimeBias::None,
         };
     }
+
+    let bias = if earliest_re().is_match(question) || (has_past_anchor && !has_shift_marker) {
+        TimeBias::Earliest
+    } else if overview_re().is_match(question)
+        || question.contains("今天")
+        || question.contains("昨天")
+        || question.contains("最近")
+        || question.contains("这阵子")
+        || question.contains("近来")
+        || question.contains("这个月")
+        || question.contains("本月")
+    {
+        TimeBias::Recent
+    } else {
+        TimeBias::None
+    };
 
     if let Some(c) = ym_re.captures(question) {
         if let (Ok(y), Ok(m)) = (c[1].parse::<i32>(), c[2].parse::<u32>()) {
@@ -759,7 +760,7 @@ pub fn search_enhanced(
         return Ok(Vec::new());
     }
 
-    // 软时间偏置（最近 / 最早）
+    // 时间感知排序偏置：近期问法引入指数时间衰减，历史/早期问法偏向早期记录
     if opts.bias != TimeBias::None && scores.len() > 1 {
         let all_ids: Vec<String> = scores.keys().cloned().collect();
         let meta_hits = load_hits(conn, &all_ids, None)?;
@@ -769,14 +770,16 @@ pub fn search_enhanced(
             let max_ts = meta_hits.iter().map(|h| h.end_ts).max().unwrap_or(min_ts);
             let span = (max_ts - min_ts).max(1) as f64;
             for h in meta_hits {
-                let norm = match opts.bias {
-                    TimeBias::Recent => (h.end_ts - min_ts) as f64 / span,
+                let weight = match opts.bias {
+                    TimeBias::Recent => {
+                        let age_days = ((max_ts - h.end_ts).max(0) as f64) / 86400.0;
+                        (-age_days / 90.0).exp()
+                    }
                     TimeBias::Earliest => (max_ts - h.start_ts) as f64 / span,
                     TimeBias::None => 0.0,
                 };
                 if let Some(sc) = scores.get_mut(&h.chunk_id) {
-                    // 温和的软时间偏置（0.08 * max_score）：同等相关度下优先近期/早期，不盖过明确语义+关键词命中
-                    *sc += max_score * 0.08 * norm;
+                    *sc += max_score * 0.15 * weight;
                 }
             }
         }
@@ -1474,6 +1477,12 @@ mod tests {
         let recent_q = extract_time_intent("最近都在聊啥", now);
         assert!(recent_q.since.is_none());
         assert_eq!(recent_q.bias, TimeBias::Recent);
+
+        let lately_q = extract_time_intent("这阵子我们约了什么", now);
+        assert_eq!(lately_q.bias, TimeBias::Recent);
+
+        let past_q = extract_time_intent("以前我们聊过什么电影", now);
+        assert_eq!(past_q.bias, TimeBias::Earliest);
 
         let earliest_q = extract_time_intent("我们刚认识那会儿聊了什么", now);
         assert!(earliest_q.since.is_none());

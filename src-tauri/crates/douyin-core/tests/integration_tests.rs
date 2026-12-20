@@ -1315,3 +1315,269 @@ async fn scoped_profile_generation_caches_windows_isolates_legacy_file_and_fuses
         assert!(!joined.contains("A专属特征：爱拍日落"), "切换联系人后不得残留上一人的专属心象");
     }
 }
+
+#[tokio::test]
+async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
+    use chrono::{Local, TimeZone};
+    use douyin_core::memories::{
+        compare_years, delete_user_fact, list_episodes, list_memory_items, list_user_facts,
+        save_user_fact, toggle_user_fact, update_memory_item_status,
+    };
+    use douyin_core::retriever::{extract_time_intent, search_enhanced, SearchOptions, TimeBias};
+    use douyin_core::stats::StatsFilter;
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ScopedInspectResponder {
+            captured_prompts: Arc::clone(&captured),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    paths.ensure().unwrap();
+    let conn = db::connect(&paths).unwrap();
+    conn.execute(
+        "INSERT INTO conversations(id, name, type, msg_count) VALUES ('c_p3', '林小夏', 'private', 10)",
+        [],
+    )
+    .unwrap();
+
+    let ts = |y: i32, m: u32, d: u32, h: u32, min: u32| -> i64 {
+        Local
+            .with_ymd_and_hms(y, m, d, h, min, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+
+    for (id, is_me, t, text) in [
+        ("m24_1", 1, ts(2024, 3, 10, 20, 0), "2024年春天我们在西湖边跑步打卡，以后再一起跑"),
+        ("m24_2", 0, ts(2024, 3, 10, 20, 5), "好呀，下次请你吃桂花糕，说到做到"),
+        ("m24_3", 1, ts(2024, 3, 10, 20, 10), "太棒了，我也记在备忘里"),
+        ("m24_4", 0, ts(2024, 3, 10, 20, 15), "明天见，早点休息"),
+        ("m25_1", 1, ts(2025, 11, 2, 21, 0), "2025年秋天我们在滨江步道跑步打卡，状态比去年好多了"),
+        ("m25_2", 0, ts(2025, 11, 2, 21, 5), "我们约好周六去海边骑行拍照"),
+        ("m25_3", 1, ts(2025, 11, 2, 21, 10), "强烈推荐你看那部骑行纪录片"),
+        ("m25_4", 0, ts(2025, 11, 2, 21, 15), "收到，周末不见不散"),
+    ] {
+        conn.execute(
+            "INSERT INTO messages(id, conv_id, sender_id, sender_name, is_me, ts, type, kind, content) \
+             VALUES (?1, 'c_p3', 'u_p3', '林小夏', ?2, ?3, 0, 'text', ?4)",
+            rusqlite::params![id, is_me, t, text],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "test-key".into();
+    cfg.llm.model = "main-test".into();
+    cfg.privacy.masking = false;
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. 跨年度时间感知检索：最近偏向 2025，以前/刚认识偏向 2024
+    let conn = db::connect(&paths).unwrap();
+    let now = Local.with_ymd_and_hms(2025, 12, 1, 12, 0, 0).earliest().unwrap();
+    assert_eq!(extract_time_intent("最近跑步聊了什么", now).bias, TimeBias::Recent);
+    assert_eq!(extract_time_intent("以前跑步聊了什么", now).bias, TimeBias::Earliest);
+    assert!(extract_time_intent("去年跑步聊了什么", now).since.is_some());
+
+    let recent_hits = search_enhanced(
+        &conn,
+        emb.as_ref(),
+        "跑步打卡",
+        &cfg.retrieval,
+        &SearchOptions {
+            conv_ids: Some(&["c_p3".into()]),
+            bias: TimeBias::Recent,
+            k: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(recent_hits.len(), 1);
+    assert!(recent_hits[0].text.contains("2025年秋天"), "Recent 偏置应优先返回 2025 记录");
+
+    let earliest_hits = search_enhanced(
+        &conn,
+        emb.as_ref(),
+        "跑步打卡",
+        &cfg.retrieval,
+        &SearchOptions {
+            conv_ids: Some(&["c_p3".into()]),
+            bias: TimeBias::Earliest,
+            k: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(earliest_hits.len(), 1);
+    assert!(earliest_hits[0].text.contains("2024年春天"), "Earliest 偏置应优先返回 2024 记录");
+
+    // 2. 承诺/约定去重 + 重建保留 done 状态 + 事件摘要 + 双年度对比
+    let items1 = list_memory_items(&conn, Some(&["c_p3".into()]), None, None, false, 20).unwrap();
+    assert!(items1.len() >= 3);
+    let done_target = items1.iter().find(|it| it.summary.contains("桂花糕")).unwrap();
+    update_memory_item_status(&conn, &done_target.id, "done").unwrap();
+    let eps = list_episodes(&conn, &StatsFilter::default(), 20).unwrap();
+    assert_eq!(eps.len(), 2);
+    let cmp = compare_years(&conn, &paths, 2024, 2025, Some(&["c_p3".into()]), false).unwrap();
+    assert_eq!(cmp.stats_a.messages, 4);
+    assert_eq!(cmp.stats_b.messages, 4);
+    assert_eq!(cmp.missing_profile_years, vec![2024, 2025]);
+    drop(conn);
+
+    // 重新 build：不得覆盖已处理状态，不得产生重复条目
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let conn = db::connect(&paths).unwrap();
+    let items2 = list_memory_items(&conn, Some(&["c_p3".into()]), None, None, false, 20).unwrap();
+    assert_eq!(items2.len(), items1.len());
+    assert_eq!(
+        items2.iter().find(|it| it.id == done_target.id).unwrap().status,
+        "done"
+    );
+    drop(conn);
+
+    // 3. ask_stream 发出 MemorySuggestion 但绝不自动落库；确认后注入；停用/删除后立刻排除
+    let mut events = Vec::new();
+    let llm1 = Arc::new(LlmClient::new(cfg.llm.clone()));
+    ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-p3".into(),
+            question: "记住我现在已经搬到杭州工作了".into(),
+            contacts: Some(vec!["c_p3".into()]),
+            since_ts: None,
+            until_ts: None,
+            enabled_skills: None,
+            reply_in_style: false,
+        },
+        Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+        Some(llm1),
+        None,
+        |ev| events.push(ev),
+    )
+    .await
+    .unwrap();
+
+    let suggestion = events.iter().find_map(|ev| match ev {
+        StreamEvent::MemorySuggestion {
+            conv_id,
+            content,
+            source_session_id,
+            ..
+        } => Some((conv_id.clone(), content.clone(), source_session_id.clone())),
+        _ => None,
+    });
+    let (sug_conv, sug_content, sug_sess) = suggestion.expect("应发出 MemorySuggestion 提议事件");
+    assert_eq!(sug_conv, "c_p3");
+    assert!(sug_content.contains("杭州"));
+    assert_eq!(sug_sess, "sess-p3");
+
+    // 未经用户确认前，user_facts 必须为空
+    let conn = db::connect(&paths).unwrap();
+    assert!(list_user_facts(&conn, None, true).unwrap().is_empty());
+
+    // 用户确认保存后，后续问答应注入该事实和 open 约定，但不含 done 承诺
+    let saved = save_user_fact(
+        &conn,
+        None,
+        Some(&sug_conv),
+        &sug_content,
+        Some(&sug_sess),
+        true,
+    )
+    .unwrap();
+    drop(conn);
+
+    captured.lock().unwrap().clear();
+    let llm2 = Arc::new(LlmClient::new(cfg.llm.clone()));
+    ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-p3".into(),
+            question: "我们最近有什么约定？".into(),
+            contacts: Some(vec!["c_p3".into()]),
+            since_ts: None,
+            until_ts: None,
+            enabled_skills: None,
+            reply_in_style: false,
+        },
+        Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+        Some(llm2),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    {
+        let joined = captured.lock().unwrap().join("\n");
+        assert!(joined.contains("杭州"), "已确认且启用的事实应进入问答上下文");
+        assert!(joined.contains("周六去海边骑行"), "open 状态的约定应进入问答上下文");
+        assert!(!joined.contains("桂花糕"), "done 状态的承诺不得再作为待办注入");
+    }
+
+    // 停用后再问：绝不进入问答
+    let conn = db::connect(&paths).unwrap();
+    toggle_user_fact(&conn, &saved.id, false).unwrap();
+    drop(conn);
+    captured.lock().unwrap().clear();
+    let llm3 = Arc::new(LlmClient::new(cfg.llm.clone()));
+    ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-p3".into(),
+            question: "我现在在哪工作？".into(),
+            contacts: Some(vec!["c_p3".into()]),
+            since_ts: None,
+            until_ts: None,
+            enabled_skills: None,
+            reply_in_style: false,
+        },
+        Some(Arc::clone(&emb) as Arc<dyn Embedder>),
+        Some(llm3),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    {
+        let joined = captured.lock().unwrap().join("\n");
+        assert!(!joined.contains("搬到杭州工作"), "停用的事实卡片绝不能进入后续问答");
+    }
+
+    // 删除后同样清空
+    let conn = db::connect(&paths).unwrap();
+    delete_user_fact(&conn, &saved.id).unwrap();
+    assert!(list_user_facts(&conn, None, true).unwrap().is_empty());
+}

@@ -103,6 +103,37 @@ const desktop: AppBridge = {
     return invoke('get_daily_memory_cards', args)
   },
   takePendingDailyReminder: () => invoke('take_pending_daily_reminder'),
+  listMemoryItems: (opts) => {
+    const args: Record<string, unknown> = {}
+    if (opts?.convIds !== undefined && opts.convIds !== null) args.convIds = opts.convIds
+    if (opts?.category) args.category = opts.category
+    if (opts?.status) args.status = opts.status
+    if (opts?.limit != null) args.limit = opts.limit
+    return invoke('list_memory_items', args)
+  },
+  updateMemoryItemStatus: (id, status) => invoke('update_memory_item_status', { id, status }),
+  deleteMemoryItem: (id) => invoke('delete_memory_item', { id }),
+  extractMemoryItems: (useLlm = false) => invoke('extract_memory_items', { useLlm }),
+  listEpisodes: (year, opts) =>
+    invoke('list_episodes', {
+      year,
+      ...statsFilterArgs(opts),
+      ...(opts?.limit != null ? { limit: opts.limit } : {}),
+    }),
+  compareYears: (yearA, yearB, opts) =>
+    invoke('compare_years', {
+      yearA,
+      yearB,
+      ...(opts?.convIds !== undefined && opts.convIds !== null ? { convIds: opts.convIds } : {}),
+    }),
+  listUserFacts: (opts) =>
+    invoke('list_user_facts', {
+      ...(opts?.convId !== undefined ? { convId: opts.convId } : {}),
+      ...(opts?.includeDisabled !== undefined ? { includeDisabled: opts.includeDisabled } : {}),
+    }),
+  saveUserFact: (input) => invoke('save_user_fact', input),
+  toggleUserFact: (id, enabled) => invoke('toggle_user_fact', { id, enabled }),
+  deleteUserFact: (id) => invoke('delete_user_fact', { id }),
   getReport: (year) => invoke('get_report', { year }),
   exportReport: (year) => invoke('export_report', { year }),
   listSessions: () => invoke('list_sessions'),

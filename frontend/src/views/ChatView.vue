@@ -13,10 +13,21 @@ import {
   MessageCircle,
   Feather,
   RotateCcw,
+  BookmarkCheck,
+  Check,
+  X,
+  Trash2,
 } from '@lucide/vue'
 import { useChat } from '../stores/chat'
-import { useApp } from '../stores/app'
-import { demo, bridge, type ChunkHit, type Rank } from '../api/bridge'
+import { useApp, failure } from '../stores/app'
+import {
+  demo,
+  bridge,
+  type ChunkHit,
+  type MemorySuggestion,
+  type Rank,
+  type UserFact,
+} from '../api/bridge'
 import MarkdownStream from '../components/MarkdownStream.vue'
 import CitationDrawer from '../components/CitationDrawer.vue'
 import Overlay from '../components/Overlay.vue'
@@ -42,6 +53,95 @@ const examples = [
 const thread = ref<HTMLElement>(),
   box = ref<HTMLTextAreaElement>()
 const contacts = ref<Rank[]>()
+const facts = ref<UserFact[]>([])
+const loadingFacts = ref(false)
+const factDraft = ref('')
+const factConvId = ref('')
+const editingFactId = ref<string | undefined>()
+const savingFact = ref(false)
+
+async function openFactsModal() {
+  modal.value = '记忆卡片'
+  loadingFacts.value = true
+  try {
+    facts.value = await bridge.listUserFacts({ includeDisabled: true })
+    if (!contacts.value?.length) {
+      contacts.value = (await bridge.getStats(null)).contacts
+    }
+  } catch (e) {
+    app.toast(failure(e))
+  } finally {
+    loadingFacts.value = false
+  }
+}
+
+async function submitFact() {
+  const content = factDraft.value.trim()
+  if (!content || savingFact.value) return
+  savingFact.value = true
+  try {
+    await bridge.saveUserFact({
+      id: editingFactId.value,
+      convId: factConvId.value,
+      content,
+      sourceSessionId: chat.current || 'manual',
+      enabled: true,
+    })
+    factDraft.value = ''
+    factConvId.value = ''
+    editingFactId.value = undefined
+    facts.value = await bridge.listUserFacts({ includeDisabled: true })
+    app.toast('记忆卡片已保存')
+  } catch (e) {
+    app.toast(failure(e))
+  } finally {
+    savingFact.value = false
+  }
+}
+
+function editFact(f: UserFact) {
+  editingFactId.value = f.id
+  factConvId.value = f.convId
+  factDraft.value = f.content
+}
+
+async function toggleFact(f: UserFact) {
+  try {
+    await bridge.toggleUserFact(f.id, !f.enabled)
+    f.enabled = !f.enabled
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+async function removeFact(id: string) {
+  try {
+    await bridge.deleteUserFact(id)
+    facts.value = facts.value.filter((f) => f.id !== id)
+    app.toast('记忆卡片已删除')
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+async function confirmSuggestion(sug: MemorySuggestion) {
+  try {
+    await bridge.saveUserFact({
+      convId: sug.convId,
+      content: sug.content,
+      sourceSessionId: sug.sourceSessionId,
+      enabled: true,
+    })
+    sug.state = 'saved'
+    app.toast('已记住这条事实，可在「记忆卡片」中随时停用或删除')
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+function dismissSuggestion(sug: MemorySuggestion) {
+  sug.state = 'dismissed'
+}
 const filtered = computed(() => {
   const q = search.value.toLowerCase()
   return (contacts.value ?? app.stats?.contacts ?? []).filter((c) =>
@@ -154,7 +254,10 @@ function retryMessage(index: number) {
   <div class="chat">
     <header class="between">
       <h1>栖语 AI</h1>
-      <button @click="newChat"><Plus />新建对话 <small>Ctrl K</small></button>
+      <div class="row">
+        <button class="quiet" @click="openFactsModal"><BookmarkCheck />记忆卡片</button>
+        <button @click="newChat"><Plus />新建对话 <small>Ctrl K</small></button>
+      </div>
     </header>
     <div class="row filters wrap">
       <button :class="{ on: selected.length }" @click="people">
@@ -205,7 +308,69 @@ function retryMessage(index: number) {
       </div>
       <article v-for="(m, i) in messages" :key="i" :class="m.role">
         <div v-if="m.role === 'user'">{{ m.text }}</div>
-        <template v-else>
+        <template v-else-if="modal === '记忆卡片'">
+      <small>
+        仅「已确认且启用」的记忆卡片会参与后续问答；停用或删除后立即失效。
+      </small>
+      <div class="stack fact-form">
+        <select v-model="factConvId" aria-label="归属对象">
+          <option value="">全局（所有对话生效）</option>
+          <option v-for="c in contacts ?? app.stats?.contacts ?? []" :key="c.id" :value="c.id">
+            仅关于：{{ c.name }}
+          </option>
+        </select>
+        <input
+          v-model="factDraft"
+          placeholder="例如：我现在在杭州工作，平时不吃香菜"
+          aria-label="新增或编辑记忆卡片"
+        />
+        <div class="row">
+          <button
+            class="primary"
+            :disabled="!factDraft.trim() || savingFact"
+            @click="submitFact"
+          >
+            {{ editingFactId ? '更新卡片' : '新增记忆卡片' }}
+          </button>
+          <button
+            v-if="editingFactId"
+            class="quiet"
+            @click="editingFactId = undefined; factDraft = ''; factConvId = ''"
+          >
+            取消编辑
+          </button>
+        </div>
+      </div>
+      <p v-if="loadingFacts"><small>正在读取记忆卡片…</small></p>
+      <p v-else-if="!facts.length"><small>暂无记忆卡片。可在上方手动添加，或在对话中确认栖语的提议。</small></p>
+      <div v-else class="checklist stack">
+        <div v-for="f in facts" :key="f.id" class="panel stack fact-row">
+          <div class="between wrap">
+            <strong>{{ f.contactName ? `关于 ${f.contactName}` : '全局事实' }}</strong>
+            <label class="row">
+              <small>{{ f.enabled ? '已启用' : '已停用' }}</small>
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="f.enabled"
+                @change="toggleFact(f)"
+              />
+            </label>
+          </div>
+          <p>{{ f.content }}</p>
+          <div class="between wrap">
+            <small>来源会话：{{ f.sourceSessionId || '手动添加' }}</small>
+            <div class="row">
+              <button class="quiet" @click="editFact(f)">编辑</button>
+              <button class="quiet" title="删除" @click="removeFact(f.id)">
+                <Trash2 />删除
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+    <template v-else>
           <div class="row"><img class="app-avatar" src="/icon-192.png" width="26" alt="" />栖语 AI</div>
           <MarkdownStream
             :text="
@@ -235,6 +400,29 @@ function retryMessage(index: number) {
               [{{ n + 1 }}] {{ hit.sender }} · {{ hit.time }}
             </button>
           </div>
+          <div
+            v-if="m.memorySuggestion && m.memorySuggestion.state === 'pending'"
+            class="panel stack memory-suggestion-card"
+            role="region"
+            aria-label="记忆提议"
+          >
+            <div class="between wrap">
+              <strong>是否记住这条事实？</strong>
+              <small>{{ m.memorySuggestion.reason }} · 未确认前不会写入</small>
+            </div>
+            <input v-model="m.memorySuggestion.content" aria-label="记忆内容" />
+            <div class="row wrap">
+              <button class="primary" @click="confirmSuggestion(m.memorySuggestion)">
+                <Check />确认记住
+              </button>
+              <button class="quiet" @click="dismissSuggestion(m.memorySuggestion)">
+                <X />忽略
+              </button>
+            </div>
+          </div>
+          <small v-else-if="m.memorySuggestion?.state === 'saved'" class="muted-note">
+            已保存至「记忆卡片」
+          </small>
         </template>
       </article>
     </div>
@@ -299,6 +487,68 @@ function retryMessage(index: number) {
         ><button class="primary" @click="modal = ''" :disabled="!!(since && until && since > until)">
           完成
         </button>
+      </div>
+    </template>
+    <template v-else-if="modal === '记忆卡片'">
+      <small>
+        仅「已确认且启用」的记忆卡片会参与后续问答；停用或删除后立即失效。
+      </small>
+      <div class="stack fact-form">
+        <select v-model="factConvId" aria-label="归属对象">
+          <option value="">全局（所有对话生效）</option>
+          <option v-for="c in contacts ?? app.stats?.contacts ?? []" :key="c.id" :value="c.id">
+            仅关于：{{ c.name }}
+          </option>
+        </select>
+        <input
+          v-model="factDraft"
+          placeholder="例如：我现在在杭州工作，平时不吃香菜"
+          aria-label="新增或编辑记忆卡片"
+        />
+        <div class="row">
+          <button
+            class="primary"
+            :disabled="!factDraft.trim() || savingFact"
+            @click="submitFact"
+          >
+            {{ editingFactId ? '更新卡片' : '新增记忆卡片' }}
+          </button>
+          <button
+            v-if="editingFactId"
+            class="quiet"
+            @click="editingFactId = undefined; factDraft = ''; factConvId = ''"
+          >
+            取消编辑
+          </button>
+        </div>
+      </div>
+      <p v-if="loadingFacts"><small>正在读取记忆卡片…</small></p>
+      <p v-else-if="!facts.length"><small>暂无记忆卡片。可在上方手动添加，或在对话中确认栖语的提议。</small></p>
+      <div v-else class="checklist stack">
+        <div v-for="f in facts" :key="f.id" class="panel stack fact-row">
+          <div class="between wrap">
+            <strong>{{ f.contactName ? `关于 ${f.contactName}` : '全局事实' }}</strong>
+            <label class="row">
+              <small>{{ f.enabled ? '已启用' : '已停用' }}</small>
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="f.enabled"
+                @change="toggleFact(f)"
+              />
+            </label>
+          </div>
+          <p>{{ f.content }}</p>
+          <div class="between wrap">
+            <small>来源会话：{{ f.sourceSessionId || '手动添加' }}</small>
+            <div class="row">
+              <button class="quiet" @click="editFact(f)">编辑</button>
+              <button class="quiet" title="删除" @click="removeFact(f.id)">
+                <Trash2 />删除
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </template>
     <template v-else>

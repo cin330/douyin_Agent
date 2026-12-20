@@ -19,6 +19,7 @@ pub mod interactions;
 pub mod llm;
 pub mod loader;
 pub mod masking;
+pub mod memories;
 pub mod profiler;
 pub mod providers;
 pub mod report;

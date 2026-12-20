@@ -90,6 +90,16 @@ export const useChat = defineStore('chat', () => {
             pending += event.text
             frame ||= requestAnimationFrame(() => flush?.())
             break
+          case 'memorySuggestion':
+            reply.memorySuggestion = {
+              suggestionId: event.suggestionId,
+              convId: event.convId,
+              content: event.content,
+              reason: event.reason,
+              sourceSessionId: event.sourceSessionId,
+              state: 'pending',
+            }
+            break
           case 'done':
             reply.messageId = event.messageId
             finish()
