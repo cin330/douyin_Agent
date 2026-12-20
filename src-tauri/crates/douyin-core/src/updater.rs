@@ -227,7 +227,7 @@ pub async fn check_for_updates(
         .timeout(Duration::from_secs(15))
         .user_agent(format!("qiyu-desktop/{}", current))
         .build()
-        .map_err(|e| CoreError::Http(format!("初始化更新检查客户端失败：{}", e)))?;
+        .map_err(|e| CoreError::Task(format!("初始化更新检查客户端失败：{}", e)))?;
 
     let resp = client
         .get(&url)
@@ -235,7 +235,7 @@ pub async fn check_for_updates(
         .send()
         .await
         .map_err(|e| {
-            CoreError::Http(format!(
+            CoreError::Task(format!(
                 "无法连接到更新服务器（GitHub Releases），请检查网络或代理设置后重试：{}",
                 e
             ))
@@ -256,12 +256,12 @@ pub async fn check_for_updates(
         });
     }
     if status.as_u16() == 403 || status.as_u16() == 429 {
-        return Err(CoreError::Http(
+        return Err(CoreError::Task(
             "GitHub 接口访问频率受限，请稍后再试，或直接打开 Releases 页面查看。".to_string(),
         ));
     }
     if !status.is_success() {
-        return Err(CoreError::Http(format!(
+        return Err(CoreError::Task(format!(
             "检查更新失败：服务器返回 HTTP {}，请稍后重试。",
             status.as_u16()
         )));
@@ -270,7 +270,7 @@ pub async fn check_for_updates(
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| CoreError::Http(format!("解析更新信息失败：{}", e)))?;
+        .map_err(|e| CoreError::Task(format!("解析更新信息失败：{}", e)))?;
 
     let raw_tag = body
         .get("tag_name")
