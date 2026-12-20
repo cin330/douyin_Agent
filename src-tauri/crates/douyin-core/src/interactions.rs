@@ -1704,7 +1704,9 @@ mod tests {
         // 跨午夜 23:50, 23:55, 次日 00:05 共 3 条消息但仅计 1 个深夜；03:00:00 不计入
         assert_eq!(st.late_night_messages, 3);
         assert_eq!(st.late_night_nights, 1);
-        assert_eq!(st.their_reply_median_secs, Some(0));
+        // 对方两次回复：23:50->23:55 (300秒) 与 09:00:00->09:00:00 (0秒)，中位数为 150 秒
+        assert_eq!(st.their_reply_samples, 2);
+        assert_eq!(st.their_reply_median_secs, Some(150));
     }
 
     #[test]
