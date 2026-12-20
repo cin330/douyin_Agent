@@ -260,7 +260,10 @@ pub async fn compact_history_if_needed(
         };
     }
 
-    let cache_ref = cache.unwrap_or_else(global_compaction_cache);
+    let cache_ref: &CompactionCache = match cache {
+        Some(c) => c,
+        None => global_compaction_cache(),
+    };
     let key = history_chain_sha256(older);
     if let Some(cached_summary) = cache_ref.get(&key) {
         return CompactionOutcome {
