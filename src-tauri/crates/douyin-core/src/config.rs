@@ -900,6 +900,7 @@ pub fn save_config_with_store(
     update_section(&mut root, "profile", &cfg.profile, &default.profile)?;
     update_section(&mut root, "privacy", &cfg.privacy, &default.privacy)?;
     update_section(&mut root, "collector", &cfg.collector, &default.collector)?;
+    update_section(&mut root, "notifications", &cfg.notifications, &default.notifications)?;
 
     if let Some(owner) = &cfg.owner_id {
         root.insert(
