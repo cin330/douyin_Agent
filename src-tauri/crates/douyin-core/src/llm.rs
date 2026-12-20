@@ -833,7 +833,7 @@ impl LlmClient {
                         on_delta(&rem);
                     }
                     turn.tool_calls = finalize_tool_calls(tc_map);
-                    apply_inline_tool_fallback(&mut turn);
+                    apply_inline_tool_fallback(turn);
                     return Ok(());
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(data) {
@@ -905,7 +905,7 @@ impl LlmClient {
             on_delta(&rem);
         }
         turn.tool_calls = finalize_tool_calls(tc_map);
-        apply_inline_tool_fallback(&mut turn);
+        apply_inline_tool_fallback(turn);
         // 若流在未收到 [DONE] 且没有 finish_reason、没有 tool_calls 时提前 EOF 且已吐出部分正文，
         // 判定为传输中断，触发断线自动续写。
         if turn.finish_reason.is_none()
