@@ -93,6 +93,7 @@ export const useApp = defineStore('app', () => {
   const personsLoaded = ref(false)
   const activePersonId = ref<string | null>(null)
   const pendingReminderTarget = ref<DailyNotificationPayload | null>(null)
+  const archiveTarget = ref<{ convId: string; msgId?: string; date?: string; kind?: string }>()
   const stats = ref<StatsData>()
   const error = ref('')
   const loading = ref(false)
@@ -506,6 +507,7 @@ export const useApp = defineStore('app', () => {
   return {
     dark,
     overview,
+    archiveTarget,
     stats,
     year,
     scopeMode,

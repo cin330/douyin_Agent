@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useArchiveNavigation } from '../stores/nav'
+const goArchive=useArchiveNavigation()
 import { computed, ref, watch } from 'vue'
 import {
   CheckCircle2,
@@ -321,6 +323,7 @@ watch(
               </div>
             </div>
             <p>{{ it.summary }}</p>
+            <button class="quiet" v-if="it.quoteMsgId" @click="goArchive(it.convId,it.quoteMsgId)">在档案中查看</button>
             <small v-if="it.quoteText && it.quoteText !== it.summary">原话：{{ it.quoteText }}</small>
           </article>
         </div>
@@ -473,6 +476,7 @@ watch(
           <small>{{ m.time }}</small>
         </div>
         <p>{{ m.text }}</p>
+        <button class="quiet" v-if="m.convId && m.msgId" @click="goArchive(m.convId,m.msgId)">在档案中查看</button>
       </div>
     </div>
   </Overlay>

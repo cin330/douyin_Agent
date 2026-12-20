@@ -1,5 +1,7 @@
 //! Tauri IPC 命令与前后端 DTO 契约（与 `frontend/src/api/types.ts` 严格一致）。
 
+#[cfg(feature = "desktop")]
+pub mod archive;
 pub mod chat;
 pub mod memory;
 pub mod setup;
@@ -175,6 +177,9 @@ pub struct AvailableContactDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsDataDto {
+    pub monthly_top_contacts: Vec<douyin_core::stats::MonthlyLeader>,
+    pub most_reciprocal_contacts: Vec<douyin_core::stats::ReciprocalContact>,
+    pub top_stickers: Vec<String>,
     pub totals: StatsTotalsDto,
     pub monthly: Vec<MonthlyDto>,
     pub heatmap: Vec<Vec<i64>>,
@@ -194,6 +199,7 @@ pub struct StatsDataDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalDto {
+    pub msg_id: String,
     pub sender: String,
     pub time: String,
     pub text: String,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Exclusions from '../components/Exclusions.vue'
 import QuickSettings from "../components/QuickSettings.vue"
 import { ref, computed, watch } from 'vue'
 import {
@@ -288,6 +289,7 @@ function formatPublishedDate(iso?: string | null): string {
       </section>
       <section class="panel stack">
         <h2 class="row"><ShieldCheck />隐私与数据</h2>
+        <Exclusions />
         <label class="between"
           ><div>发送前脱敏<small>向云端发送前替换手机号、邮箱、链接等敏感信息。</small></div>
           <input type="checkbox" role="switch" v-model="cfg.privacy.masking"

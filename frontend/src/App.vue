@@ -3,6 +3,7 @@ import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   LibraryBig,
+  Archive,
   MessagesSquare,
   RefreshCw,
   Settings2,
@@ -32,6 +33,7 @@ const app = useApp(),
   route = useRoute()
 const nav = [
   ['/memory', '记忆空间', LibraryBig],
+  ['/archive', '聊天档案', Archive],
   ['/chat', '栖语 AI', MessagesSquare],
   ['/sync', '记忆同步', RefreshCw],
   ['/setup', '模型设置', Settings2],

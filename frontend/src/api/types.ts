@@ -104,6 +104,9 @@ export interface LatestNight {
   contact: string
 }
 export interface StatsData {
+  monthlyTopContacts?: {month:string;convId:string;name:string;messages:number;share:number;streak:number}[]
+  mostReciprocalContacts?: {convId:string;name:string;messages:number;activeDays:number;reciprocityScore:number}[]
+  topStickers?:string[]
   totals: {
     messages: number
     mine?: number
@@ -281,6 +284,7 @@ export interface InteractionAnalyticsReport {
   spark: SparkCompanionshipReport
 }
 export interface OnThisDayCard {
+  msgId?: string
   id: string
   year: number
   yearsAgo: number
@@ -416,6 +420,7 @@ export interface DualYearComparison {
   highlightsB: YearHighlight[]
 }
 export interface Original {
+  msgId?: string
   sender: string
   time: string
   text: string
@@ -553,7 +558,7 @@ export interface AppBridge {
   toggleUserFact(id: string, enabled: boolean): Promise<void>
   deleteUserFact(id: string): Promise<void>
   getReport(year: number): Promise<string>
-  exportReport(year: number): Promise<void>
+  exportReport(year: number): Promise<string|void>
   listSessions(): Promise<Session[]>
   deleteSession(sessionId: string): Promise<void>
   askStream(req: AskRequest, onEvent: (ev: StreamEvent) => void): Promise<() => void | Promise<void>>

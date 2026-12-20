@@ -193,11 +193,11 @@ it('支持自由勾选切片拼长图，且可点击原文证据在抽屉回看�
   const view = mount(story, { props: { year: 2026 }, global: { plugins: [pinia] } })
   await flushPromises()
   expect(view.findAll('canvas')).toHaveLength(6)
-  expect(view.get('button.primary').text()).toContain('导出整页长图')
+  expect(view.get('button.primary').text()).toContain('导出拾光')
 
   const checks = view.findAll('.slice-pick input[type="checkbox"]')
   await checks[0]!.trigger('change')
-  expect(view.get('button.primary').text()).toContain('导出所选长图 (5/6)')
+  expect(view.get('button.primary').text()).toContain('导出所选 (5/6)')
 
   const evidenceBtn = view.findAll('button').find((b) => b.text().includes('原文证据'))!
   await evidenceBtn.trigger('click')

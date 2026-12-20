@@ -32,12 +32,13 @@ pub fn get_chunk_context_impl(
     Ok(rows
         .into_iter()
         .map(|m| OriginalDto {
+            msg_id: m.msg_id,
             sender: m.sender,
             time: m.time,
             text: m.text,
             mine: m.mine,
             hit: Some(m.hit),
-            conv_id: None,
+            conv_id: Some(m.conv_id),
             platform: None,
         })
         .collect())

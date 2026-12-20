@@ -808,6 +808,7 @@ fn execute_tool_call(
             match compute_stats(
                 conn,
                 &StatsFilter {
+                    excluded_conv_ids: Vec::new(),
                     year,
                     since,
                     until,

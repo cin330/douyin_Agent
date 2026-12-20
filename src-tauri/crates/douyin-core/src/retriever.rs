@@ -446,6 +446,8 @@ pub struct Hit {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextMessage {
+    pub msg_id: String,
+    pub conv_id: String,
     pub sender: String,
     pub time: String,
     pub text: String,
@@ -1363,7 +1365,7 @@ pub fn get_chunk_context(
         return Ok(Vec::new());
     };
 
-    let to_msg = |ts: i64, is_me: i64, sender_name: Option<String>, content: String, hit: bool| {
+    let to_msg = |msg_id: String, ts: i64, is_me: i64, sender_name: Option<String>, content: String, hit: bool| {
         let mine = is_me != 0;
         let sender = if mine {
             "我".to_string()
@@ -1373,6 +1375,8 @@ pub fn get_chunk_context(
                 .unwrap_or_else(|| contact.clone())
         };
         ContextMessage {
+            msg_id,
+            conv_id: conv_id.clone(),
             sender,
             time: fmt_dt(ts, "%Y-%m-%d %H:%M"),
             text: content,
@@ -1385,7 +1389,7 @@ pub fn get_chunk_context(
     let mut prev_msgs = Vec::new();
     if before > 0 {
         let mut stmt = conn.prepare(
-            "SELECT ts, is_me, sender_name, content FROM messages \
+            "SELECT ts, is_me, sender_name, content, id FROM messages \
              WHERE conv_id = ?1 AND ts < ?2 ORDER BY ts DESC, id DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![conv_id, start_ts, before as i64], |r| {
@@ -1394,11 +1398,12 @@ pub fn get_chunk_context(
                 r.get::<_, i64>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         for r in rows {
-            let (ts, is_me, sname, content) = r?;
-            prev_msgs.push(to_msg(ts, is_me, sname, content, false));
+            let (ts, is_me, sname, content, msg_id) = r?;
+            prev_msgs.push(to_msg(msg_id,ts, is_me, sname, content, false));
         }
         prev_msgs.reverse();
     }
@@ -1407,7 +1412,7 @@ pub fn get_chunk_context(
     let mut hit_msgs = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT ts, is_me, sender_name, content FROM messages \
+            "SELECT ts, is_me, sender_name, content, id FROM messages \
              WHERE conv_id = ?1 AND ts >= ?2 AND ts <= ?3 ORDER BY ts ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![conv_id, start_ts, end_ts], |r| {
@@ -1416,11 +1421,12 @@ pub fn get_chunk_context(
                 r.get::<_, i64>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         for r in rows {
-            let (ts, is_me, sname, content) = r?;
-            hit_msgs.push(to_msg(ts, is_me, sname, content, true));
+            let (ts, is_me, sname, content, msg_id) = r?;
+            hit_msgs.push(to_msg(msg_id,ts, is_me, sname, content, true));
         }
     }
 
@@ -1428,7 +1434,7 @@ pub fn get_chunk_context(
     let mut next_msgs = Vec::new();
     if after > 0 {
         let mut stmt = conn.prepare(
-            "SELECT ts, is_me, sender_name, content FROM messages \
+            "SELECT ts, is_me, sender_name, content, id FROM messages \
              WHERE conv_id = ?1 AND ts > ?2 ORDER BY ts ASC, id ASC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![conv_id, end_ts, after as i64], |r| {
@@ -1437,11 +1443,12 @@ pub fn get_chunk_context(
                 r.get::<_, i64>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         for r in rows {
-            let (ts, is_me, sname, content) = r?;
-            next_msgs.push(to_msg(ts, is_me, sname, content, false));
+            let (ts, is_me, sname, content, msg_id) = r?;
+            next_msgs.push(to_msg(msg_id,ts, is_me, sname, content, false));
         }
     }
 

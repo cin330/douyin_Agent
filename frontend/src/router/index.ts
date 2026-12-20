@@ -3,6 +3,7 @@ import MemoryView from '../views/MemoryView.vue'
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    { path: '/archive', component: () => import('../views/ArchiveView.vue') },
     { path: '/memory', component: MemoryView },
     { path: '/setup', component: () => import('../views/SetupView.vue') },
     { path: '/sync', component: () => import('../views/SyncView.vue') },

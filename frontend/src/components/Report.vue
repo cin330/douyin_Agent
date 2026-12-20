@@ -2,10 +2,16 @@
 import { ref, watch, computed } from 'vue'
 import AnnualStory from './AnnualStory.vue'
 import { Download } from '@lucide/vue'
-import { bridge, demo } from '../api/bridge'
+import StoryExport from './StoryExport.vue'
+import { bridge, demo, storyFiles } from '../api/bridge'
 import { failure, useApp } from '../stores/app'
 const app = useApp()
-const legacy = ref(false)
+const legacy = ref(false),
+  confirming = ref(false),
+  exportError = ref('')
+watch(confirming, () => {
+  exportError.value = ''
+})
 const year = computed(() => app.year ?? app.overview?.years[0])
 const html = ref(''),
   error = ref(''),
@@ -35,12 +41,19 @@ watch(
 async function save() {
   if (year.value == null || busy.value) return
   const selected = year.value
+  exportError.value = ''
   busy.value = true
   try {
-    await bridge.exportReport(selected)
-    app.toast(demo ? '已开始下载拾光演示报告' : '拾光 · ' + selected + ' 已导出到本机报告目录。')
+    const saved = demo
+      ? await storyFiles.save(
+          '拾光-' + selected + '-演示.html',
+          new Blob([html.value], { type: 'text/html' }),
+        )
+      : await bridge.exportReport(selected)
+    confirming.value = false
+    app.toast('已导出到 ' + saved)
   } catch (e) {
-    app.toast(failure(e))
+    exportError.value = failure(e)
   } finally {
     busy.value = false
   }
@@ -54,10 +67,20 @@ async function save() {
   <section v-if="legacy || year == null" class="panel">
     <div class="between">
       <h2>{{ year != null ? '拾光 · ' + year : '拾光' }}</h2>
-      <button class="primary" :disabled="year == null || !html || busy" @click="save">
+      <button class="primary" :disabled="year == null || !html || busy" @click="confirming = true">
         <Download />导出离线 HTML
       </button>
     </div>
+    <StoryExport
+      v-if="confirming"
+      html
+      :count="1"
+      :busy="busy"
+      :error="exportError"
+      @close="confirming = false"
+      @directory-changed="exportError = ''"
+      @confirm="save"
+    />
     <iframe
       v-if="html"
       sandbox=""

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, watchEffect } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
+import { computed, ref, shallowRef, watch, watchEffect, defineAsyncComponent } from 'vue'
+import StoryExport from './StoryExport.vue'
+import LocalMedia from './LocalMedia.vue'
+const StoryReel = defineAsyncComponent(() => import('./StoryReel.vue'))
 import { BookOpen, CheckSquare, Download, Eye, Sparkles, Users } from '@lucide/vue'
 import {
   bridge,
-  demo,
+  storyFiles,
   type EpisodeItem,
   type InteractionAnalyticsReport,
   type MemoryItem,
@@ -13,7 +15,18 @@ import {
   type StatsData,
 } from '../api/bridge'
 import { failure, useApp } from '../stores/app'
-import { drawCard, exportCanvas, filename, peakMonth, sections, storyCards } from '../story'
+import {
+  drawCard,
+  exportCanvas,
+  filename,
+  peakMonth,
+  sections,
+  storyCards,
+  companions,
+  collage,
+  chapterFile,
+  pngBlob,
+} from '../story'
 import Overlay from './Overlay.vue'
 import OriginalList from './OriginalList.vue'
 
@@ -35,6 +48,7 @@ const data = shallowRef<{
   stats: StatsData
   analytics: InteractionAnalyticsReport
   lines: Original[]
+  safeLines: Original[]
   profile?: ProfileData
   episodes: EpisodeItem[]
   memories: MemoryItem[]
@@ -60,7 +74,7 @@ const cards = computed(() =>
         partnerName.value,
         data.value.stats,
         data.value.analytics,
-        data.value.lines,
+        masked.value ? data.value.safeLines : data.value.lines,
         masked.value,
         {
           profileText: data.value.profile?.text,
@@ -161,11 +175,14 @@ async function loadStory(year: number, id: string, isStale: () => boolean) {
       bridge.listEpisodes(year, { ...opts, limit: 4 }).catch(() => []),
       bridge.listMemoryItems({ ...(id ? { convIds: [id] } : {}), limit: 20 }).catch(() => []),
     ])
+    if (isStale()) return
+    const safeText = await storyFiles.mask(lines.map((l) => l.text))
     if (!isStale()) {
       const yearPrefix = String(year)
       data.value = {
         stats,
         analytics,
+        safeLines: lines.map((l, i) => ({ ...l, text: safeText[i] ?? '' })).filter((l) => l.text.trim()),
         lines: lines.filter((l) => l.text.trim()),
         profile: scopedProfile,
         episodes,
@@ -222,30 +239,76 @@ watchEffect(
   { flush: 'post' },
 )
 
-async function save(index?: number) {
-  if (busy.value || !masked.value || !data.value || awaitingPerson.value) return
-  if (index === undefined && !orderedSelection.value.length) return
+const exporting = ref(false),
+  single = ref<number>(),
+  exportError = ref(''),
+  reel = ref(false)
+function showExport(index?: number) {
+  single.value = index
+  exportError.value = ''
+  exporting.value = true
+}
+const relay = computed(() =>
+  data.value ? companions(data.value.stats, masked.value, !!person.value) : null,
+)
+const reelCards = computed(() => orderedSelection.value.map((i) => cards.value[i]))
+async function save(
+  mode: 'full' | 'batch' | 'grid' | 'reel',
+  side: 2 | 3,
+  portrait: boolean,
+  chosen?: number[],
+) {
+  const index = single.value ?? (mode === 'grid' || mode === 'batch' ? mode : undefined)
+  if (
+    busy.value ||
+    !masked.value ||
+    !data.value ||
+    awaitingPerson.value ||
+    !orderedSelection.value.length
+  )
+    return
+  if (mode === 'reel') {
+    exporting.value = false
+    reel.value = true
+    return
+  }
+  exportError.value = ''
   busy.value = true
+  const year = props.year,
+    pair = !!person.value
+  const indices = typeof index === 'number' ? [index] : (chosen ?? [...orderedSelection.value])
+  const selected = indices.map((i) => cards.value[i])
+  // 导出只使用本次脱敏数据快照，私密视图与异步重绘都不能改变已选内容。
+  let written = 0
   try {
-    const name = filename(props.year, !!person.value, index)
-    const el = exportCanvas(canvases(), index === undefined ? orderedSelection.value : index)
-    const png = await new Promise<Blob>((resolve, reject) =>
-      el.toBlob((b) => (b ? resolve(b) : reject(Error('无法生成图片'))), 'image/png'),
-    )
-    if (demo) {
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(png)
-      a.download = name
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000)
-    } else {
-      const saved = await invoke<string>('export_story', new Uint8Array(await png.arrayBuffer()), {
-        headers: { 'x-story-file': name },
-      })
-      app.toast('已保存至本机报告目录 / ' + saved)
+    const tiles = selected.map((card, i) => {
+      const el = document.createElement('canvas')
+      drawCard(el, card, indices[i], app.dark)
+      return el
+    })
+    if (index === 'batch') {
+      for (const [j, tile] of tiles.entries()) {
+        const i = indices[j]
+        await storyFiles.save(filename(year, pair, i), await pngBlob(tile), i, chapterFile(i))
+        written++
+      }
+      exporting.value = false
+      app.toast('已保存 ' + written + ' 张卡片 · ' + (await storyFiles.directory()))
+      return
     }
+    const name =
+      index === 'grid'
+        ? filename(year, pair).replace('full', 'grid' + side)
+        : filename(year, pair, index)
+    const el =
+      index === 'grid'
+        ? collage(tiles, selected, data.value.stats, pair, side, portrait)
+        : exportCanvas(tiles)
+    const saved = await storyFiles.save(name, await pngBlob(el))
+    exporting.value = false
+    app.toast('已保存 · ' + saved)
   } catch (e) {
-    app.toast(failure(e))
+    exportError.value = (written ? '已保存 ' + written + ' 张。' : '') + failure(e)
   } finally {
     busy.value = false
   }
@@ -318,7 +381,7 @@ const evidenceAnchors = computed(() => {
     <div class="between wrap">
       <div class="row wrap">
         <h2>拾光 · {{ year }}</h2>
-        <span class="story-badge">强统计 + 语义画像 · 6 章海报</span>
+        <span class="story-badge">6 章年度记忆</span>
       </div>
       <div class="row wrap">
         <button
@@ -332,12 +395,12 @@ const evidenceAnchors = computed(() => {
         <button
           class="primary"
           :disabled="busy || !data || !masked || awaitingPerson || !orderedSelection.length"
-          @click="save()"
+          @click="showExport()"
         >
           <Download />{{
-            orderedSelection.length === cards.length || !cards.length
-              ? '导出整页长图'
-              : `导出所选长图 (${orderedSelection.length}/${cards.length})`
+            orderedSelection.length === cards.length
+              ? '导出拾光'
+              : '导出所选 (' + orderedSelection.length + '/' + cards.length + ')'
           }}
         </button>
       </div>
@@ -384,8 +447,8 @@ const evidenceAnchors = computed(() => {
 
     <small>{{
       masked
-        ? '分享图默认使用代号（伙伴 01 / TA），隐藏真实头像，高频词与原话仅保留通用日常短语。可勾选任意几张拼成长图分享。'
-        : '当前为本机私密复盘视图，展示真实昵称、高频词、AI 心象与原话；开启「脱敏预览」后方可导出 PNG。'
+        ? '分享图默认使用代号（伙伴 01 / TA），隐藏真实头像，高频词与原话仅保留通用日常短语。图片与短片不包含原始贴纸。'
+        : '当前为本机私密复盘视图，展示真实昵称、高频词、AI 心象与原话；开启「脱敏预览」后即可导出图片和短片。'
     }}</small>
 
     <p v-if="awaitingPerson" role="status" class="pick-hint">
@@ -393,6 +456,49 @@ const evidenceAnchors = computed(() => {
     </p>
 
     <template v-else-if="data">
+      <StoryExport
+        v-if="exporting"
+        :count="orderedSelection.length"
+        :indices="orderedSelection"
+        :single="single === undefined ? undefined : sections[single]"
+        :error="exportError"
+        :busy="busy"
+        @close="exporting = false"
+        @directory-changed="exportError = ''"
+        @confirm="save"
+      />
+      <section class="companions" v-if="relay?.months.length">
+        <div>
+          <h3>每月陪伴接力</h3>
+          <div class="months">
+            <div
+              v-for="m in relay.months"
+              :key="m.month"
+              :title="m.messages + ' 条 · 连续 ' + m.streak + ' 个月第一'"
+            >
+              <small>{{ m.month }} 月 · {{ m.percent }}%</small>
+              <strong>{{ m.name }}</strong>
+              <small>{{ m.messages }} 条{{ m.streak > 1 ? ' · 连续 ' + m.streak + ' 月' : '' }}</small>
+            </div>
+          </div>
+        </div>
+        <div>
+          <h3>最有来有往的人</h3>
+          <small>双方都发过消息且合计至少 50 条，越接近 100% 越均衡。</small>
+          <p class="between" v-for="(m, i) in relay.friends" :key="i">
+            <strong>{{ m.name }}</strong><small>{{ m.days }} 天 · {{ m.percent }}%</small>
+          </p>
+          <p v-if="!relay.friends.length" class="muted">暂时没有满足条件的私聊。</p>
+        </div>
+      </section>
+      <StoryReel
+        v-if="reel && masked"
+        :cards="reelCards"
+        :pair="!!person"
+        :masked="masked"
+        @working="busy = $event"
+        @close="reel = false"
+      />
       <div ref="preview" class="story-grid">
         <article
           v-for="(card, i) in cards"
@@ -413,6 +519,13 @@ const evidenceAnchors = computed(() => {
               ].join(' · ')
             "
           ></canvas>
+          <div
+            v-if="card.slug === 'video' && !masked && data.stats.topStickers?.length"
+            class="row stickers"
+          >
+            <small>高频表情 · 仅本机预览</small>
+            <LocalMedia v-for="sha in data.stats.topStickers" :key="sha" :sha="sha" label="常用表情" />
+          </div>
           <div class="between wrap card-actions">
             <div class="row wrap">
               <label class="row slice-pick">
@@ -422,7 +535,7 @@ const evidenceAnchors = computed(() => {
                   :disabled="pickedIndices.includes(i) && pickedIndices.length === 1"
                   @change="toggleCardPick(i)"
                 />
-                <span>计入长图</span>
+                <span>选入导出</span>
               </label>
               <button
                 v-if="card.evidence"
@@ -433,7 +546,7 @@ const evidenceAnchors = computed(() => {
                 <Eye />原文证据
               </button>
             </div>
-            <button class="quiet" :disabled="busy || !masked" @click="save(i)">
+            <button class="quiet" :disabled="busy || !masked" @click="showExport(i)">
               <Download />导出{{ card.title }} PNG
             </button>
           </div>
@@ -649,5 +762,47 @@ canvas {
 button[aria-pressed='true'] {
   background: var(--selected);
   color: var(--accent);
+}
+</style>
+
+<style scoped>
+.companions {
+  display: grid;
+  grid-template-columns: 2.2fr 1fr;
+  gap: 24px;
+}
+.months {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.months > div {
+  border-radius: 14px;
+  background: var(--glass);
+  border-top: 3px solid var(--sky);
+  padding: 10px;
+}
+.months strong,
+.companions strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.companions p {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.stickers :deep(img) {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+}
+@media (max-width: 900px) {
+  .months {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .companions {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

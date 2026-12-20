@@ -195,6 +195,15 @@ function stats(year: number | null, opts?: StatsFilterOptions): StatsData {
       videos: count(780),
     },
     monthly,
+    monthlyTopContacts: monthly.map((m,i)=>{
+      const pool=contacts.filter(c=>!c.isGroup)
+      const leader=pool[Math.floor(i/2)%pool.length]??contacts[0]
+      const share=pool.length===1?1:.38
+      return {month:m.month,convId:leader?.id??'',name:leader?.name??'',messages:Math.round((m.mine+m.theirs)*share),share,streak:pool.length===1?i+1:i%2+1}
+    }),
+    mostReciprocalContacts:contacts.filter(c=>!c.isGroup&&c.messages>=50).map(c=>({
+      convId:c.id,name:c.name,messages:c.messages,activeDays:c.activeDays,reciprocityScore:1-Math.abs(2*c.mine-c.messages)/c.messages
+    })).sort((a,b)=>b.reciprocityScore-a.reciprocityScore),
     contacts,
     heatmap,
     hours,

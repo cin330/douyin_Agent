@@ -178,6 +178,9 @@ impl McpServer {
             );
         }
 
+        if crate::media::locked(&self.paths) {
+            return tool_error("应用已锁定，请先解锁".into(), json!({"allowed":false}));
+        }
         let conn = match db::open_readonly(&self.paths) {
             Ok(Some(c)) => c,
             Ok(None) => {
@@ -441,6 +444,7 @@ impl McpServer {
 
         // 严禁读取全员 stats_card 缓存；必须按 scoped_ids 现场计算
         let filter = StatsFilter {
+            excluded_conv_ids: Vec::new(),
             year,
             since,
             until,
