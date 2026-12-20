@@ -60,6 +60,9 @@ pub fn get_stats_impl(
     let rep = stats::compute(&conn, &filter).map_err(|e| e.to_user_message())?;
 
     Ok(StatsDataDto {
+        monthly_top_contacts: rep.monthly_top_contacts,
+        most_reciprocal_contacts: rep.most_reciprocal_contacts,
+        top_stickers: stats::top_stickers(&conn, &filter).map_err(|e| e.to_user_message())?,
         totals: StatsTotalsDto {
             messages: rep.totals.messages,
             mine: rep.totals.mine,
@@ -153,6 +156,9 @@ pub fn get_stats_impl(
 
 fn empty_stats(available_contacts: Vec<AvailableContactDto>) -> StatsDataDto {
     StatsDataDto {
+        monthly_top_contacts: vec![],
+        most_reciprocal_contacts: vec![],
+        top_stickers: vec![],
         totals: StatsTotalsDto {
             messages: 0,
             mine: 0,
@@ -689,22 +695,13 @@ pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
     Ok(report::render_html(&rep, None))
 }
 
-pub fn export_report_impl(state: &AppState, year: i32) -> Result<(), String> {
-    let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
-        return Err("还没有聊天数据，无法导出拾光".to_string());
-    };
-    let rep = stats::compute(
-        &conn,
-        &StatsFilter {
-            year: Some(year),
-            include_groups: cfg.privacy.include_groups,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_user_message())?;
-    report::write_report(&rep, &state.paths, None).map_err(|e| e.to_user_message())?;
-    Ok(())
+pub fn export_report_impl(state: &AppState, year: i32) -> Result<std::path::PathBuf, String> {
+    if douyin_core::media::locked(&state.paths) {
+        return Err("应用已锁定".into());
+    }
+    let html = get_report_impl(state, year)?;
+    let dir = crate::story_files::prepare(&state.paths)?;
+    crate::story_files::write_unique(&dir, &format!("拾光-{year}.html"), html.as_bytes())
 }
 
 #[cfg(feature = "desktop")]
@@ -962,6 +959,6 @@ pub fn get_report(state: tauri::State<'_, AppState>, year: i32) -> Result<String
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn export_report(state: tauri::State<'_, AppState>, year: i32) -> Result<(), String> {
+pub fn export_report(state: tauri::State<'_, AppState>, year: i32) -> Result<std::path::PathBuf, String> {
     export_report_impl(&state, year)
 }

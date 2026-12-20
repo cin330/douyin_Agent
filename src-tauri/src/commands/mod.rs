@@ -177,6 +177,9 @@ pub struct AvailableContactDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsDataDto {
+    pub monthly_top_contacts: Vec<douyin_core::stats::MonthlyLeader>,
+    pub most_reciprocal_contacts: Vec<douyin_core::stats::ReciprocalContact>,
+    pub top_stickers: Vec<String>,
     pub totals: StatsTotalsDto,
     pub monthly: Vec<MonthlyDto>,
     pub heatmap: Vec<Vec<i64>>,

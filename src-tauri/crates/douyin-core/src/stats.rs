@@ -222,6 +222,86 @@ pub struct StatsReport {
     /// 双方均分享过的相同视频（仅桌面端使用，跳过序列化以保持 Python 对拍一致）。
     #[serde(skip)]
     pub common_shares: Vec<CommonShareStat>,
+    #[serde(skip)]
+    pub monthly_top_contacts: Vec<MonthlyLeader>,
+    #[serde(skip)]
+    pub most_reciprocal_contacts: Vec<ReciprocalContact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyLeader {
+    pub month: String,
+    pub conv_id: String,
+    pub name: String,
+    pub messages: i64,
+    pub share: f64,
+    pub streak: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReciprocalContact {
+    pub conv_id: String,
+    pub name: String,
+    pub messages: i64,
+    pub active_days: i64,
+    pub reciprocity_score: f64,
+}
+
+type MonthlyCounts = BTreeMap<i32, BTreeMap<String, i64>>;
+
+fn monthly_top_contacts(contacts: &[ContactStat], counts: MonthlyCounts) -> Vec<MonthlyLeader> {
+    let names: HashMap<_, _> = contacts.iter().map(|c| (&c.conv_id, &c.name)).collect();
+    let mut result = Vec::new();
+    let mut last = (0, String::new(), 0);
+    for (month, by_id) in counts {
+        // 并列按会话 ID 排序，避免重名串人，跨空白月份重新计数。
+        let Some((id, &messages)) = by_id.iter().min_by_key(|(_, n)| -**n) else { continue };
+        let streak = if month == last.0 + 1 && id == &last.1 { last.2 + 1 } else { 1 };
+        last = (month, id.clone(), streak);
+        result.push(MonthlyLeader {
+            month: format!("{:04}-{:02}", month.div_euclid(12), month.rem_euclid(12)+1),
+            conv_id: id.clone(),
+            name: names[id].clone(),
+            messages,
+            share: messages as f64 / by_id.values().sum::<i64>() as f64,
+            streak,
+        });
+    }
+    result
+}
+
+fn most_reciprocal_contacts(contacts: &[ContactStat]) -> Vec<ReciprocalContact> {
+    let mut result: Vec<_> = contacts.iter()
+        .filter(|c| !c.is_group && c.messages >= 50 && c.mine > 0 && c.theirs > 0)
+        .map(|c| ReciprocalContact {
+            conv_id: c.conv_id.clone(),
+            name: c.name.clone(),
+            messages: c.messages,
+            active_days: c.active_days,
+            reciprocity_score: 1.0 - (c.mine - c.theirs).abs() as f64 / c.messages as f64,
+        }).collect();
+    result.sort_by(|a,b| b.reciprocity_score.total_cmp(&a.reciprocity_score)
+        .then_with(|| b.active_days.cmp(&a.active_days))
+        .then_with(|| a.conv_id.cmp(&b.conv_id)));
+    result
+}
+
+/// 仅提供本地摘要，在私密预览中按需加载原图。
+pub fn top_stickers(conn: &Connection, filter: &StatsFilter) -> Result<Vec<String>> {
+    if !crate::db::table_exists(conn, "media_assets")? {
+        return Ok(Vec::new());
+    }
+    let mut sql = String::from("SELECT mm.media_sha256 FROM media_assets a
+        JOIN message_media mm ON mm.media_sha256=a.sha256 JOIN messages m ON m.id=mm.msg_id
+        JOIN conversations c ON c.id=m.conv_id WHERE a.kind='sticker'");
+    let mut args = Vec::new();
+    append_filter_sql(conn, &mut sql, &mut args, filter)?;
+    sql.push_str(" GROUP BY mm.media_sha256 ORDER BY count(*) DESC, mm.media_sha256 LIMIT 3");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -355,6 +435,7 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
     })?;
 
     let mut totals = StatsTotals::default();
+    let mut leaders = MonthlyCounts::new();
     let mut monthly: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut heatmap = vec![vec![0i64; 24]; 7];
     let mut days_all: HashMap<String, i64> = HashMap::new();
@@ -401,6 +482,10 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
         }
 
         let month_key = dt.format("%Y-%m").to_string();
+        if conv_type != "group" {
+            *leaders.entry(dt.year() * 12 + dt.month0() as i32).or_default()
+                .entry(conv_id.clone()).or_default() += 1;
+        }
         let m_entry = monthly.entry(month_key).or_insert((0, 0));
         if me {
             m_entry.0 += 1;
@@ -679,6 +764,8 @@ pub fn compute(conn: &Connection, filter: &StatsFilter) -> Result<StatsReport> {
     common_shares.truncate(20);
 
     Ok(StatsReport {
+        monthly_top_contacts: monthly_top_contacts(&contacts, leaders),
+        most_reciprocal_contacts: most_reciprocal_contacts(&contacts),
         range: StatsRange {
             since,
             until,

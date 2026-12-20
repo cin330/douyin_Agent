@@ -189,6 +189,8 @@ export function storyCards(
   const best = spark.streakRanking[0]
   const names = [
     ...(stats.availableContacts ?? stats.contacts).map((c) => c.name),
+    ...(stats.monthlyTopContacts ?? []).map((c) => c.name),
+    ...(stats.mostReciprocalContacts ?? []).map((c) => c.name),
     ...spark.streakRanking.map((c) => c.name),
     ...spark.lateNightRanking.map((c) => c.name),
     stats.busiestDay?.contact ?? '',
@@ -816,4 +818,121 @@ export function exportCanvas(cards: HTMLCanvasElement[], selection?: number | nu
   const ctx = page.getContext('2d')!
   list.forEach((card, i) => ctx.drawImage(card, 0, i * card.height))
   return page
+}
+
+export function companions(stats: StatsData, masked: boolean, pair: boolean) {
+  const alias = (name: string, id: string) => {
+    if (!masked) return name
+    if (pair) return 'TA'
+    const i = stats.contacts.findIndex((c) => c.id === id)
+    return i < 0 ? '伙伴' : '伙伴 ' + String(i + 1).padStart(2, '0')
+  }
+  return {
+    months: (stats.monthlyTopContacts ?? []).map((m) => ({
+      month: Number(m.month.split('-')[1]),
+      name: alias(m.name, m.convId),
+      messages: m.messages,
+      percent: Math.round(100 * m.share),
+      streak: m.streak,
+    })),
+    friends: (stats.mostReciprocalContacts ?? []).slice(0, 5).map((m) => ({
+      name: alias(m.name, m.convId),
+      percent: Math.round(100 * m.reciprocityScore),
+      days: m.activeDays,
+    })),
+  }
+}
+
+export function chapterFile(i: number) {
+  return String(i + 1).padStart(2, '0') + '-' + sections[i] + '.png'
+}
+
+export function pngBlob(canvas: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(Error('无法生成图片'))), 'image/png'),
+  )
+}
+
+// 保留原卡片全部内容。空余格以封面、接力轴、互动榜和统计摘要补齐。
+export function collage(
+  tiles: HTMLCanvasElement[],
+  cards: StoryCard[],
+  stats: StatsData,
+  pair: boolean,
+  side: 2 | 3,
+  portrait: boolean,
+) {
+  if (!tiles.length || tiles.length > side * side) throw Error('请勾选 1 至 ' + side * side + ' 张卡片')
+  const w = 1080,
+    h = portrait ? 1440 : 1080,
+    canvas = document.createElement('canvas')
+  canvas.width = w * side
+  canvas.height = h * side
+  const ctx = canvas.getContext('2d')!
+  const { months, friends } = companions(stats, true, pair)
+  const info = [
+    ['年度拾光', String(cards[0].year), cards[0].heading],
+    [
+      '每月陪伴接力',
+      ...months.map((m) => m.month + ' 月     ' + m.name + '     ' + m.percent + '%'),
+      ...(!months.length ? ['暂无私聊数据'] : []),
+    ],
+    [
+      '有来有往',
+      ...friends.map((m) => m.name + '     ' + m.percent + '%     ' + m.days + ' 天'),
+      ...(!friends.length ? ['暂无满 50 条的双向私聊'] : []),
+    ],
+    ['活跃日', stats.totals.activeDays + ' 天'],
+    ['视频分享', stats.totals.shares + ' 次'],
+    ['照片', stats.totals.images + ' 张'],
+    ['语音', stats.totals.voice + ' 条'],
+    ['表情', stats.totals.emoji + ' 次'],
+  ]
+  const slots = side * side
+  const offset = tiles.length < slots ? 1 : 0
+  for (let n = 0; n < slots; n++) {
+    ctx.save()
+    ctx.translate((n % side) * w, Math.floor(n / side) * h)
+    const idx = n - offset,
+      tile = tiles[idx]
+    const [bg, accent, ink] = palettes.light[n % 6]!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = tile ? bg : n % 2 ? accent : ink
+    ctx.beginPath()
+    ctx.roundRect(10, 10, w - 20, h - 20, 52)
+    ctx.fill()
+    ctx.clip()
+    if (tile) {
+      const pad = (h - 880) / 2
+      ctx.drawImage(tile, 0, pad)
+      if (portrait) {
+        ctx.fillStyle = accent
+        ctx.font = '700 60px "Microsoft YaHei"'
+        ctx.fillText(cards[idx].title, 68, 160)
+        ctx.font = '500 38px "Microsoft YaHei"'
+        ctx.fillText(cards[idx].kicker, 68, h - 125)
+      }
+    } else {
+      const [title, ...lines] = info[n === 0 ? 0 : n - tiles.length]
+      ctx.fillStyle = '#ffffff20'
+      ctx.beginPath()
+      ctx.arc(w - 58, h * 0.18, 334, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#fff'
+      ctx.font = '600 36px "Microsoft YaHei"'
+      ctx.fillText('栖语    /    拾光', 75, 116)
+      ctx.font = '700 78px "Microsoft YaHei"'
+      ctx.fillText(title, 72, 250)
+      const gap = Math.min(158, (h - 392) / Math.max(lines.length, 1))
+      lines.forEach((line, i) => {
+        ctx.font =
+          (lines.length <= 2 && i === 0 ? '800 148px' : lines.length > 6 ? '500 39px' : '600 56px') +
+          ' "Microsoft YaHei"'
+        ctx.fillText(line, 78, (lines.length <= 2 ? h * 0.55 : 360) + i * gap, 920)
+      })
+    }
+    ctx.restore()
+  }
+  return canvas
 }

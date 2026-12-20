@@ -189,21 +189,131 @@ export async function onDailyMemoryOpen(receive: (payload: DailyNotificationPayl
 }
 export const bridge: AppBridge = demo ? (await import('./demo')).default : desktop
 
-export interface ArchiveContact { id:string;name:string;messages:number;lastTs:number;platform:string;excluded:boolean;reason:string }
-export interface ArchiveMessage {
- msgId:string;convId:string;contact:string;platform:string;ts:number;mine:boolean;sender:string;text:string;kind:string;sha?:string;mediaKind?:string;label?:string;title?:string;author?:string;previous?:string;next?:string
+export interface ArchiveContact {
+  id: string
+  name: string
+  messages: number
+  lastTs: number
+  platform: string
+  excluded: boolean
+  reason: string
 }
-export interface ArchiveQuery {convId?:string;convIds?:string[];msgId?:string;dateFilter?:string;kindFilter?:string;query?:string;direction?:string;cursorId?:string;cursorTs?:number;page?:number;limit?:number;sort?:string;filterPlatform?:string;since?:number;until?:number;year?:number}
-const rows=<T>(name:string,q:ArchiveQuery)=>demo?Promise.resolve<T[]>([]):invoke<T[]>(name,{q})
-export const archive={
- contacts:(q:ArchiveQuery)=>rows<ArchiveContact>('list_archive_conversations',q),
- messages:(q:ArchiveQuery)=>rows<ArchiveMessage>('list_archive_messages',q),
- search:(q:ArchiveQuery)=>rows<ArchiveMessage>('search_archive_messages',q),
- locate:(q:ArchiveQuery)=>rows<ArchiveMessage>('locate_message_context',q),
- wall:(q:ArchiveQuery)=>rows<ArchiveMessage>('list_media_wall',q),
- days:(convId:string)=>rows<{date:string;count:number}>('get_conversation_day_counts',{convId}),
- excluded:()=>rows<ArchiveContact>('list_excluded_conversations',{}),
- exclude:(convId:string,excluded:boolean,reason?:string)=>demo?Promise.reject('请在桌面端管理排除名单'):invoke<void>('set_conversation_excluded',{convId,excluded,reason}),
- media:async(sha:string)=>new Blob([await invoke<ArrayBuffer>('read_media',{sha})]),
- save:(sha:string)=>invoke<boolean>('save_media',{sha}),
+export interface ArchiveMessage {
+  msgId: string
+  convId: string
+  contact: string
+  platform: string
+  ts: number
+  mine: boolean
+  sender: string
+  text: string
+  kind: string
+  sha?: string
+  mediaKind?: string
+  label?: string
+  title?: string
+  author?: string
+  previous?: string
+  next?: string
+}
+export interface ArchiveQuery {
+  convId?: string
+  convIds?: string[]
+  msgId?: string
+  dateFilter?: string
+  kindFilter?: string
+  query?: string
+  direction?: string
+  cursorId?: string
+  cursorTs?: number
+  page?: number
+  limit?: number
+  sort?: string
+  filterPlatform?: string
+  since?: number
+  until?: number
+  year?: number
+}
+const rows = <T>(name: string, q: ArchiveQuery) =>
+  demo ? Promise.resolve<T[]>([]) : invoke<T[]>(name, { q })
+export const archive = {
+  contacts: (q: ArchiveQuery) => rows<ArchiveContact>('list_archive_conversations', q),
+  messages: (q: ArchiveQuery) => rows<ArchiveMessage>('list_archive_messages', q),
+  search: (q: ArchiveQuery) => rows<ArchiveMessage>('search_archive_messages', q),
+  locate: (q: ArchiveQuery) => rows<ArchiveMessage>('locate_message_context', q),
+  wall: (q: ArchiveQuery) => rows<ArchiveMessage>('list_media_wall', q),
+  days: (convId: string) =>
+    rows<{ date: string; count: number }>('get_conversation_day_counts', { convId }),
+  excluded: () => rows<ArchiveContact>('list_excluded_conversations', {}),
+  exclude: (convId: string, excluded: boolean, reason?: string) =>
+    demo
+      ? Promise.reject('请在桌面端管理排除名单')
+      : invoke<void>('set_conversation_excluded', { convId, excluded, reason }),
+  media: async (sha: string) => new Blob([await invoke<ArrayBuffer>('read_media', { sha })]),
+  save: (sha: string) => invoke<boolean>('save_media', { sha }),
+}
+
+// 浏览器演示仅保留本次页面会话获准的目录句柄，桌面版由 Rust 调用系统选择器。
+type PickerWindow = Window & {
+  showDirectoryPicker?: (opts: { mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>
+}
+let browserFolder: FileSystemDirectoryHandle | undefined
+async function writeBrowserFile(folder: FileSystemDirectoryHandle, name: string, blob: Blob) {
+  const dot = name.lastIndexOf('.')
+  for (let i = 0; i < 1000; i++) {
+    const candidate = i ? name.slice(0, dot) + '-' + i + name.slice(dot) : name
+    try {
+      await folder.getFileHandle(candidate)
+      continue
+    } catch (e) {
+      if (!(e instanceof DOMException) || e.name !== 'NotFoundError') throw e
+    }
+    const handle = await folder.getFileHandle(candidate, { create: true })
+    const writer = await handle.createWritable()
+    try {
+      await writer.write(blob)
+      await writer.close()
+    } catch (e) {
+      await writer.abort().catch(() => {})
+      throw e
+    }
+    return folder.name + '/' + candidate
+  }
+  throw Error('同名文件过多，请换一个目录')
+}
+
+export const storyFiles = {
+  canChoose: !demo || typeof (window as PickerWindow).showDirectoryPicker === 'function',
+  directory: () =>
+    demo ? Promise.resolve(browserFolder?.name ?? '浏览器下载目录') : invoke<string>('story_directory'),
+  async choose(reset = false) {
+    if (!demo) return invoke<string | null>('choose_story_directory', { reset })
+    if (reset) {
+      browserFolder = undefined
+      return '浏览器下载目录'
+    }
+    try {
+      browserFolder = await (window as PickerWindow).showDirectoryPicker!({ mode: 'readwrite' })
+      return browserFolder.name
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return null
+      throw e
+    }
+  },
+  mask: (lines: string[]) =>
+    demo ? Promise.resolve(lines) : invoke<string[]>('mask_story_lines', { lines }),
+  async save(name: string, blob: Blob, chapter?: number, demoName?: string) {
+    if (demo) {
+      if (browserFolder) return writeBrowserFile(browserFolder, demoName ?? name, blob)
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = demoName ?? name
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+      return a.download
+    }
+    const headers: Record<string, string> = { 'x-story-file': name }
+    if (chapter !== undefined) headers['x-story-chapter'] = String(chapter)
+    return invoke<string>('export_story', new Uint8Array(await blob.arrayBuffer()), { headers })
+  },
 }
