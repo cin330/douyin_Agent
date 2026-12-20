@@ -5,9 +5,9 @@ import { bridge, type Original } from '../api/bridge'
 import Overlay from './Overlay.vue'
 import OriginalList from './OriginalList.vue'
 const app = useApp()
-const colors = ['#edf4fd', '#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95']
-const dark = ['#1f3047', '#244572', '#2c5c95', '#3987e5', '#6da7ec', '#9ec5f4', '#cde2fb']
-const palette = computed(() => (app.dark ? dark : colors))
+const palette = Array.from({ length: 7 }, (_, level) =>
+  `color-mix(in srgb, var(--heat-low), var(--heat-high) ${(level / 6) * 100}%)`,
+)
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 const max = computed(() => Math.max(1, ...app.stats!.heatmap.flat()))
 const label = (d: number, h: number, n: number) =>

@@ -4,7 +4,7 @@ defineProps<{ id: string; name: string }>()
 </script>
 <template>
   <span class="avatar" aria-hidden="true">
-    <svg v-if="demo && Number(id) < 5" viewBox="0 0 40 40">
+    <svg v-if="demo && Number(id) < 6" viewBox="0 0 40 40">
       <g v-if="id === '0'">
         <rect width="40" height="40" fill="#ffcf90" />
         <path fill="#fcfcf8" d="M5 29Q3 24 8 6L17 13H24L32 6Q36 20 35 29T5 29" />
@@ -34,11 +34,19 @@ defineProps<{ id: string; name: string }>()
         <circle cx="24" cy="23" r="1.2" />
         <path d="M9 40Q20 25 31 40" fill="#ff9788" />
       </g>
-      <g v-else>
+      <g v-else-if="id === '4'">
         <rect width="40" height="40" fill="#91d9da" />
         <circle cx="14" cy="13" r="6" fill="#fff5cc" />
         <path fill="#578c68" d="M0 31L12 19 17 24 27 12 40 28V40H0" />
         <path fill="#b6ce7f" d="M0 40L40 22V40" />
+      </g>
+      <g v-else>
+        <rect width="40" height="40" fill="#e2d9ff" />
+        <path d="M15 16L11 6M11 10L7 9M25 16L29 6M29 10L33 9" stroke="#935c3d" stroke-width="2.5" stroke-linecap="round" />
+        <path fill="#d99158" d="M10 20Q3 19 3 13Q8 12 12 15Q20 9 28 15Q32 12 37 13Q37 19 30 20L33 40H7Z" />
+        <path fill="#fff2d8" d="M17 21Q20 14 23 21L30 40H10Z" />
+        <circle cx="14" cy="23" r="1.5" /><circle cx="26" cy="23" r="1.5" />
+        <path fill="#713923" d="M17 27H23Q20 33 17 27" />
       </g>
     </svg>
     <template v-else>{{ name.slice(0, 1) }}</template></span

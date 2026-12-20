@@ -6,12 +6,11 @@ import {
   ChevronRight,
   RefreshCw,
   MessagesSquare,
+  Globe,
   Users,
   User,
   CalendarCheck,
   Video,
-  ChartColumn,
-  ChartSpline,
   Database,
   ArrowUpRight,
   BookmarkPlus,
@@ -19,12 +18,25 @@ import {
   SlidersHorizontal,
 } from '@lucide/vue'
 import { useApp, fmt, failure, formatReplyDuration } from '../stores/app'
-import { bridge, onDailyMemoryOpen, type AvailableContact, type ContactGroup, type PersonRecord, type Rank, type ScopeMode } from '../api/bridge'
+import {
+  bridge,
+  onDailyMemoryOpen,
+  type AvailableContact,
+  type ContactGroup,
+  type PersonRecord,
+  type Rank,
+  type ScopeMode,
+} from '../api/bridge'
 import Heatmap from '../components/Heatmap.vue'
 import Avatar from '../components/Avatar.vue'
 import Overlay from '../components/Overlay.vue'
-const Trend = defineAsyncComponent(() => import('../components/Trend.vue'))
-const InteractionInsights = defineAsyncComponent(() => import('../components/InteractionInsights.vue'))
+import Trend from '../components/Trend.vue'
+import DotNumber from '../components/DotNumber.vue'
+import MemoryTabs from '../components/MemoryTabs.vue'
+import ViewSwitch from '../components/ViewSwitch.vue'
+const InteractionInsights = defineAsyncComponent(
+  () => import('../components/InteractionInsights.vue'),
+)
 const Profile = defineAsyncComponent(() => import('../components/Profile.vue'))
 const Report = defineAsyncComponent(() => import('../components/Report.vue'))
 const MemoryTimeline = defineAsyncComponent(() => import('../components/MemoryTimeline.vue'))
@@ -36,15 +48,14 @@ const tabs = [
   ['同频', '查看分享视频的主题和作者'],
   ['表达方式', '查看常用词和表情'],
   ['心象', '生成和编辑个人画像'],
-  ['拾光', '预览和导出年度报告'],
+  ['拾光', '预览和导出年度报告与年度故事'],
   ['清单与对比', '承诺约定、事件摘要与双年度变化对比'],
 ] as const
-const tab = ref(0),
-  lines = ref(false)
+const tab = ref(0)
 const stats = computed(() => app.stats)
 const info = computed(() => app.overview)
 
-// 统计就绪后才懒加载圈子列表并监听每日记忆托盘提醒，保持首屏只读降级边界
+// 统计就绪后才懒加载圈子与跨平台人物列表并监听每日记忆托盘提醒，保持首屏只读降级边界
 let unlistenDaily: (() => void) | undefined
 let dailyHooked = false
 let unmounted = false
@@ -279,8 +290,12 @@ const singleSelectValue = computed(() =>
 )
 
 async function applyCustomDates() {
-  const s = sinceDate.value ? Math.floor(new Date(`${sinceDate.value}T00:00:00`).getTime() / 1000) : null
-  const u = untilDate.value ? Math.floor(new Date(`${untilDate.value}T23:59:59`).getTime() / 1000) : null
+  const s = sinceDate.value
+    ? Math.floor(new Date(`${sinceDate.value}T00:00:00`).getTime() / 1000)
+    : null
+  const u = untilDate.value
+    ? Math.floor(new Date(`${untilDate.value}T23:59:59`).getTime() / 1000)
+    : null
   if (s != null && u != null && s > u) {
     app.toast('开始日期不能晚于结束日期')
     return
@@ -310,7 +325,10 @@ const totals = computed(() => {
         '上次建库',
         CalendarCheck,
         o.builtAt
-          ? new Date(o.builtAt * 1000).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+          ? new Date(o.builtAt * 1000).toLocaleDateString('zh-CN', {
+              month: '2-digit',
+              day: '2-digit',
+            })
           : '暂无',
       ],
     ] as const
@@ -391,7 +409,25 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
 </script>
 <template>
   <header class="between wrap">
-    <h1>记忆空间</h1>
+    <div class="row memory-title wrap">
+      <h1>记忆空间</h1>
+      <div
+        v-if="info?.messages && tab !== 6"
+        class="scope-switch row"
+        role="group"
+        aria-label="统计范围"
+      >
+        <button :aria-pressed="app.scopeMode === 'all'" @click="switchMode('all')">
+          <Globe />全员
+        </button>
+        <button :aria-pressed="app.scopeMode === 'single'" @click="switchMode('single')">
+          <User />单人
+        </button>
+        <button :aria-pressed="app.scopeMode === 'multi'" @click="switchMode('multi')">
+          <Users />多人
+        </button>
+      </div>
+    </div>
     <div class="row wrap">
       <label class="picker row"
         ><CalendarDays />{{
@@ -413,7 +449,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
       </label>
       <button
         v-if="info?.messages && tab !== 6"
-        class="quiet"
+        class="range-toggle"
         :aria-pressed="customRangeOpen || app.hasCustomDateRange"
         @click="customRangeOpen = !customRangeOpen"
       >
@@ -423,32 +459,16 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     </div>
   </header>
 
-  <section v-if="info?.messages && tab !== 6" class="panel scope-bar stack">
+  <section
+    v-if="
+      info?.messages &&
+      tab !== 6 &&
+      (app.scopeMode !== 'all' || customRangeOpen || app.hasCustomDateRange)
+    "
+    class="panel scope-bar stack"
+  >
     <div class="between wrap">
-      <div class="row wrap">
-        <div class="scope-switch row" role="group" aria-label="统计范围">
-          <button
-            :aria-pressed="app.scopeMode === 'all'"
-            @click="switchMode('all')"
-          >
-            <Users />全员
-          </button>
-          <button
-            :aria-pressed="app.scopeMode === 'single'"
-            @click="switchMode('single')"
-          >
-            <User />单人
-          </button>
-          <button
-            :aria-pressed="app.scopeMode === 'multi'"
-            @click="switchMode('multi')"
-          >
-            <Users />多人
-          </button>
-        </div>
-        <small class="scope-badge">当前视图：{{ app.scopeLabel }}</small>
-      </div>
-
+      <small class="scope-badge">当前视图：{{ app.scopeLabel }}</small>
       <div v-if="app.scopeMode === 'single'" class="row wrap scope-single-controls">
         <input
           type="search"
@@ -465,7 +485,9 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
           <option value="">请选择联系人…</option>
           <optgroup v-if="app.persons.length" label="已合并跨平台人物">
             <option v-for="p in app.persons" :key="p.id" :value="'__person__:' + p.id">
-              {{ p.name }}（{{ p.conversations.map((c) => platformBadge(c.platform) || c.platform).join(' + ') }}）
+              {{ p.name }}（{{
+                p.conversations.map((c) => platformBadge(c.platform) || c.platform).join(' + ')
+              }}）
             </option>
           </optgroup>
           <optgroup label="平台会话">
@@ -481,7 +503,11 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
 
       <div v-else-if="app.scopeMode === 'multi'" class="row wrap">
         <button @click="openMultiModal()">
-          <BookmarkPlus />{{ app.selectedConvIds.length ? `已选 ${app.selectedConvIds.length} 人 · 调整/存圈子` : '选择圈子成员' }}
+          <BookmarkPlus />{{
+            app.selectedConvIds.length
+              ? `已选 ${app.selectedConvIds.length} 人 · 调整/存圈子`
+              : '选择圈子成员'
+          }}
         </button>
       </div>
     </div>
@@ -508,10 +534,7 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     <div v-if="app.scopeMode === 'multi' && app.contactGroups.length" class="row wrap group-chips">
       <small>圈子预设：</small>
       <div v-for="g in app.contactGroups" :key="g.id" class="group-chip row">
-        <button
-          class="quiet"
-          @click="app.setScope('multi', g.convIds)"
-        >
+        <button class="quiet" @click="app.setScope('multi', g.convIds)">
           {{ g.name }}（{{ g.convIds.length }}）
         </button>
         <button class="icon" title="编辑圈子" @click="openMultiModal(g)">
@@ -533,15 +556,18 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
         <input type="date" v-model="untilDate" aria-label="截止日期" />
       </label>
       <button class="primary" @click="applyCustomDates">应用区间</button>
-      <button v-if="app.hasCustomDateRange" class="quiet" @click="clearCustomDates">清除区间</button>
+      <button v-if="app.hasCustomDateRange" class="quiet" @click="clearCustomDates">
+        清除区间
+      </button>
     </div>
   </section>
 
   <template v-if="info?.messages && tab !== 6">
-    <section class="hero">
+    <section class="hero" :aria-label="app.scopeLabel">
       <div v-for="[label, icon, n] in totals" :key="label" class="metric">
         <span class="row"><component :is="icon" />{{ label }}</span>
-        <strong>{{ typeof n === 'string' ? n : n != null ? fmt(n) : '—' }}</strong>
+        <DotNumber v-if="typeof n === 'number'" :value="n" />
+        <strong v-else>{{ n ?? '—' }}</strong>
       </div>
     </section>
   </template>
@@ -557,11 +583,16 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     <h2>尚未选择聊天对象</h2>
     <p>请在上方选择一位联系人或一组圈子成员，即可查看对应范围的统计、原话与心象。</p>
     <div class="row">
-      <button v-if="app.scopeMode === 'multi'" class="primary" @click="openMultiModal()">选择圈子成员</button>
+      <button v-if="app.scopeMode === 'multi'" class="primary" @click="openMultiModal()">
+        选择圈子成员
+      </button>
       <button class="quiet" @click="switchMode('all')">回到全员视图</button>
     </div>
   </section>
-  <section v-else-if="!stats || (!stats.totals.messages && (tab !== 6 || !info?.messages))" class="panel empty">
+  <section
+    v-else-if="!stats || (!stats.totals.messages && (tab !== 6 || !info?.messages))"
+    class="panel empty"
+  >
     <Database />
     <h2>{{ info?.messages ? '当前筛选范围暂无聊天记录' : '这里还没有聊天记录' }}</h2>
     <p>
@@ -572,226 +603,247 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
       }}
     </p>
     <div class="row">
-      <button v-if="info?.messages" @click="app.setScope('all'); app.load(null)">查看全员全部年份</button>
+      <button
+        v-if="info?.messages"
+        @click="
+          app.setScope('all');
+          app.load(null)
+        "
+      >
+        查看全员全部年份
+      </button>
       <RouterLink v-else class="button primary" to="/sync">记忆同步</RouterLink>
     </div>
   </section>
   <template v-else>
-    <div class="tabs row">
-      <button
-        v-for="([label, hint], i) in tabs"
-        :key="label"
-        :title="hint"
-        :aria-pressed="tab === i"
-        @click="tab = i"
-      >{{ label }}</button>
-    </div>
-    <template v-if="tab === 0">
-      <section v-if="singleBilateral" class="panel bilateral-panel stack">
-        <div class="between wrap">
-          <div class="row">
-            <Avatar :id="singleBilateral.id" :name="singleBilateral.name" />
-            <div>
-              <h2>我和 {{ singleBilateral.name }} · 双边互动</h2>
-              <small>
-                <template v-if="app.activePerson">
-                  跨平台合并单人视图（{{ app.activePerson.conversations.map((c) => platformBadge(c.platform) || c.platform).join(' / ') }}）
-                </template>
-                <template v-else>一对一私信精确统计</template>
-                · 最长连续聊天 {{ singleBilateral.longestStreak ?? 0 }} 天
-              </small>
-            </div>
-          </div>
-          <RouterLink to="/chat" class="quiet-link">去栖语 AI 聊这段关系<ArrowUpRight /></RouterLink>
-        </div>
-
-        <div class="bilateral-grid">
-          <div class="bilateral-item">
-            <small>消息占比</small>
-            <div class="bar">
-              <i :style="{ width: (singleBilateral.mine / Math.max(1, singleBilateral.messages)) * 100 + '%' }"></i>
-            </div>
-            <div class="between">
-              <small>我 {{ fmt(singleBilateral.mine) }}</small>
-              <small>TA {{ fmt(singleBilateral.messages - singleBilateral.mine) }}</small>
-            </div>
-          </div>
-          <div class="bilateral-item">
-            <small>文字字数占比</small>
-            <div class="bar">
-              <i
-                :style="{
-                  width:
-                    ((singleBilateral.charsMine ?? 0) /
-                      Math.max(1, (singleBilateral.charsMine ?? 0) + (singleBilateral.charsTheirs ?? 0))) *
-                      100 +
-                    '%',
-                }"
-              ></i>
-            </div>
-            <div class="between">
-              <small>我 {{ fmt(singleBilateral.charsMine ?? 0) }} 字</small>
-              <small>TA {{ fmt(singleBilateral.charsTheirs ?? 0) }} 字</small>
-            </div>
-          </div>
-          <div class="bilateral-item">
-            <small>主动发起对话</small>
-            <b>我 {{ fmt(singleBilateral.myStarts ?? 0) }} 次 / TA {{ fmt(singleBilateral.theirStarts ?? 0) }} 次</b>
-          </div>
-          <div class="bilateral-item">
-            <small>回复速度中位数</small>
-            <b>我 {{ formatReplyDuration(singleBilateral.myReplyMedianSecs) }} / TA {{ formatReplyDuration(singleBilateral.theirReplyMedianSecs) }}</b>
-          </div>
-          <div class="bilateral-item">
-            <small>视频互相分享</small>
-            <b>我发 {{ fmt(singleBilateral.sharesSent ?? 0) }} / TA发 {{ fmt(singleBilateral.sharesReceived ?? 0) }}</b>
-          </div>
-        </div>
-
-        <div v-if="commonShares.length" class="stack">
-          <h3>双方共同分享过的视频（{{ commonShares.length }}）</h3>
-          <div class="chips">
-            <span v-for="v in commonShares.slice(0, 8)" :key="v.itemId">
-              {{ v.title || v.itemId }}
-              <small>我 {{ v.countMine }} / TA {{ v.countTheirs }}{{ v.topic ? ' · ' + v.topic : '' }}</small>
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <div class="overview">
-        <section class="panel">
-          <div class="between">
-            <h2>消息趋势</h2>
+    <MemoryTabs v-model="tab" :tabs="tabs" />
+    <ViewSwitch :view-key="tab" class="tab-content">
+      <template v-if="tab === 0">
+        <section v-if="singleBilateral" class="panel bilateral-panel stack">
+          <div class="between wrap">
             <div class="row">
-              <div class="legend row"><i></i>我发出<i></i>我收到</div>
-              <div class="switch row">
-                <button title="堆叠柱状图" :aria-pressed="!lines" @click="lines = false">
-                  <ChartColumn /></button
-                ><button title="折线图" :aria-pressed="lines" @click="lines = true">
-                  <ChartSpline />
-                </button>
+              <Avatar :id="singleBilateral.id" :name="singleBilateral.name" />
+              <div>
+                <h2>我和 {{ singleBilateral.name }} · 双边互动</h2>
+                <small>
+                  <template v-if="app.activePerson">
+                    跨平台合并单人视图（{{
+                      app.activePerson.conversations
+                        .map((c) => platformBadge(c.platform) || c.platform)
+                        .join(' / ')
+                    }}）
+                  </template>
+                  <template v-else>一对一私信精确统计</template>
+                  · 最长连续聊天 {{ singleBilateral.longestStreak ?? 0 }} 天
+                </small>
               </div>
             </div>
+            <RouterLink to="/chat" class="quiet-link"
+              >去栖语 AI 聊这段关系<ArrowUpRight
+            /></RouterLink>
           </div>
-          <Trend :lines="lines" />
-        </section>
-        <section class="panel ranking">
-          <div class="between">
-            <h2>{{ app.scopeMode === 'multi' ? '圈内成员排行' : '常聊联系人' }}</h2>
-            <button class="quiet" @click="tab = 1">查看全部<ChevronRight /></button>
-          </div>
-          <div class="ranks">
-            <button class="rank" v-for="c in contacts.slice(0, 5)" :key="c.id" @click="focusContact(c.id)">
-              <Avatar :id="c.id" :name="c.name" /><span>{{ c.name }}</span>
-              <div class="track">
+
+          <div class="bilateral-grid">
+            <div class="bilateral-item">
+              <small>消息占比</small>
+              <div class="bar">
                 <i
                   :style="{
-                    width: (c.messages / Math.max(1, contacts[0]?.messages ?? 1)) * 100 + '%',
+                    width:
+                      (singleBilateral.mine / Math.max(1, singleBilateral.messages)) * 100 + '%',
                   }"
                 ></i>
               </div>
-              <b>{{ fmt(c.messages) }}</b>
-            </button>
-            <p v-if="!contacts.length">暂无联系人统计。</p>
-          </div>
-        </section>
-      </div>
-      <Heatmap />
-    </template>
-    <template v-else-if="tab === 1">
-      <div class="two">
-        <section class="panel" v-for="(c, i) in compare" :key="i">
-          <div class="row">
-            <Avatar :id="c.id" :name="c.name" />
-            <select v-model="compare[i]" :aria-label="'对比联系人 ' + (i + 1)">
-              <option
-                v-for="r in contacts"
-                :key="r.id"
-                :value="r"
-                :disabled="r.id === compare[1 - i]?.id"
+              <div class="between">
+                <small>我 {{ fmt(singleBilateral.mine) }}</small>
+                <small>TA {{ fmt(singleBilateral.messages - singleBilateral.mine) }}</small>
+              </div>
+            </div>
+            <div class="bilateral-item">
+              <small>文字字数占比</small>
+              <div class="bar">
+                <i
+                  :style="{
+                    width:
+                      ((singleBilateral.charsMine ?? 0) /
+                        Math.max(
+                          1,
+                          (singleBilateral.charsMine ?? 0) + (singleBilateral.charsTheirs ?? 0),
+                        )) *
+                        100 +
+                      '%',
+                  }"
+                ></i>
+              </div>
+              <div class="between">
+                <small>我 {{ fmt(singleBilateral.charsMine ?? 0) }} 字</small>
+                <small>TA {{ fmt(singleBilateral.charsTheirs ?? 0) }} 字</small>
+              </div>
+            </div>
+            <div class="bilateral-item">
+              <small>主动发起对话</small>
+              <b
+                >我 {{ fmt(singleBilateral.myStarts ?? 0) }} 次 / TA
+                {{ fmt(singleBilateral.theirStarts ?? 0) }} 次</b
               >
-                {{ r.name }}
-              </option>
-            </select>
-          </div>
-          <div class="compare">
-            <div>
-              聊天总数<b>{{ fmt(c.messages) }}</b>
             </div>
-            <div>
-              活跃天数<b>{{ c.activeDays }}</b>
+            <div class="bilateral-item">
+              <small>回复速度中位数</small>
+              <b
+                >我 {{ formatReplyDuration(singleBilateral.myReplyMedianSecs) }} / TA
+                {{ formatReplyDuration(singleBilateral.theirReplyMedianSecs) }}</b
+              >
             </div>
-            <div>
-              我的回复中位数<b>{{ formatContactReply(c) }}</b>
+            <div class="bilateral-item">
+              <small>视频互相分享</small>
+              <b
+                >我发 {{ fmt(singleBilateral.sharesSent ?? 0) }} / TA发
+                {{ fmt(singleBilateral.sharesReceived ?? 0) }}</b
+              >
             </div>
           </div>
-          <div class="bar">
-            <i :style="{ width: (c.mine / Math.max(1, c.messages)) * 100 + '%' }"></i>
-          </div>
-          <div class="between">
-            <small>发出 {{ fmt(c.mine) }}</small
-            ><small>收到 {{ fmt(c.messages - c.mine) }}</small>
+
+          <div v-if="commonShares.length" class="stack">
+            <h3>双方共同分享过的视频（{{ commonShares.length }}）</h3>
+            <div class="chips">
+              <span v-for="v in commonShares.slice(0, 8)" :key="v.itemId">
+                {{ v.title || v.itemId }}
+                <small
+                  >我 {{ v.countMine }} / TA {{ v.countTheirs
+                  }}{{ v.topic ? ' · ' + v.topic : '' }}</small
+                >
+              </span>
+            </div>
           </div>
         </section>
-      </div>
-      <section class="panel">
-        <h2>{{ app.scopeMode === 'multi' ? '圈子成员互动对比榜' : '消息数排行' }}</h2>
-        <button class="rank" v-for="c in contacts" :key="c.id" @click="detail(c)">
-          <Avatar :id="c.id" :name="c.name" /><span>{{ c.name }}</span>
-          <div class="track">
-            <i
-              :style="{ width: (c.messages / Math.max(1, contacts[0]?.messages ?? 1)) * 100 + '%' }"
-            ></i>
+
+        <div class="overview">
+          <div class="charts">
+            <Trend :rows="stats.monthly" />
           </div>
-          <b>{{ fmt(c.messages) }}</b>
-        </button>
-        <p v-if="!contacts.length">暂无联系人统计。</p>
-      </section>
-    </template>
-    <InteractionInsights v-else-if="tab === 2" />
-    <div v-else-if="tab === 3" class="two">
-      <section class="panel">
-        <div class="between">
-          <h2>视频分享主题</h2>
-          <div class="legend row"><i></i>发出<i></i>收到</div>
+          <section class="panel ranking">
+            <div class="between">
+              <h2>{{ app.scopeMode === 'multi' ? '圈内成员排行' : '常聊联系人' }}</h2>
+              <button class="quiet" @click="tab = 1">查看全部<ChevronRight /></button>
+            </div>
+            <div class="ranks">
+              <button
+                class="rank"
+                v-for="(c, i) in contacts.slice(0, 6)"
+                :key="c.id"
+                @click="focusContact(c.id)"
+              >
+                <small>0{{ i + 1 }}</small>
+                <Avatar :id="c.id" :name="c.name" /><span class="contact-name">{{ c.name }}</span>
+                <div class="track">
+                  <i
+                    :style="{
+                      width: (c.messages / Math.max(1, contacts[0]?.messages ?? 1)) * 100 + '%',
+                    }"
+                  ></i>
+                </div>
+                <b>{{ fmt(c.messages) }}</b>
+              </button>
+              <p v-if="!contacts.length">暂无联系人统计。</p>
+            </div>
+          </section>
         </div>
-        <div v-for="t in stats.topics" :key="t.name">
+        <Heatmap />
+      </template>
+      <template v-else-if="tab === 1">
+        <div class="two">
+          <section class="panel" v-for="(c, i) in compare" :key="i">
+            <div class="row">
+              <Avatar :id="c.id" :name="c.name" />
+              <select v-model="compare[i]" :aria-label="'对比联系人 ' + (i + 1)">
+                <option
+                  v-for="r in contacts"
+                  :key="r.id"
+                  :value="r"
+                  :disabled="r.id === compare[1 - i]?.id"
+                >
+                  {{ r.name }}
+                </option>
+              </select>
+            </div>
+            <div class="compare">
+              <div>
+                聊天总数<b>{{ fmt(c.messages) }}</b>
+              </div>
+              <div>
+                活跃天数<b>{{ c.activeDays }}</b>
+              </div>
+              <div>
+                我的回复中位数<b>{{ formatContactReply(c) }}</b>
+              </div>
+            </div>
+            <div class="bar">
+              <i :style="{ width: (c.mine / Math.max(1, c.messages)) * 100 + '%' }"></i>
+            </div>
+            <div class="between">
+              <small>发出 {{ fmt(c.mine) }}</small
+              ><small>收到 {{ fmt(c.messages - c.mine) }}</small>
+            </div>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>{{ app.scopeMode === 'multi' ? '圈子成员互动对比榜' : '消息数排行' }}</h2>
+          <button class="rank" v-for="c in contacts" :key="c.id" @click="detail(c)">
+            <Avatar :id="c.id" :name="c.name" /><span>{{ c.name }}</span>
+            <div class="track">
+              <i
+                :style="{ width: (c.messages / Math.max(1, contacts[0]?.messages ?? 1)) * 100 + '%' }"
+              ></i>
+            </div>
+            <b>{{ fmt(c.messages) }}</b>
+          </button>
+          <p v-if="!contacts.length">暂无联系人统计。</p>
+        </section>
+      </template>
+      <InteractionInsights v-else-if="tab === 2" />
+      <div v-else-if="tab === 3" class="two">
+        <section class="panel">
           <div class="between">
-            {{ t.name }}<small>{{ fmt(t.sent) }} / {{ fmt(t.received) }}</small>
+            <h2>视频分享主题</h2>
+            <div class="legend row"><i></i>发出<i></i>收到</div>
           </div>
-          <div class="bar" :style="{ width: ((t.sent + t.received) / topicMax) * 100 + '%' }">
-            <i
-              :style="{ width: (t.sent / Math.max(1, t.sent + t.received)) * 100 + '%' }"
-            ></i>
+          <div v-for="t in stats.topics" :key="t.name">
+            <div class="between">
+              {{ t.name }}<small>{{ fmt(t.sent) }} / {{ fmt(t.received) }}</small>
+            </div>
+            <div class="bar" :style="{ width: ((t.sent + t.received) / topicMax) * 100 + '%' }">
+              <i
+                :style="{ width: (t.sent / Math.max(1, t.sent + t.received)) * 100 + '%' }"
+              ></i>
+            </div>
           </div>
-        </div>
-        <p v-if="!stats.topics.length">暂无主题。配置模型后可重新建库归类。</p>
-      </section>
-      <section class="panel">
-        <h2>常转发的作者</h2>
-        <div class="chips">
-          <span v-for="[s, n] in stats.authors" :key="s"
-            >{{ s }} <small>{{ fmt(n) }} 次</small></span
-          >
-        </div>
-        <p v-if="!stats.authors.length">暂无作者数据。</p>
-      </section>
-    </div>
-    <div v-else-if="tab === 4" class="two">
-      <section class="panel" v-for="(list, i) in [stats.words, stats.emoji]" :key="i">
-        <h2>{{ i ? '常用表情' : '高频词' }}</h2>
-        <div class="chips">
-          <span v-for="[s, n] in list" :key="s"
-            >{{ s }} <small>{{ fmt(n) }} 次</small></span
-          >
-        </div>
-        <p v-if="!list.length">这个时间范围还没有相关记录。</p>
-      </section>
-    </div>
-    <Profile v-else-if="tab === 5" />
-    <Report v-else-if="tab === 6" />
-    <MemoryTimeline v-else />
+          <p v-if="!stats.topics.length">暂无主题。配置模型后可重新建库归类。</p>
+        </section>
+        <section class="panel">
+          <h2>常转发的作者</h2>
+          <div class="chips">
+            <span v-for="[s, n] in stats.authors" :key="s"
+              >{{ s }} <small>{{ fmt(n) }} 次</small></span
+            >
+          </div>
+          <p v-if="!stats.authors.length">暂无作者数据。</p>
+        </section>
+      </div>
+      <div v-else-if="tab === 4" class="two">
+        <section class="panel" v-for="(list, i) in [stats.words, stats.emoji]" :key="i">
+          <h2>{{ i ? '常用表情' : '高频词' }}</h2>
+          <div class="chips">
+            <span v-for="[s, n] in list" :key="s"
+              >{{ s }} <small>{{ fmt(n) }} 次</small></span
+            >
+          </div>
+          <p v-if="!list.length">这个时间范围还没有相关记录。</p>
+        </section>
+      </div>
+      <Profile v-else-if="tab === 5" />
+      <Report v-else-if="tab === 6" />
+      <MemoryTimeline v-else />
+    </ViewSwitch>
   </template>
 
   <Overlay
@@ -800,15 +852,12 @@ const commonShares = computed(() => stats.value?.commonShares ?? [])
     @close="personModalOpen = false"
   >
     <div class="stack">
-      <small>将同一个人在抖音、微信、QQ、Telegram 的会话关联到同一人物身份下，保留各自平台来源且随时可拆分。</small>
+      <small
+        >将同一个人在抖音、微信、QQ、Telegram 的会话关联到同一人物身份下，保留各自平台来源且随时可拆分。</small
+      >
       <label class="stack">
         <small>人物名称</small>
-        <input
-          type="text"
-          v-model="personName"
-          placeholder="例如：林夏"
-          aria-label="人物名称"
-        />
+        <input type="text" v-model="personName" placeholder="例如：林夏" aria-label="人物名称" />
       </label>
       <label class="stack">
         <small>备注（可选）</small>
