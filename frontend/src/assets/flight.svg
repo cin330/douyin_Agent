@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 160">
+  <defs>
+    <linearGradient id="wing" x1=".3" y1="0" x2=".7" y2="1">
+      <stop stop-color="#efffff"/><stop offset=".47" stop-color="#fff"/>
+      <stop offset=".8" stop-color="#aee5ff"/><stop offset="1" stop-color="#e1fbff"/>
+    </linearGradient>
+    <linearGradient id="body" x2="1" y2=".8">
+      <stop stop-color="#77acff"/><stop offset=".48" stop-color="#f4ffff"/>
+      <stop offset=".78" stop-color="#9ad8ff"/><stop offset="1" stop-color="#4584ef"/>
+    </linearGradient>
+    <linearGradient id="fold" x2=".2" y2="1">
+      <stop stop-color="#cefaff"/><stop offset=".55" stop-color="#509bff"/><stop offset="1" stop-color="#215bc0"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop stop-color="#1653c9" stop-opacity=".55"/><stop offset="1" stop-color="#2164c1" stop-opacity="0"/>
+    </radialGradient>
+    <path id="star" d="M0-8Q1-1 7 0Q1 1 0 8Q-1 1-7 0Q-1-1 0-8" fill="white"/>
+  </defs>
+  <ellipse cx="103" cy="123" rx="65" ry="14" fill="url(#shade)" transform="rotate(-7 103 123)"/>
+  <path d="M-6 126C33 150 60 120 41 114S28 157 86 105" fill="none" stroke="white" stroke-dasharray="3 6" stroke-width="2" stroke-linecap="round"/>
+  <path d="M28 69Q24 66 30 64L147 23 75 83Z" fill="url(#wing)" stroke="#fff" stroke-width="1.2"/>
+  <path d="M74 82L147 23 83 111Q80 114 79 109Z" fill="url(#fold)"/>
+  <path d="M80 111L88 88 147 23 101 96Z" fill="#82c2fa"/>
+  <path d="M88 88L147 23Q151 21 150 27L128 114Q127 119 123 116Z" fill="url(#body)" stroke="#e3faff" stroke-width="1.3"/>
+  <path d="M88 88L147 23 93 88 123 116Z" fill="white"/>
+  <use href="#star" x="48" y="33"/><use href="#star" x="152" y="84"/><use href="#star" x="18" y="99"/>
+  <g fill="white"><circle cx="61" cy="39" r="2"/><circle cx="149" cy="130" r="2.6"/></g>
+</svg>

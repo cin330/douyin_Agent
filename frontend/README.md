@@ -1,8 +1,15 @@
 # 栖语 · Vue 前端
 
-使用 Vue 3、TypeScript、Vite、Pinia、Vue Router 和原生 CSS。浅色主题采用粉色，深色主题采用黑色。消息趋势按需加载 ECharts，热力图和联系人排行使用可操作的 HTML 按钮。界面保留蓝橙消息图例。
+使用 Vue 3、TypeScript、Vite、Pinia、Vue Router 和原生 CSS。浅色和深色主题共用弥散渐变背景、半透明面板和蓝橙消息图例。概览用 SVG 绘制折线，用 HTML 按钮实现月份选择、热力图和联系人排行。ECharts 仅在打开「互动分析」时加载。
 
 [浅色预览](previews/light.png) · [深色预览](previews/dark.png)
+
+## 记忆空间
+
+- 顶部四个数字汇总当前筛选范围。下方两张彩色卡展示所选月份的收发量及占比，默认选中范围内消息总数最高的月份。选月份只更新读数，不改变联系人排行和热力图的统计范围。
+- 悬停可预览，点击或轻触月份可固定选择。用 Tab 进入趋势图后，左右方向键切换月份，Home / End 跳到首尾。切换折线与堆叠柱状图保留当前月份。
+- 在 [tokens.css](src/tokens.css) 中统一调整两套主题。`--glass` 和 `--edge` 控制面板与描边，`--sent` 和 `--received` 控制收发卡，`--radius`、`--gap` 和 `--pad` 控制圆角与间距。
+- [DotNumber](src/components/DotNumber.vue) 接收非负整数 `value`，用 5 × 7 圆点显示每一位。组件保留可供读屏的文本，仅改变状态发生变化的圆点透明度，遵循系统减少动态效果的偏好。
 
 ## 运行
 

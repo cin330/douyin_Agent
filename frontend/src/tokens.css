@@ -1,0 +1,83 @@
+:root {
+  color-scheme: light;
+  --page: #f1f4f6;
+  --sky: #cedefa;
+  --blush: #ffe1e6;
+  --apricot: #ffe7c9;
+  --mint: #cdf0e1;
+  --ink: #171b24;
+  --text: #414856;
+  --muted: #5b6575;
+  --accent: #275c9e;
+  --red: #ad2736;
+  --action: #191c23;
+  --on-action: #fff;
+  --action-hover: #343b49;
+  --blue: #387dee;
+  --orange: #f38045;
+  --heat-low: #e7effa;
+  --heat-high: #1d65c5;
+  --rank: #727e95;
+  --side: #ffffff70;
+  --glass: #ffffff91;
+  --edge: #ffffffdf;
+  --card: #fcfdff;
+  --hover: #64769714;
+  --selected: #d6e7ff;
+  --line: #3a50641c;
+  --shadow: 0 4px 20px #3b507008;
+  --radius: 24px;
+  --control: 13px;
+  --gap: clamp(14px, 1.3vw, 22px);
+  --pad: clamp(18px, 1.7vw, 28px);
+  --frost: blur(16px);
+  --ease-out: cubic-bezier(0.22, 0.68, 0.28, 1);
+  --motion-in: 180ms;
+  --motion-out: 110ms;
+  --dots-off: 0.055;
+  --dot-size: 0.39px;
+  --sent:
+    radial-gradient(ellipse at 80% 99%, #5fa6ff 0%, transparent 62%),
+    radial-gradient(ellipse at 15% -30%, #f6ffe2, transparent 66%),
+    linear-gradient(125deg, #b9f1ea, #a0ebeb 44%, #abd2ff 75%, #e4dfff);
+  --received:
+    radial-gradient(ellipse at 86% 95%, #ff8887, transparent 64%),
+    radial-gradient(ellipse at 15% -20%, #fff9d9, transparent 65%),
+    linear-gradient(125deg, #ffddb3, #ffc993 40%, #ffb7b8 80%, #eed9ff);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: #10141c;
+  --sky: #253755;
+  --blush: #412738;
+  --apricot: #443427;
+  --mint: #16383a;
+  --ink: #f3f5fc;
+  --text: #d4dae6;
+  --muted: #afb8c9;
+  --accent: #a3ccff;
+  --red: #ff9eaa;
+  --action: #eef2ff;
+  --on-action: #181d26;
+  --action-hover: #d2e4ff;
+  --blue: #77afff;
+  --orange: #ffa26e;
+  --heat-low: #293850;
+  --heat-high: #beddff;
+  --rank: #acbad4;
+  --side: #11172385;
+  --glass: #242b39a6;
+  --edge: #ffffff1c;
+  --card: #242b39;
+  --hover: #adbedc1a;
+  --selected: #294266;
+  --line: #cadbff23;
+  --shadow: none;
+  --dots-off: 0.075;
+  --sent:
+    radial-gradient(ellipse at 87% 89%, #3379c7, transparent 67%),
+    linear-gradient(120deg, #163d4e, #216770 52%, #484980);
+  --received:
+    radial-gradient(ellipse at 86% 90%, #bf5555, transparent 68%),
+    linear-gradient(120deg, #582f36, #884f39 50%, #804968);
+}

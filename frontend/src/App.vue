@@ -23,6 +23,7 @@ import { fmt, useApp } from './stores/app'
 import { useChat } from './stores/chat'
 import Overlay from './components/Overlay.vue'
 import TaskBanner from './components/TaskBanner.vue'
+import ViewSwitch from './components/ViewSwitch.vue'
 import ChangelogModal from './components/ChangelogModal.vue'
 import { shouldShowChangelog } from './changelog'
 const app = useApp(),
@@ -82,7 +83,7 @@ async function remove() {
 
 <template>
   <div class="shell" :class="{ compact, open }">
-    <div v-if="open" class="scrim" @click="open = false"></div>
+    <div class="scrim" @click="open = false"></div>
     <aside>
       <div class="brand row">
         <img class="app-avatar" src="/icon-192.png" alt="" /><strong>栖语</strong>
@@ -161,7 +162,12 @@ async function remove() {
       </div>
       <div class="content">
         <TaskBanner />
-        <RouterView />
+        <RouterView v-slot="{ Component, route: page }">
+          <!-- 用路由模式作为键，切换会话或首次发送消息时不重建聊天页。 -->
+          <ViewSwitch v-if="Component" :view-key="page.matched[0]?.path ?? page.path">
+            <component :is="Component" />
+          </ViewSwitch>
+        </RouterView>
       </div>
     </main>
     <Overlay v-if="deleting" title="删除这段对话？" @close="deleting = ''"

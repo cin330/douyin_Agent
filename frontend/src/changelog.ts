@@ -18,13 +18,21 @@ export const CHANGELOG_STORAGE_KEY = 'qiyu_changelog_seen_id'
 export const RELEASES_PAGE_URL = 'https://github.com/cin330/douyin_Agent/releases'
 
 export const LATEST_ANNOUNCEMENT: ChangelogAnnouncement = {
-  id: 'v0.2.0-phase1-5-updater',
+  id: 'v0.2.0-ui-polish-all-phases',
   version: APP_VERSION,
   date: '2026-12-20',
   headline: '栖语 v0.2.0 重大更新公告',
   summary:
-    '本次更新带来记忆空间全范围筛选与心象升级、本地互动分析、时间感知与承诺清单、随手帮回与年度故事、跨平台人物合并与本地只读 MCP，以及全新软件更新检查功能。',
+    '本次更新带来全新弥散毛玻璃 UI 视觉焕新、点阵数字与交互式趋势图、六章年度记忆海报、记忆空间全范围筛选与心象升级、本地互动分析、时间感知记忆、跨平台人物合并、本地只读 MCP 与软件更新检查。',
   sections: [
+    {
+      tag: '视觉焕新',
+      title: '弥散渐变毛玻璃 UI、点阵数字与全新交互趋势图',
+      items: [
+        '全新浅色/深色弥散渐变背景、半透明毛玻璃卡片与统一设计变量（tokens.css），侧边栏与页面/标签切换增加平滑过渡动效。',
+        '记忆空间顶部指标与当月收发彩卡采用 5×7 点阵数字动效展示；消息趋势改用轻量 SVG 折线与柱状图，支持鼠标悬停预览与键盘方向键切换月份。',
+      ],
+    },
     {
       tag: '新增',
       title: '软件检查更新与版本公告',
@@ -59,10 +67,10 @@ export const LATEST_ANNOUNCEMENT: ChangelogAnnouncement = {
     },
     {
       tag: '效率与分享',
-      title: '随手帮回浮窗与脱敏年度故事 PNG 导出',
+      title: '随手帮回浮窗与六章年度记忆海报 PNG 导出',
       items: [
-        '支持全局快捷键（默认 Alt+Space，可自定义）唤起置顶「随手帮回」浮窗，读取剪贴板推荐联系人并生成 3 条风格回复候选。',
-        '年度报告新增全员与双人「年度故事」，提供昵称/头像/敏感信息脱敏预览，并支持导出单卡或长图 PNG。',
+        '支持全局快捷键（默认 Ctrl+Alt+R，支持自定义与恢复默认）唤起置顶「随手帮回」浮窗，读取剪贴板推荐联系人并生成 3 条风格回复候选。',
+        '「拾光」升级为六章年度记忆海报，支持深夜节律、双向天平、原文证据链、脱敏预览以及自选章节 PNG 长图导出。',
       ],
     },
     {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { init, use, type ECharts } from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
@@ -43,7 +43,6 @@ let drawerSerial = 0
 
 const chartEl = ref<HTMLDivElement>()
 let chart: ECharts | undefined
-let observer: ResizeObserver | undefined
 
 function fmtRate(rate: number | null | undefined): string {
   if (rate == null) return '—'
@@ -147,10 +146,11 @@ function drawLifecycle() {
   const lc = lifecycle.value
   if (!chart || !lc) return
   const points = lc.points
-  const color = app.dark ? '#ababab' : '#806372'
+  const theme = getComputedStyle(chart.getDom())
+  const color = theme.getPropertyValue('--muted').trim()
   chart.setOption(
     {
-      animationDuration: 260,
+      animationDuration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 260,
       grid: { top: 28, right: 48, left: 48, bottom: 32 },
       tooltip: {
         trigger: 'axis',
@@ -169,7 +169,7 @@ function drawLifecycle() {
       },
       legend: {
         top: 0,
-        right: 0,
+        left: 'center',
         textStyle: { color, fontSize: 12 },
       },
       xAxis: {
@@ -182,17 +182,13 @@ function drawLifecycle() {
       yAxis: [
         {
           type: 'value',
-          name: '消息数',
-          nameTextStyle: { color, fontSize: 11 },
           axisLabel: { color },
-          splitLine: { lineStyle: { type: 'dashed', color: app.dark ? '#303030' : '#eedfe6' } },
+          splitLine: { lineStyle: { type: 'dashed', color: theme.getPropertyValue('--line').trim() } },
         },
         {
           type: 'value',
-          name: '我方主动%',
           min: 0,
           max: 100,
-          nameTextStyle: { color, fontSize: 11 },
           axisLabel: { color, formatter: '{value}%' },
           splitLine: { show: false },
         },
@@ -202,7 +198,7 @@ function drawLifecycle() {
           name: '消息总量',
           type: 'bar',
           barMaxWidth: 26,
-          itemStyle: { color: '#2a78d6', borderRadius: [4, 4, 0, 0] },
+          itemStyle: { color: theme.getPropertyValue('--blue').trim(), borderRadius: [4, 4, 0, 0] },
           data: points.map((p) => p.messages),
         },
         {
@@ -212,7 +208,7 @@ function drawLifecycle() {
           smooth: 0.3,
           connectNulls: true,
           symbolSize: 7,
-          itemStyle: { color: '#eb6834' },
+          itemStyle: { color: theme.getPropertyValue('--orange').trim() },
           data: points.map((p) =>
             p.initiativeRatio != null ? Math.round(p.initiativeRatio * 100) : null,
           ),
@@ -223,10 +219,12 @@ function drawLifecycle() {
   )
 }
 
-function bindChart() {
-  if (!chartEl.value) return
-  if (!chart) {
-    chart = init(chartEl.value)
+// 切换按周/按月时加载态会替换图表容器，实例与观察器跟随容器重建。
+watch(
+  chartEl,
+  (el, _, onCleanup) => {
+    if (!el) return
+    chart = init(el)
     chart.on('click', (params: { dataIndex?: number }) => {
       const idx = params.dataIndex
       if (idx == null) return
@@ -240,27 +238,18 @@ function bindChart() {
         app.activeConvIds,
       )
     })
-    observer = new ResizeObserver(() => chart?.resize())
-    observer.observe(chartEl.value)
-  }
-  drawLifecycle()
-}
-
-onMounted(() => {
-  if (lifecycle.value?.points.length) bindChart()
-})
-watch(
-  () => [lifecycle.value, app.dark, chartEl.value],
-  () => {
-    if (lifecycle.value?.points.length && chartEl.value) bindChart()
+    const observer = new ResizeObserver(() => chart?.resize())
+    observer.observe(el)
+    drawLifecycle()
+    onCleanup(() => {
+      observer.disconnect()
+      chart?.dispose()
+      chart = undefined
+    })
   },
   { flush: 'post' },
 )
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  chart?.dispose()
-  chart = undefined
-})
+watch([lifecycle, () => app.dark], drawLifecycle, { flush: 'post' })
 </script>
 <template>
   <div class="stack">
@@ -434,7 +423,7 @@ onBeforeUnmount(() => {
         <div
           v-if="lifecycle.points.length"
           ref="chartEl"
-          class="trend lifecycle-chart"
+          class="lifecycle-chart"
           role="img"
           aria-label="关系生命周期消息量与主动度曲线"
         ></div>
