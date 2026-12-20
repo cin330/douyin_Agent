@@ -10,7 +10,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
 const LABEL: &str = "quick-reply";
-const DEFAULT: &str = "Ctrl+Space";
+const DEFAULT: &str = "Ctrl+Alt+R";
 
 #[derive(Default)]
 pub struct Quick {
@@ -270,11 +270,11 @@ pub fn quick_finish(
 }
 
 #[test]
-fn default_shortcut_is_ctrl_space() {
+fn default_shortcut_is_ctrl_alt_r() {
     use tauri_plugin_global_shortcut::{Code, Modifiers};
     let shortcut = DEFAULT.parse::<Shortcut>().unwrap();
-    assert_eq!(shortcut.mods, Modifiers::CONTROL);
-    assert_eq!(shortcut.key, Code::Space);
+    assert_eq!(shortcut.mods, Modifiers::CONTROL | Modifiers::ALT);
+    assert_eq!(shortcut.key, Code::KeyR);
 }
 
 #[cfg(all(test, windows))]

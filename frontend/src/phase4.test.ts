@@ -69,19 +69,28 @@ it('切换联系人时丢弃过期结果，复制失败保留候选', async () =
   expect(view.text()).toContain('复制失败')
   expect(view.text()).not.toContain('旧一')
 })
-it('快捷键冲突可改键并重试', async () => {
-  ipc.mockRejectedValueOnce('快捷键被占用').mockResolvedValueOnce('Ctrl+Alt+R')
+it('快捷键冲突可改键并重试，且支持恢复默认 Ctrl+Alt+R', async () => {
+  ipc
+    .mockRejectedValueOnce('快捷键被占用')
+    .mockResolvedValueOnce('Ctrl+Shift+R')
+    .mockResolvedValueOnce('Ctrl+Alt+R')
   vi.resetModules()
   vi.doMock('./api/bridge', () => ({ demo: false }))
   const component = (await import('./components/QuickSettings.vue')).default
   const view = mount(component)
   await flushPromises()
   expect(view.text()).toContain('被占用')
-  await view.get('input').setValue('Ctrl+Alt+R')
+  await view.get('input').setValue('Ctrl+Shift+R')
   await view.get('button').trigger('click')
   await flushPromises()
-  expect(ipc).toHaveBeenLastCalledWith('quick_shortcut', { key: 'Ctrl+Alt+R' })
+  expect(ipc).toHaveBeenLastCalledWith('quick_shortcut', { key: 'Ctrl+Shift+R' })
   expect(view.text()).not.toContain('被占用')
+  await view
+    .findAll('button')
+    .find((b) => b.text() === '恢复默认')!
+    .trigger('click')
+  await flushPromises()
+  expect(ipc).toHaveBeenLastCalledWith('quick_shortcut', { key: 'Ctrl+Alt+R' })
   vi.doUnmock('./api/bridge')
 })
 const fakeCtx = (fills: string[] = []) =>
