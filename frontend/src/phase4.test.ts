@@ -84,6 +84,52 @@ it('快捷键冲突可改键并重试', async () => {
   expect(view.text()).not.toContain('被占用')
   vi.doUnmock('./api/bridge')
 })
+const fakeCtx = (fills: string[] = []) =>
+  new Proxy(
+    { measureText: () => ({ width: 0 }) },
+    {
+      get: (t, k) => (k in t ? t[k as keyof typeof t] : () => {}),
+      set: (_, k, v) => (k === 'fillStyle' && fills.push(v), true),
+    },
+  )
+it('点击双人故事后立即切换模式，未选人时不展示全员卡片也不可导出', async () => {
+  HTMLCanvasElement.prototype.getContext = (() => fakeCtx()) as never
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useApp } = await import('./stores/app')
+  const story = (await import('./components/AnnualStory.vue')).default
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useApp().availableContacts = [{ id: 'a', name: '伙伴甲', isGroup: false }] as never
+  const view = mount(story, { props: { year: 2026 }, global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(view.find('.story-grid').exists()).toBe(true)
+  const [mine, pair] = view.findAll('button[aria-pressed]')
+  await pair!.trigger('click')
+  expect(pair!.attributes('aria-pressed')).toBe('true')
+  expect(mine!.attributes('aria-pressed')).toBe('false')
+  expect(view.text()).toContain('选择一位联系人')
+  expect(view.find('.story-grid').exists()).toBe(false)
+  expect(view.get('button.primary').attributes('disabled')).toBeDefined()
+  await view
+    .findAll('button')
+    .find((b) => b.text() === '取消')!
+    .trigger('click')
+  expect(mine!.attributes('aria-pressed')).toBe('true')
+  expect(view.text()).not.toContain('选择一位联系人')
+  expect(view.find('.story-grid').exists()).toBe(true)
+})
+it('深色主题使用深色画布配色，导出与预览一致', async () => {
+  const { drawCard } = await import('./story')
+  const fills: string[] = []
+  const ctx = fakeCtx(fills)
+  const canvas = { getContext: () => ctx } as unknown as HTMLCanvasElement
+  const card = { year: 2026, heading: 'h', title: 't', value: 'v', note: 'n', bars: [1], details: [] }
+  drawCard(canvas, card as never, 0, true)
+  expect(fills[0]).toBe('#2a1820')
+  fills.length = 0
+  drawCard(canvas, card as never, 0)
+  expect(fills[0]).toBe('#fff0f3')
+})
 it.each([true, false])('分享数据仅含代号和统计，双人模式 %s', async (pair) => {
   const stats = await bridge.getStats(2026)
   const analytics = await bridge.getInteractionAnalytics(2026)

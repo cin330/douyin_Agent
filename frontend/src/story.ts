@@ -133,17 +133,27 @@ export function storyCards(
   return cards.map((card, i) => ({ ...card, heading, year, title: sections[i]! }))
 }
 type Card = ReturnType<typeof storyCards>[number]
-export function drawCard(el: HTMLCanvasElement, card: Card, index: number) {
-  el.width = 1080
-  el.height = 800
-  const c = el.getContext('2d')!
-  c.scale(2, 2)
-  const [paper, accent, ink] = [
+// 预览与导出共用同一画布，深色主题下导出的 PNG 也使用深色配色，保证所见即所得。
+const palettes = {
+  light: [
     ['#fff0f3', '#bb3665', '#51233a'],
     ['#ecf5ff', '#3467ab', '#19375e'],
     ['#fff4e5', '#b45323', '#582b1d'],
     ['#ebf7f2', '#257260', '#163e38'],
-  ][index]!
+  ],
+  dark: [
+    ['#2a1820', '#f07aa0', '#f6dbe4'],
+    ['#15212f', '#7aaef0', '#dbe8f7'],
+    ['#2a1d12', '#f0a067', '#f6e3d3'],
+    ['#13241f', '#6cc7a8', '#d6efe6'],
+  ],
+}
+export function drawCard(el: HTMLCanvasElement, card: Card, index: number, dark = false) {
+  el.width = 1080
+  el.height = 800
+  const c = el.getContext('2d')!
+  c.scale(2, 2)
+  const [paper, accent, ink] = palettes[dark ? 'dark' : 'light'][index]!
   c.fillStyle = paper
   c.fillRect(0, 0, 540, 400)
   function write(
