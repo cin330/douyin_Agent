@@ -533,6 +533,8 @@ impl Default for PrivacyConfig {
 #[serde(default)]
 pub struct CollectorConfig {
     pub browser_channel: String,
+    /// 采集后端："sidecar"（默认，Python + Playwright）、"webview2_isolated"（实验性独立 WebView2 窗口）或 "edge_cdp"（备选 Edge CDP）
+    pub backend: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -541,9 +543,21 @@ impl Default for CollectorConfig {
     fn default() -> Self {
         Self {
             browser_channel: "auto".to_string(),
+            backend: "sidecar".to_string(),
             extra: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct McpConfig {
+    /// 允许本地只读 MCP 访问的会话 ID 白名单（为空时拒绝返回任何数据）
+    pub allowed_conv_ids: Vec<String>,
+    /// 允许本地只读 MCP 访问的人物 ID 白名单（自动展开为该人物名下的平台会话）
+    pub allowed_person_ids: Vec<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -587,6 +601,7 @@ pub struct AppConfig {
     pub privacy: PrivacyConfig,
     pub collector: CollectorConfig,
     pub notifications: NotificationConfig,
+    pub mcp: McpConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
     /// 保留用户或旧版配置中的未知顶层字段，避免升级丢失配置。
@@ -609,6 +624,7 @@ impl Default for AppConfig {
             privacy: PrivacyConfig::default(),
             collector: CollectorConfig::default(),
             notifications: NotificationConfig::default(),
+            mcp: McpConfig::default(),
             owner_id: None,
             extra: BTreeMap::new(),
         }
@@ -901,6 +917,7 @@ pub fn save_config_with_store(
     update_section(&mut root, "privacy", &cfg.privacy, &default.privacy)?;
     update_section(&mut root, "collector", &cfg.collector, &default.collector)?;
     update_section(&mut root, "notifications", &cfg.notifications, &default.notifications)?;
+    update_section(&mut root, "mcp", &cfg.mcp, &default.mcp)?;
 
     if let Some(owner) = &cfg.owner_id {
         root.insert(

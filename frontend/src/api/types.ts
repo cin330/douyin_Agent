@@ -15,6 +15,22 @@ export interface NotificationConfig {
   dailyMemoryEnabled: boolean
   fadingDays: number
 }
+export interface ReleaseAsset {
+  name: string
+  size: number
+  downloadUrl: string
+}
+export interface UpdateCheckResult {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseName: string
+  releaseNotes: string
+  releaseUrl: string
+  publishedAt?: string | null
+  installerAsset?: ReleaseAsset | null
+  checkedAt: number
+}
 export interface AppConfig {
   llm: LlmConfig
   privacy: { masking: boolean; includeGroups: boolean }
@@ -28,11 +44,27 @@ export interface Contact {
 export interface AvailableContact extends Contact {
   messages: number
   isGroup: boolean
+  platform?: string
 }
 export interface ContactGroup {
   id: string
   name: string
   convIds: string[]
+  updatedAt: number
+}
+export interface PersonConversation {
+  convId: string
+  name: string
+  platform: string
+  isGroup: boolean
+  messages: number
+}
+export interface PersonRecord {
+  id: string
+  name: string
+  note: string
+  convIds: string[]
+  conversations: PersonConversation[]
   updatedAt: number
 }
 export interface CommonShare {
@@ -108,6 +140,7 @@ export interface StatsFilterOptions {
 export interface ProfileScopeOptions {
   convIds?: string[] | null
   year?: number | null
+  personId?: string | null
 }
 export interface ProfileData {
   text: string
@@ -388,6 +421,8 @@ export interface Original {
   text: string
   mine: boolean
   hit?: boolean
+  convId?: string
+  platform?: string
 }
 export interface ChunkHit {
   chunkId: string
@@ -457,6 +492,8 @@ export interface AppBridge {
   saveConfig(cfg: AppConfig): Promise<void>
   testLlmConnection(cfg: LlmConfig): Promise<{ ok: boolean; message: string }>
   listModels(cfg: LlmConfig): Promise<string[]>
+  checkUpdate(): Promise<UpdateCheckResult>
+  openReleaseUrl(url: string): Promise<void>
   getStats(year: number | null, opts?: StatsFilterOptions): Promise<StatsData>
   getSlot(
     year: number | null,
@@ -469,6 +506,9 @@ export interface AppBridge {
   listContactGroups(): Promise<ContactGroup[]>
   saveContactGroup(name: string, convIds: string[], id?: string): Promise<ContactGroup>
   deleteContactGroup(id: string): Promise<void>
+  listPersons(): Promise<PersonRecord[]>
+  savePerson(name: string, convIds: string[], opts?: { id?: string; note?: string }): Promise<PersonRecord>
+  deletePerson(id: string): Promise<void>
   getInteractionAnalytics(
     year: number | null,
     opts?: StatsFilterOptions & { granularity?: 'week' | 'month' },

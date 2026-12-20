@@ -32,6 +32,7 @@ function profileScopeArgs(opts?: ProfileScopeOptions) {
   const extra: Record<string, unknown> = {}
   if (opts?.convIds !== undefined && opts.convIds !== null) extra.convIds = opts.convIds
   if (opts?.year !== undefined && opts.year !== null) extra.year = opts.year
+  if (opts?.personId) extra.personId = opts.personId
   return extra
 }
 
@@ -69,6 +70,8 @@ const desktop: AppBridge = {
     await checkStoredKey(cfg)
     return invoke('list_models', { cfg })
   },
+  checkUpdate: () => invoke('check_update'),
+  openReleaseUrl: (url) => invoke('open_release_url', { url }),
   getStats: (year, opts) => invoke('get_stats', { year, ...statsFilterArgs(opts) }),
   getSlot: (year, weekday, hour, opts) =>
     invoke('get_slot', { year, weekday, hour, ...statsFilterArgs(opts) }),
@@ -82,6 +85,15 @@ const desktop: AppBridge = {
   saveContactGroup: (name, convIds, id) =>
     invoke('save_contact_group', { ...(id ? { id } : {}), name, convIds }),
   deleteContactGroup: (id) => invoke('delete_contact_group', { id }),
+  listPersons: () => invoke('list_persons'),
+  savePerson: (name, convIds, opts) =>
+    invoke('save_person', {
+      ...(opts?.id ? { id: opts.id } : {}),
+      name,
+      ...(opts?.note !== undefined ? { note: opts.note } : {}),
+      convIds,
+    }),
+  deletePerson: (id) => invoke('delete_person', { id }),
   getInteractionAnalytics: (year, opts) =>
     invoke('get_interaction_analytics', {
       year,

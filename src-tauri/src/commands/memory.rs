@@ -15,7 +15,7 @@ use douyin_core::memories::{
 };
 use douyin_core::profiler;
 use douyin_core::report;
-use douyin_core::scopes::{self, ContactGroup, ProfileScope};
+use douyin_core::scopes::{self, ContactGroup, PersonRecord, ProfileScope};
 use douyin_core::stats::{self, StatsFilter};
 
 pub fn get_overview_impl(state: &AppState) -> Result<OverviewData, String> {
@@ -45,6 +45,7 @@ pub fn get_stats_impl(
             name: c.name,
             messages: c.messages,
             is_group: c.is_group,
+            platform: c.platform,
         })
         .collect::<Vec<_>>();
 
@@ -214,6 +215,8 @@ pub fn get_slot_impl(
             text: m.text,
             mine: m.mine,
             hit: None,
+            conv_id: m.conv_id,
+            platform: m.platform,
         })
         .collect())
 }
@@ -223,8 +226,21 @@ pub fn get_profile_impl(
     conv_ids: Option<Vec<String>>,
     year: Option<i32>,
 ) -> Result<ProfileDto, String> {
+    get_profile_with_person_impl(state, conv_ids, year, None)
+}
+
+pub fn get_profile_with_person_impl(
+    state: &AppState,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+    person_id: Option<String>,
+) -> Result<ProfileDto, String> {
     let cfg = state.load_config()?;
-    let scope = ProfileScope::from_input(conv_ids.as_deref(), year);
+    let scope = ProfileScope::from_input_with_person(
+        conv_ids.as_deref(),
+        person_id.as_deref(),
+        year,
+    );
     if scope.is_empty() {
         return Ok(ProfileDto {
             text: String::new(),
@@ -237,7 +253,12 @@ pub fn get_profile_impl(
         });
     }
     let conn = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())?;
-    let title = scopes::resolve_scope_title(conn.as_ref(), &scope, cfg.privacy.include_groups);
+    let title = scopes::resolve_scope_title_with_person(
+        conn.as_ref(),
+        &scope,
+        person_id.as_deref(),
+        cfg.privacy.include_groups,
+    );
     let rec = scopes::load_scoped_profile(conn.as_ref(), &state.paths, &scope)
         .map_err(|e| e.to_user_message())?;
     let estimate = match profiler::estimate_scoped(&state.paths, Some(&cfg), conv_ids.as_deref(), year)
@@ -274,14 +295,34 @@ pub fn save_profile_impl(
     conv_ids: Option<Vec<String>>,
     year: Option<i32>,
 ) -> Result<(), String> {
+    save_profile_with_person_impl(state, text, manual_notes, conv_ids, year, None)
+}
+
+pub fn save_profile_with_person_impl(
+    state: &AppState,
+    text: String,
+    manual_notes: Option<String>,
+    conv_ids: Option<Vec<String>>,
+    year: Option<i32>,
+    person_id: Option<String>,
+) -> Result<(), String> {
     let cfg = state.load_config()?;
-    let scope = ProfileScope::from_input(conv_ids.as_deref(), year);
+    let scope = ProfileScope::from_input_with_person(
+        conv_ids.as_deref(),
+        person_id.as_deref(),
+        year,
+    );
     if scope.is_empty() {
         return Err("未选择聊天对象，无法保存心象".to_string());
     }
     state.paths.ensure().map_err(|e| e.to_user_message())?;
     let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
-    let title = scopes::resolve_scope_title(Some(&conn), &scope, cfg.privacy.include_groups);
+    let title = scopes::resolve_scope_title_with_person(
+        Some(&conn),
+        &scope,
+        person_id.as_deref(),
+        cfg.privacy.include_groups,
+    );
     let (body, notes) = match manual_notes {
         Some(n) => (text, n),
         None => scopes::extract_body_and_manual(&text),
@@ -293,6 +334,39 @@ pub fn save_profile_impl(
             .map_err(|e| format!("心象已入库，但同步写入 my_profile.md 失败（可重试保存）：{}", e))?;
     }
     Ok(())
+}
+
+pub fn list_persons_impl(state: &AppState) -> Result<Vec<PersonRecord>, String> {
+    let cfg = state.load_config()?;
+    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        return Ok(vec![]);
+    };
+    scopes::list_persons(&conn, cfg.privacy.include_groups).map_err(|e| e.to_user_message())
+}
+
+pub fn save_person_impl(
+    state: &AppState,
+    id: Option<String>,
+    name: String,
+    note: Option<String>,
+    conv_ids: Vec<String>,
+) -> Result<PersonRecord, String> {
+    let cfg = state.load_config()?;
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    scopes::save_person(
+        &conn,
+        id.as_deref(),
+        &name,
+        note.as_deref(),
+        &conv_ids,
+        cfg.privacy.include_groups,
+    )
+    .map_err(|e| e.to_user_message())
+}
+
+pub fn delete_person_impl(state: &AppState, id: String) -> Result<(), String> {
+    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    scopes::delete_person(&conn, &id).map_err(|e| e.to_user_message())
 }
 
 pub fn list_contact_groups_impl(state: &AppState) -> Result<Vec<ContactGroup>, String> {
@@ -371,6 +445,8 @@ pub fn get_period_messages_impl(
             text: m.text,
             mine: m.mine,
             hit: None,
+            conv_id: m.conv_id,
+            platform: m.platform,
         })
         .collect())
 }
@@ -662,8 +738,9 @@ pub fn get_profile(
     state: tauri::State<'_, AppState>,
     conv_ids: Option<Vec<String>>,
     year: Option<i32>,
+    person_id: Option<String>,
 ) -> Result<ProfileDto, String> {
-    get_profile_impl(&state, conv_ids, year)
+    get_profile_with_person_impl(&state, conv_ids, year, person_id)
 }
 
 #[cfg(feature = "desktop")]
@@ -674,8 +751,33 @@ pub fn save_profile(
     manual_notes: Option<String>,
     conv_ids: Option<Vec<String>>,
     year: Option<i32>,
+    person_id: Option<String>,
 ) -> Result<(), String> {
-    save_profile_impl(&state, text, manual_notes, conv_ids, year)
+    save_profile_with_person_impl(&state, text, manual_notes, conv_ids, year, person_id)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn list_persons(state: tauri::State<'_, AppState>) -> Result<Vec<PersonRecord>, String> {
+    list_persons_impl(&state)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn save_person(
+    state: tauri::State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    note: Option<String>,
+    conv_ids: Vec<String>,
+) -> Result<PersonRecord, String> {
+    save_person_impl(&state, id, name, note, conv_ids)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn delete_person(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_person_impl(&state, id)
 }
 
 #[cfg(feature = "desktop")]

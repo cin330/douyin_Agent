@@ -37,6 +37,8 @@ pub fn get_chunk_context_impl(
             text: m.text,
             mine: m.mine,
             hit: Some(m.hit),
+            conv_id: None,
+            platform: None,
         })
         .collect())
 }

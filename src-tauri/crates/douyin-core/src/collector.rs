@@ -5,8 +5,9 @@
 //! - 取消时先写入 `DOUYIN_AGENT_CANCEL_FILE` 给采集子进程优雅收尾时间，超时后再结束进程树；
 //! - 内置三种格式的 Cookie 解析器，Cookie 经临时文件传递并在退出后立即删除。
 
-use crate::config::{load_config, Paths};
+use crate::config::{load_config, CollectorConfig, Paths};
 use crate::error::{CoreError, Result};
+use crate::etl::{normalize_text_value, normalize_ts, parse_msg_type};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1076,6 +1077,383 @@ pub async fn refresh_conversations(
     Ok(Vec::new())
 }
 
+// ———— Phase 5 · 原生采集（独立 WebView2 子窗口 / Edge CDP 备选）验证与 ChatLab JSONL 对拍框架 ————
+// 说明：在真实 Windows 账号完成风控与 JSONL 对拍验收前，默认始终保留 Python + Playwright Sidecar 作为正式与回退后端。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectorBackend {
+    Sidecar,
+    Webview2Isolated,
+    EdgeCdp,
+}
+
+impl CollectorBackend {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "webview2" | "webview2_isolated" | "webview2-isolated" => Self::Webview2Isolated,
+            "edge_cdp" | "edge-cdp" | "cdp" => Self::EdgeCdp,
+            _ => Self::Sidecar,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sidecar => "sidecar",
+            Self::Webview2Isolated => "webview2_isolated",
+            Self::EdgeCdp => "edge_cdp",
+        }
+    }
+
+    pub fn is_experimental(&self) -> bool {
+        !matches!(self, Self::Sidecar)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectorAcceptanceGate {
+    pub id: String,
+    pub label: String,
+    pub requires_real_device: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectorBackendStatus {
+    pub requested: String,
+    pub effective: String,
+    pub fell_back_to_sidecar: bool,
+    pub fallback_reason: Option<String>,
+    pub sidecar_program: String,
+    pub sidecar_isolated: bool,
+    pub webview2_profile_dir: String,
+    pub edge_cdp_profile_dir: String,
+    pub acceptance_gates: Vec<CollectorAcceptanceGate>,
+}
+
+/// 隔离的 WebView2 采集配置目录（与 Sidecar `browser_profile` 完全隔离，避免互相覆盖登录态）。
+pub fn webview2_isolated_profile_dir(paths: &Paths) -> PathBuf {
+    paths.collector().join("webview2_profile")
+}
+
+/// 备选 Rust Edge CDP 独立配置目录。
+pub fn edge_cdp_profile_dir(paths: &Paths) -> PathBuf {
+    paths.collector().join("edge_cdp_profile")
+}
+
+/// 解析当前采集后端与安全回退状态：
+/// 在原生采集完成真机扫码登录、风控、增量/全量、取消恢复与 ChatLab JSONL 0 差异验收前，
+/// 即使配置请求 `webview2_isolated` 或 `edge_cdp`，也自动回退到已验收的 `sidecar` 后端。
+pub fn resolve_collector_backend(cfg: &CollectorConfig, paths: &Paths) -> CollectorBackendStatus {
+    let requested = CollectorBackend::parse(&cfg.backend);
+    let sidecar_rt = resolve_sidecar(paths);
+    let wv_dir = webview2_isolated_profile_dir(paths);
+    let cdp_dir = edge_cdp_profile_dir(paths);
+
+    let (effective, fell_back, reason) = match requested {
+        CollectorBackend::Sidecar => (CollectorBackend::Sidecar, false, None),
+        CollectorBackend::Webview2Isolated => (
+            CollectorBackend::Sidecar,
+            true,
+            Some(
+                "隔离 WebView2 子窗口采集尚处于 Spike 验证期（需 Windows 真机完成扫码登录、httpOnly CookieManager、风控与 ChatLab JSONL 0 差异对拍），已安全回退到 Python + Playwright Sidecar。"
+                    .to_string(),
+            ),
+        ),
+        CollectorBackend::EdgeCdp => (
+            CollectorBackend::Sidecar,
+            true,
+            Some(
+                "Rust 直连 Edge CDP 备选路径尚处于评估期（需对比 WebView2 风控结果后按需启用），已安全回退到 Python + Playwright Sidecar。"
+                    .to_string(),
+            ),
+        ),
+    };
+
+    let acceptance_gates = vec![
+        CollectorAcceptanceGate {
+            id: "isolated_qr_login".into(),
+            label: "隔离 WebView2 profile 扫码登录与重启态持久化".into(),
+            requires_real_device: true,
+            status: "pending_real_device".into(),
+        },
+        CollectorAcceptanceGate {
+            id: "httponly_cookie_manager".into(),
+            label: "ICoreWebView2_2::CookieManager 读写 sessionid".into(),
+            requires_real_device: true,
+            status: "pending_real_device".into(),
+        },
+        CollectorAcceptanceGate {
+            id: "conversation_list_and_risk_control".into(),
+            label: "私信会话列表完整加载与连续 3 天风控探测".into(),
+            requires_real_device: true,
+            status: "pending_real_device".into(),
+        },
+        CollectorAcceptanceGate {
+            id: "incremental_full_and_protobuf".into(),
+            label: "增量与全量导出（含 Protobuf 与 AES-GCM 合并转发解密）".into(),
+            requires_real_device: true,
+            status: "pending_real_device".into(),
+        },
+        CollectorAcceptanceGate {
+            id: "cancel_resume_integrity".into(),
+            label: "取消恢复不丢历史且支持增量续跑".into(),
+            requires_real_device: true,
+            status: "pending_real_device".into(),
+        },
+        CollectorAcceptanceGate {
+            id: "chatlab_jsonl_parity".into(),
+            label: "ChatLab v0.0.2 JSONL 与 Sidecar 逐字段 0 差异对拍".into(),
+            requires_real_device: false,
+            status: "verifier_ready".into(),
+        },
+    ];
+
+    CollectorBackendStatus {
+        requested: requested.as_str().to_string(),
+        effective: effective.as_str().to_string(),
+        fell_back_to_sidecar: fell_back,
+        fallback_reason: reason,
+        sidecar_program: sidecar_rt.program.to_string_lossy().to_string(),
+        sidecar_isolated: sidecar_rt.isolated,
+        webview2_profile_dir: wv_dir.to_string_lossy().to_string(),
+        edge_cdp_profile_dir: cdp_dir.to_string_lossy().to_string(),
+        acceptance_gates,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLabJsonlSummary {
+    pub path: String,
+    pub has_header: bool,
+    pub platform: String,
+    pub conv_type: String,
+    pub conv_id: String,
+    pub conv_name: String,
+    pub owner_id: String,
+    pub preserves_comma_in_name: bool,
+    pub member_count: usize,
+    pub message_count: usize,
+    pub share_video_count: usize,
+    pub bad_lines: usize,
+    pub monotonic_timestamps: bool,
+    pub first_ts: Option<i64>,
+    pub last_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParityMessageFingerprint {
+    id: String,
+    sender: String,
+    ts: i64,
+    msg_type: i32,
+    content: String,
+    share_item_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectorParityReport {
+    pub passed: bool,
+    pub mismatch_count: usize,
+    pub mismatches: Vec<String>,
+    pub baseline: ChatLabJsonlSummary,
+    pub candidate: ChatLabJsonlSummary,
+}
+
+fn parse_chatlab_jsonl_for_parity(
+    path: &Path,
+) -> Result<(ChatLabJsonlSummary, Vec<ParityMessageFingerprint>)> {
+    let raw = fs::read_to_string(path)?;
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+
+    let mut summary = ChatLabJsonlSummary {
+        path: path.to_string_lossy().to_string(),
+        has_header: false,
+        platform: String::new(),
+        conv_type: String::new(),
+        conv_id: String::new(),
+        conv_name: String::new(),
+        owner_id: String::new(),
+        preserves_comma_in_name: false,
+        member_count: 0,
+        message_count: 0,
+        share_video_count: 0,
+        bad_lines: 0,
+        monotonic_timestamps: true,
+        first_ts: None,
+        last_ts: None,
+    };
+    let mut fingerprints = Vec::new();
+    let mut prev_ts: Option<i64> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) else {
+            summary.bad_lines += 1;
+            continue;
+        };
+        let rec_type = obj.get("_type").and_then(Value::as_str).unwrap_or("");
+        match rec_type {
+            "header" => {
+                summary.has_header = true;
+                if let Some(meta) = obj.get("meta").and_then(Value::as_object) {
+                    summary.platform = normalize_text_value(meta.get("platform"));
+                    summary.conv_type = normalize_text_value(meta.get("type"));
+                    summary.conv_id = normalize_text_value(
+                        meta.get("convId").or_else(|| meta.get("groupId")),
+                    );
+                    summary.conv_name = normalize_text_value(meta.get("name"));
+                    summary.owner_id = normalize_text_value(meta.get("ownerId"));
+                    summary.preserves_comma_in_name = summary.conv_name.contains(',');
+                }
+            }
+            "member" => {
+                summary.member_count += 1;
+            }
+            "message" => {
+                summary.message_count += 1;
+                let ts = normalize_ts(obj.get("timestamp"));
+                if ts > 0 {
+                    if summary.first_ts.is_none() {
+                        summary.first_ts = Some(ts);
+                    }
+                    summary.last_ts = Some(ts);
+                    if let Some(p) = prev_ts {
+                        if ts < p {
+                            summary.monotonic_timestamps = false;
+                        }
+                    }
+                    prev_ts = Some(ts);
+                }
+                let share_item_id = obj
+                    .get("douyinShare")
+                    .and_then(Value::as_object)
+                    .map(|sh| normalize_text_value(sh.get("itemId")))
+                    .unwrap_or_default();
+                if !share_item_id.is_empty() {
+                    summary.share_video_count += 1;
+                }
+                let mid = normalize_text_value(
+                    obj.get("platformMessageId").or_else(|| obj.get("id")),
+                );
+                let sender = normalize_text_value(obj.get("sender"));
+                let msg_type = parse_msg_type(obj.get("type"));
+                let content = normalize_text_value(obj.get("content"));
+                fingerprints.push(ParityMessageFingerprint {
+                    id: mid,
+                    sender,
+                    ts,
+                    msg_type,
+                    content,
+                    share_item_id,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    Ok((summary, fingerprints))
+}
+
+/// 校验单个 ChatLab v0.0.2 JSONL 文件的结构完整性。
+pub fn validate_chatlab_jsonl(path: &Path) -> Result<ChatLabJsonlSummary> {
+    let (summary, _) = parse_chatlab_jsonl_for_parity(path)?;
+    Ok(summary)
+}
+
+/// 将原生采集器导出的 ChatLab JSONL 与 Sidecar 基准导出进行逐字段黄金对拍。
+pub fn compare_chatlab_jsonl_parity(
+    baseline_path: &Path,
+    candidate_path: &Path,
+) -> Result<CollectorParityReport> {
+    let (base_sum, base_msgs) = parse_chatlab_jsonl_for_parity(baseline_path)?;
+    let (cand_sum, cand_msgs) = parse_chatlab_jsonl_for_parity(candidate_path)?;
+
+    let mut mismatches = Vec::new();
+    if !cand_sum.has_header {
+        mismatches.push("候选文件缺少 header 记录".to_string());
+    }
+    if cand_sum.bad_lines > 0 {
+        mismatches.push(format!("候选文件存在 {} 行损坏 JSON", cand_sum.bad_lines));
+    }
+    if base_sum.platform != cand_sum.platform {
+        mismatches.push(format!(
+            "meta.platform 不一致：baseline={} vs candidate={}",
+            base_sum.platform, cand_sum.platform
+        ));
+    }
+    if base_sum.conv_type != cand_sum.conv_type {
+        mismatches.push(format!(
+            "meta.type 不一致：baseline={} vs candidate={}",
+            base_sum.conv_type, cand_sum.conv_type
+        ));
+    }
+    if base_sum.conv_name != cand_sum.conv_name {
+        mismatches.push(format!(
+            "meta.name 不一致：baseline={} vs candidate={}",
+            base_sum.conv_name, cand_sum.conv_name
+        ));
+    }
+    if base_sum.conv_id != cand_sum.conv_id {
+        mismatches.push(format!(
+            "meta.convId 不一致：baseline={} vs candidate={}",
+            base_sum.conv_id, cand_sum.conv_id
+        ));
+    }
+    if base_sum.owner_id != cand_sum.owner_id {
+        mismatches.push(format!(
+            "meta.ownerId 不一致：baseline={} vs candidate={}",
+            base_sum.owner_id, cand_sum.owner_id
+        ));
+    }
+    if base_sum.member_count != cand_sum.member_count {
+        mismatches.push(format!(
+            "member 数量不一致：baseline={} vs candidate={}",
+            base_sum.member_count, cand_sum.member_count
+        ));
+    }
+    if base_msgs.len() != cand_msgs.len() {
+        mismatches.push(format!(
+            "message 数量不一致：baseline={} vs candidate={}",
+            base_msgs.len(),
+            cand_msgs.len()
+        ));
+    }
+    for (idx, (b, c)) in base_msgs.iter().zip(cand_msgs.iter()).enumerate() {
+        if b != c {
+            mismatches.push(format!(
+                "第 {} 条消息不一致（id={} vs {}, ts={} vs {}, share={} vs {}）",
+                idx + 1,
+                b.id,
+                c.id,
+                b.ts,
+                c.ts,
+                b.share_item_id,
+                c.share_item_id
+            ));
+            if mismatches.len() >= 30 {
+                break;
+            }
+        }
+    }
+
+    let mismatch_count = mismatches.len();
+    Ok(CollectorParityReport {
+        passed: mismatch_count == 0,
+        mismatch_count,
+        mismatches,
+        baseline: base_sum,
+        candidate: cand_sum,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1238,5 +1616,71 @@ echo '@@{"event":"conversations","items":[{"nickname":"小林"},{"nickname":"群
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].name, "散步搭子,二组");
         assert_eq!(items[1].id, "c_xm");
+    }
+
+    #[test]
+    fn native_collector_backend_keeps_sidecar_fallback_and_isolated_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+
+        let default_cfg = CollectorConfig::default();
+        let st_default = resolve_collector_backend(&default_cfg, &paths);
+        assert_eq!(st_default.requested, "sidecar");
+        assert_eq!(st_default.effective, "sidecar");
+        assert!(!st_default.fell_back_to_sidecar);
+
+        let wv_cfg = CollectorConfig {
+            backend: "webview2_isolated".to_string(),
+            ..Default::default()
+        };
+        let st_wv = resolve_collector_backend(&wv_cfg, &paths);
+        assert_eq!(st_wv.requested, "webview2_isolated");
+        assert_eq!(st_wv.effective, "sidecar");
+        assert!(st_wv.fell_back_to_sidecar);
+        assert!(st_wv.fallback_reason.is_some());
+        assert_ne!(
+            st_wv.webview2_profile_dir,
+            paths.collector().join("browser_profile").to_string_lossy()
+        );
+        assert!(st_wv.webview2_profile_dir.contains("webview2_profile"));
+        assert_eq!(st_wv.acceptance_gates.len(), 6);
+    }
+
+    #[test]
+    fn chatlab_jsonl_parity_validator_passes_identical_and_detects_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("sidecar.jsonl");
+        let ok_cand = dir.path().join("webview2_ok.jsonl");
+        let drift_cand = dir.path().join("webview2_drift.jsonl");
+
+        let sample = concat!(
+            r#"{"_type":"header","meta":{"platform":"douyin","type":"group","name":"散步搭子,二组","convId":"c_grp","ownerId":"u_me"}}"#,
+            "\n",
+            r#"{"_type":"member","platformId":"u_me","accountName":"我"}"#,
+            "\n",
+            r#"{"_type":"member","platformId":"u_a","accountName":"小满"}"#,
+            "\n",
+            r#"{"_type":"message","platformMessageId":"m1","sender":"u_a","timestamp":1746000000,"type":0,"content":"周六去西湖"}"#,
+            "\n",
+            r#"{"_type":"message","platformMessageId":"m2","sender":"u_me","timestamp":1746000060,"type":24,"content":"[分享视频] 日落","douyinShare":{"type":"video","itemId":"730001","title":"日落"}}"#,
+            "\n"
+        );
+        fs::write(&base, sample).unwrap();
+        fs::write(&ok_cand, sample).unwrap();
+        fs::write(
+            &drift_cand,
+            sample.replace("散步搭子,二组", "散步搭子").replace("730001", "730999"),
+        )
+        .unwrap();
+
+        let rep_ok = compare_chatlab_jsonl_parity(&base, &ok_cand).unwrap();
+        assert!(rep_ok.passed);
+        assert_eq!(rep_ok.mismatch_count, 0);
+        assert!(rep_ok.baseline.preserves_comma_in_name);
+        assert_eq!(rep_ok.baseline.share_video_count, 1);
+
+        let rep_drift = compare_chatlab_jsonl_parity(&base, &drift_cand).unwrap();
+        assert!(!rep_drift.passed);
+        assert!(rep_drift.mismatch_count >= 2);
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::error::Result;
 use crate::etl::emoji_tokens;
+use crate::loader::platform_from_conv_id;
 use crate::textutil::keywords;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use regex::Regex;
@@ -191,6 +192,8 @@ pub struct AvailableContact {
     pub name: String,
     pub messages: i64,
     pub is_group: bool,
+    #[serde(default)]
+    pub platform: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -709,12 +712,15 @@ pub fn list_available_contacts(conn: &Connection, include_groups: bool) -> Resul
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
+        let id: String = r.get(0)?;
         let conv_type: String = r.get(2)?;
+        let platform = platform_from_conv_id(&id);
         Ok(AvailableContact {
-            id: r.get(0)?,
+            id,
             name: r.get(1)?,
             is_group: conv_type == "group",
             messages: r.get(3)?,
+            platform,
         })
     })?;
     let mut out = Vec::new();
@@ -820,6 +826,10 @@ pub struct SlotMessage {
     pub time: String,
     pub text: String,
     pub mine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conv_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 pub fn slot_messages(
@@ -852,7 +862,7 @@ pub fn slot_messages_filtered(
     limit: usize,
 ) -> Result<Vec<SlotMessage>> {
     let mut sql = String::from(
-        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content
+        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
@@ -867,12 +877,13 @@ pub fn slot_messages_filtered(
             r.get::<_, Option<String>>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (ts, is_me_int, sender_name, conv_name, content) = row?;
+        let (ts, is_me_int, sender_name, conv_name, content, conv_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -883,11 +894,14 @@ pub fn slot_messages_filtered(
             } else {
                 sender_name.filter(|s| !s.is_empty()).unwrap_or(conv_name)
             };
+            let platform = platform_from_conv_id(&conv_id);
             out.push(SlotMessage {
                 sender,
                 time: dt.format("%Y-%m-%d %H:%M").to_string(),
                 text: content,
                 mine,
+                conv_id: Some(conv_id),
+                platform: Some(platform),
             });
             if out.len() >= limit {
                 break;

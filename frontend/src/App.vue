@@ -23,6 +23,8 @@ import { fmt, useApp } from './stores/app'
 import { useChat } from './stores/chat'
 import Overlay from './components/Overlay.vue'
 import TaskBanner from './components/TaskBanner.vue'
+import ChangelogModal from './components/ChangelogModal.vue'
+import { shouldShowChangelog } from './changelog'
 const app = useApp(),
   chat = useChat(),
   router = useRouter(),
@@ -66,6 +68,7 @@ onMounted(() => {
   void app.refresh()
   // 桌面端读取历史可能触发旧会话迁移。概览页启动时只读取统计。
   if (demo) void chat.init()
+  if (shouldShowChangelog()) app.openChangelog()
   window.addEventListener('keydown', shortcut)
 })
 onUnmounted(() => window.removeEventListener('keydown', shortcut))
@@ -168,6 +171,7 @@ async function remove() {
         ><button class="danger" @click="remove">确认删除</button>
       </div></Overlay
     >
+    <ChangelogModal v-if="app.changelogOpen" @close="app.dismissChangelog()" />
     <div v-if="app.notice" role="status" class="toast">{{ app.notice }}</div>
   </div>
 </template>

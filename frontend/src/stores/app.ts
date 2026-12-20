@@ -7,12 +7,14 @@ import {
   type DailyNotificationPayload,
   type IndexPhase,
   type OverviewData,
+  type PersonRecord,
   type ScopeMode,
   type StatsData,
   type StatsFilterOptions,
   type TaskProgressEvent,
   type TaskStartRequest,
 } from '../api/bridge'
+import { markChangelogSeen } from '../changelog'
 
 export const fmt = (n: number) => n.toLocaleString('zh-CN')
 export const failure = (err: unknown) => {
@@ -87,11 +89,22 @@ export const useApp = defineStore('app', () => {
   const availableContacts = ref<AvailableContact[]>([])
   const contactGroups = ref<ContactGroup[]>([])
   const groupsLoaded = ref(false)
+  const persons = ref<PersonRecord[]>([])
+  const personsLoaded = ref(false)
+  const activePersonId = ref<string | null>(null)
   const pendingReminderTarget = ref<DailyNotificationPayload | null>(null)
   const stats = ref<StatsData>()
   const error = ref('')
   const loading = ref(false)
   const notice = ref('')
+  const changelogOpen = ref(false)
+  function openChangelog() {
+    changelogOpen.value = true
+  }
+  function dismissChangelog() {
+    changelogOpen.value = false
+    markChangelogSeen()
+  }
   let timeout: number
   function toast(msg: string) {
     notice.value = msg
@@ -99,10 +112,19 @@ export const useApp = defineStore('app', () => {
     timeout = window.setTimeout(() => (notice.value = ''), 3800)
   }
 
+  const activePerson = computed<PersonRecord | null>(() =>
+    activePersonId.value
+      ? (persons.value.find((p) => p.id === activePersonId.value) ?? null)
+      : null,
+  )
+
   const activeConvIds = computed<string[] | undefined>(() => {
     if (scopeMode.value === 'all') return undefined
     const norm = normalizeIds(selectedConvIds.value)
-    if (scopeMode.value === 'single') return norm.slice(0, 1)
+    if (scopeMode.value === 'single') {
+      if (activePersonId.value && norm.length) return norm
+      return norm.slice(0, 1)
+    }
     return norm
   })
 
@@ -112,12 +134,12 @@ export const useApp = defineStore('app', () => {
 
   const scopeKey = computed(() => {
     const ids = activeConvIds.value === undefined ? 'all' : activeConvIds.value.join(',')
-    return `${scopeMode.value}|${ids}|${year.value ?? 'all'}|${customSince.value ?? ''}|${customUntil.value ?? ''}`
+    return `${scopeMode.value}|${activePersonId.value ?? ''}|${ids}|${year.value ?? 'all'}|${customSince.value ?? ''}|${customUntil.value ?? ''}`
   })
 
   const profileScopeKey = computed(() => {
     const ids = activeConvIds.value === undefined ? 'all' : activeConvIds.value.join(',')
-    return `${scopeMode.value}|${ids}|${year.value ?? 'all'}`
+    return `${scopeMode.value}|${activePersonId.value ?? ''}|${ids}|${year.value ?? 'all'}`
   })
 
   const statsFilterOpts = computed<StatsFilterOptions | undefined>(() => {
@@ -139,6 +161,9 @@ export const useApp = defineStore('app', () => {
         ? '自定义区间'
         : '全部年份'
     if (scopeMode.value === 'all') return `全员 · ${timePart}`
+    if (scopeMode.value === 'single' && activePerson.value) {
+      return `我和 ${activePerson.value.name}（${activePerson.value.convIds.length} 平台会话） · ${timePart}`
+    }
     const ids = activeConvIds.value ?? []
     if (!ids.length) return `未选择对象 · ${timePart}`
     const byId = new Map(availableContacts.value.map((c) => [c.id, c.name]))
@@ -190,13 +215,15 @@ export const useApp = defineStore('app', () => {
     }
   }
 
-  async function setScope(mode: ScopeMode, ids?: string[]) {
+  async function setScope(mode: ScopeMode, ids?: string[], personId?: string | null) {
     scopeMode.value = mode
+    activePersonId.value = mode === 'single' ? (personId ?? null) : null
     if (mode === 'all') {
       selectedConvIds.value = []
     } else if (ids !== undefined) {
       const norm = normalizeIds(ids)
-      selectedConvIds.value = mode === 'single' ? norm.slice(0, 1) : norm
+      selectedConvIds.value =
+        mode === 'single' && !activePersonId.value ? norm.slice(0, 1) : norm
     } else if (mode === 'single') {
       if (selectedConvIds.value.length > 1) {
         selectedConvIds.value = selectedConvIds.value.slice(0, 1)
@@ -205,6 +232,39 @@ export const useApp = defineStore('app', () => {
       }
     }
     await load(year.value)
+  }
+
+  async function selectPerson(personId: string) {
+    const found = persons.value.find((p) => p.id === personId)
+    if (!found) return
+    await setScope('single', found.convIds, found.id)
+  }
+
+  async function loadPersons(force = false) {
+    if (personsLoaded.value && !force) return
+    try {
+      persons.value = await bridge.listPersons()
+      personsLoaded.value = true
+    } catch {
+      // 人物映射加载失败不阻断统计主视图
+    }
+  }
+
+  async function savePerson(name: string, convIds: string[], opts?: { id?: string; note?: string }) {
+    const saved = await bridge.savePerson(name, convIds, opts)
+    persons.value = [saved, ...persons.value.filter((p) => p.id !== saved.id)]
+    personsLoaded.value = true
+    return saved
+  }
+
+  async function deletePerson(id: string) {
+    await bridge.deletePerson(id)
+    persons.value = persons.value.filter((p) => p.id !== id)
+    if (activePersonId.value === id) {
+      activePersonId.value = null
+      selectedConvIds.value = selectedConvIds.value.slice(0, 1)
+      await load(year.value)
+    }
   }
 
   async function setCustomRange(since: number | null, until: number | null) {
@@ -460,10 +520,17 @@ export const useApp = defineStore('app', () => {
     scopeLabel,
     availableContacts,
     contactGroups,
+    persons,
+    activePersonId,
+    activePerson,
     pendingReminderTarget,
     loadContactGroups,
     saveContactGroup,
     deleteContactGroup,
+    loadPersons,
+    savePerson,
+    deletePerson,
+    selectPerson,
     setScope,
     setCustomRange,
     error,
@@ -472,6 +539,9 @@ export const useApp = defineStore('app', () => {
     refresh,
     toast,
     notice,
+    changelogOpen,
+    openChangelog,
+    dismissChangelog,
     task,
     taskKind,
     lastTaskReq,

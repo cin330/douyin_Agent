@@ -206,6 +206,42 @@ describe('请求参数和 Channel', () => {
       ['take_pending_daily_reminder', {}],
     ])
   })
+  it('Phase 5 跨平台人物合并拆分与单人视图 personId 透传约定参数名', async () => {
+    await bridge.listPersons()
+    await bridge.savePerson('林夏', ['douyin:1001', 'wechat:1001'], { id: 'p1', note: '同窗' })
+    await bridge.getProfile({ convIds: ['douyin:1001', 'wechat:1001'], year: 2025, personId: 'p1' })
+    await bridge.saveProfile('正文', {
+      manualNotes: '备注',
+      convIds: ['douyin:1001', 'wechat:1001'],
+      year: 2025,
+      personId: 'p1',
+    })
+    await bridge.deletePerson('p1')
+    expect(calls.mock.calls).toEqual([
+      ['list_persons', {}],
+      ['save_person', { id: 'p1', name: '林夏', note: '同窗', convIds: ['douyin:1001', 'wechat:1001'] }],
+      ['get_profile', { convIds: ['douyin:1001', 'wechat:1001'], year: 2025, personId: 'p1' }],
+      [
+        'save_profile',
+        {
+          text: '正文',
+          manualNotes: '备注',
+          convIds: ['douyin:1001', 'wechat:1001'],
+          year: 2025,
+          personId: 'p1',
+        },
+      ],
+      ['delete_person', { id: 'p1' }],
+    ])
+  })
+  it('检查更新与打开官方发布页透传约定命令与参数', async () => {
+    await bridge.checkUpdate()
+    await bridge.openReleaseUrl('https://github.com/cin330/douyin_Agent/releases')
+    expect(calls.mock.calls).toEqual([
+      ['check_update', {}],
+      ['open_release_url', { url: 'https://github.com/cin330/douyin_Agent/releases' }],
+    ])
+  })
 })
 
 it('临时输入的密钥保留在同一服务，更换接口时立即清空', async () => {
