@@ -398,10 +398,17 @@ pub struct LlmClient {
 
 impl LlmClient {
     pub fn new(cfg: LlmConfig) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .build()
-            .unwrap_or_default();
+        Self::new_with_network(cfg, &crate::config::NetworkConfig::default())
+    }
+
+    pub fn new_with_network(cfg: LlmConfig, net: &crate::config::NetworkConfig) -> Self {
+        let client = crate::net::build_http_client(net, Duration::from_secs(180))
+            .unwrap_or_else(|_| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(180))
+                    .build()
+                    .unwrap_or_default()
+            });
         Self {
             cfg,
             client,

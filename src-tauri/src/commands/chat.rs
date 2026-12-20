@@ -8,13 +8,17 @@ use douyin_core::db;
 use douyin_core::retriever::get_chunk_context as core_chunk_context;
 
 pub fn list_sessions_impl(state: &AppState) -> Result<Vec<ChatSession>, String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
-    chatlog::migrate_legacy_chat_history(&conn, &state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
+    chatlog::migrate_legacy_chat_history(&conn, &paths).map_err(|e| e.to_user_message())?;
     chatlog::list_sessions(&conn).map_err(|e| e.to_user_message())
 }
 
 pub fn delete_session_impl(state: &AppState, session_id: String) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     chatlog::delete_session(&conn, &session_id).map_err(|e| e.to_user_message())
 }
 
@@ -24,7 +28,9 @@ pub fn get_chunk_context_impl(
     before: usize,
     after: usize,
 ) -> Result<Vec<OriginalDto>, String> {
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     let rows = core_chunk_context(&conn, &chunk_id, before, after)
@@ -51,9 +57,10 @@ pub fn spawn_ask_stream<F>(
 where
     F: FnMut(StreamEvent) + Send + 'static,
 {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let embedder = state.get_embedder(&cfg);
-    let paths = state.paths.clone();
+    let paths = state.paths();
     let tasks = state.tasks.clone();
     let (task_id, cancel) = tasks.begin_cancellable().map_err(|e| e.to_user_message())?;
     let tid = task_id.clone();

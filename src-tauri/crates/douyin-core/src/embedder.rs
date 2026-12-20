@@ -1454,6 +1454,14 @@ where
 
 /// 从 HuggingFace / 镜像站下载 Candle 所需的三个模型文件（已存在则跳过）。
 pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Result<()> {
+    ensure_candle_model_files_with_network(cfg, model_dir, &crate::config::NetworkConfig::default())
+}
+
+pub fn ensure_candle_model_files_with_network(
+    cfg: &EmbeddingConfig,
+    model_dir: &Path,
+    net: &crate::config::NetworkConfig,
+) -> Result<()> {
     const FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
     let missing: Vec<&str> = FILES
         .iter()
@@ -1472,10 +1480,8 @@ pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Res
     };
 
     let download_all = async {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-            .map_err(|e| CoreError::Embedding(format!("初始化下载客户端失败：{}", e)))?;
+        let client = crate::net::build_http_client(net, std::time::Duration::from_secs(300))
+            .map_err(|e| CoreError::Embedding(format!("初始化下载客户端失败：{}", e.to_user_message())))?;
         for file in &missing {
             let url = format!("{}/{}/resolve/main/{}", base, cfg.local_model, file);
             let resp = client.get(&url).send().await.map_err(|e| {
@@ -1510,6 +1516,7 @@ pub fn ensure_candle_model_files(cfg: &EmbeddingConfig, model_dir: &Path) -> Res
 pub struct CandleEmbedder {
     model_id: String,
     cfg: EmbeddingConfig,
+    network: crate::config::NetworkConfig,
     model_dir: PathBuf,
     engine: Mutex<Option<Arc<CandleEngine>>>,
     last_used: Mutex<Option<Instant>>,
@@ -1521,6 +1528,7 @@ impl CandleEmbedder {
         Self {
             model_id: format!("local:{}", cfg.embedding.local_model),
             cfg: cfg.embedding.clone(),
+            network: cfg.network.clone(),
             model_dir,
             engine: Mutex::new(None),
             last_used: Mutex::new(None),
@@ -1607,7 +1615,7 @@ impl CandleEmbedder {
             self.touch_used();
             return Ok(Arc::clone(eng));
         }
-        ensure_candle_model_files(&self.cfg, &self.model_dir)?;
+        ensure_candle_model_files_with_network(&self.cfg, &self.model_dir, &self.network)?;
         let requested = EmbedPrecision::parse(&self.cfg.precision);
         let eng = Arc::new(CandleEngine::load_from_dir_with_precision(
             &self.model_dir,
@@ -1697,6 +1705,7 @@ impl Embedder for CandleEmbedder {
 pub struct ApiEmbedder {
     model_id: String,
     cfg: EmbeddingConfig,
+    network: crate::config::NetworkConfig,
 }
 
 #[derive(Serialize)]
@@ -1722,6 +1731,7 @@ impl ApiEmbedder {
         Self {
             model_id: format!("api:{}:{}", e.base_url, e.model),
             cfg: e.clone(),
+            network: cfg.network.clone(),
         }
     }
 
@@ -1737,10 +1747,14 @@ impl ApiEmbedder {
             input: texts,
         };
         let fut = async {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .map_err(|e| CoreError::Embedding(format!("初始化远程向量客户端失败：{}", e)))?;
+            let client =
+                crate::net::build_http_client(&self.network, std::time::Duration::from_secs(120))
+                    .map_err(|e| {
+                        CoreError::Embedding(format!(
+                            "初始化远程向量客户端失败：{}",
+                            e.to_user_message()
+                        ))
+                    })?;
             let resp = client
                 .post(&url)
                 .bearer_auth(key)

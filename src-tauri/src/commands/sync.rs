@@ -9,6 +9,7 @@ use douyin_core::embedder::Embedder;
 use douyin_core::error::CoreError;
 use douyin_core::loader::import_paths;
 use douyin_core::profiler::build_profile_scoped;
+use douyin_core::scheduler;
 use douyin_core::tasks::TaskProgressEvent;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -17,14 +18,16 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub async fn login_impl(state: &AppState, cookie: Option<String>) -> Result<(), String> {
+    state.ensure_unlocked()?;
+    let paths = state.paths();
     if let Some(raw) = cookie.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        collector::import_cookies_via_worker(&state.paths, raw, None)
+        collector::import_cookies_via_worker(&paths, raw, None)
             .await
             .map_err(|e| e.to_user_message())?;
         return Ok(());
     }
     let out = collector::run_worker(
-        &state.paths,
+        &paths,
         &["login".to_string()],
         None,
         |_| {},
@@ -39,14 +42,16 @@ pub async fn login_impl(state: &AppState, cookie: Option<String>) -> Result<(), 
 }
 
 pub async fn list_conversations_impl(state: &AppState) -> Result<Vec<ContactDto>, String> {
-    let items = if collector::has_browser_profile(&state.paths)
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let items = if collector::has_browser_profile(&paths)
         || std::env::var_os("DOUYIN_COLLECTOR_PYTHON").is_some()
     {
-        collector::refresh_conversations(&state.paths, None)
+        collector::refresh_conversations(&paths, None)
             .await
             .map_err(|e| e.to_user_message())?
     } else {
-        collector::cached_conversations(&state.paths)
+        collector::cached_conversations(&paths)
     };
 
     let mut out = Vec::new();
@@ -255,102 +260,22 @@ async fn execute_task(
                 return Err(CoreError::Collector("请至少选择一个要同步的会话".to_string()));
             }
 
-            // 1. 采集（extract）：拉取指定会话到本地采集器 chat.db（支持取消时优雅合并旧消息）
-            let extract_args = collector::build_extract_args(&names, incremental);
-            let extract_out = collector::run_worker(
-                &paths,
-                &extract_args,
-                Some(cancel.clone()),
-                |_| {},
-                |_| {},
-            )
-            .await?;
-            let latest_hint = extract_out.hints.last().cloned();
-
-            if extract_out.fatal_hint.is_some() || extract_out.exit_code != 0 {
-                return Err(CoreError::Collector(extract_out.failure_message(
-                    &format!("采集子进程异常退出（退出码 {}）", extract_out.exit_code),
-                )));
-            }
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-
-            // 2. 导出（export）：将已采集会话转为 ChatLab v0.0.2 JSONL
-            push_progress(
-                &emit,
-                &tid,
-                "running",
-                "正在导出采集到的聊天记录…",
-                40.0,
-                latest_hint.clone(),
-                Some("importing"),
-            );
-            let export_args = collector::build_export_args(&names, &paths.raw_jsonl());
-            let export_out = collector::run_worker(
-                &paths,
-                &export_args,
-                Some(cancel.clone()),
-                |_| {},
-                |_| {},
-            )
-            .await?;
-            if export_out.fatal_hint.is_some() || export_out.exit_code != 0 {
-                return Err(CoreError::Collector(export_out.failure_message(
-                    &format!("导出聊天记录失败（退出码 {}）", export_out.exit_code),
-                )));
-            }
-            let exported_files: Vec<PathBuf> = export_out
-                .events
-                .iter()
-                .filter(|evt| evt.get("event").and_then(|v| v.as_str()) == Some("exported"))
-                .filter_map(|evt| evt.get("file").and_then(|v| v.as_str()))
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect();
-
-            push_progress(
-                &emit,
-                &tid,
-                "running",
-                "正在导入新采集的消息…",
-                55.0,
-                export_out.hints.last().cloned().or(latest_hint),
-                Some("importing"),
-            );
-            let import_targets = if exported_files.is_empty() {
-                vec![paths.raw_jsonl()]
-            } else {
-                exported_files
-            };
-            let (reports, _) = import_paths(&import_targets, &paths, Some(&cfg), false)?;
-            if let Some(err) = reports.iter().find_map(|r| r.error.clone()) {
-                if reports.iter().all(|r| r.error.is_some()) {
-                    return Err(CoreError::Import(err));
-                }
-            }
-            push_progress(
-                &emit,
-                &tid,
-                "running",
-                "消息导入完成，正在更新索引与向量…",
-                65.0,
-                Some("已可浏览统计，后台继续建立检索索引".to_string()),
-                Some("imported"),
-            );
+            let emit_for_step = Arc::clone(&emit);
+            let tid_for_step = tid.clone();
             let cb = make_stage_cb(Arc::clone(&emit), tid.clone(), 68.0, 30.0);
-            core_build(
+            let _run = scheduler::run_tracked_sync_batch(
                 &paths,
-                Some(&cfg),
-                BuildOptions {
-                    rebuild: false,
-                    classify_videos: true,
-                    embedder: Some(embedder),
-                    llm: None,
-                    router: None,
-                    cancel: Some(cancel),
-                    on_progress: Some(cb),
+                &cfg,
+                embedder,
+                None,
+                &names,
+                incremental,
+                true,
+                cancel,
+                move |step, pct, hint, phase| {
+                    push_progress(&emit_for_step, &tid_for_step, "running", step, pct, hint, phase);
                 },
+                Some(cb),
             )
             .await?;
             Ok(())
@@ -456,9 +381,10 @@ pub fn spawn_task<F>(
 where
     F: FnMut(TaskProgressEvent) + Send + 'static,
 {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let embedder = state.get_embedder(&cfg);
-    let paths = state.paths.clone();
+    let paths = state.paths();
     let tasks = state.tasks.clone();
     let (task_id, cancel) = tasks.begin_exclusive().map_err(|e| e.to_user_message())?;
     let tid = task_id.clone();

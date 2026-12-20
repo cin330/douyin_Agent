@@ -30,6 +30,14 @@ describe('桌面 IPC 隔离与概览', () => {
   it('首屏只发出只读命令，统计不可用时保留旧库概览，明确操作后才读取会话', async () => {
     expect(demo).toBe(false)
     calls.mockImplementation((name) => {
+      if (name === 'get_app_lock_status')
+        return {
+          configured: false,
+          locked: false,
+          autoLockMinutes: 0,
+          windowsHelloEnabled: false,
+          windowsHelloSupported: false,
+        }
       if (name === 'get_overview') return info
       if (name === 'list_sessions') return [{ id: 'one', title: '虚构历史', messages: [] }]
       throw 'missing command'
@@ -45,7 +53,9 @@ describe('桌面 IPC 隔离与概览', () => {
     const wrapper = mount(App, { global: { plugins: [createPinia(), router] } })
     try {
       await flushPromises()
-      expect(calls.mock.calls).toEqual([
+      const dataCalls = calls.mock.calls.filter(([name]) => !String(name).startsWith('plugin:'))
+      expect(dataCalls).toEqual([
+        ['get_app_lock_status', {}],
         ['get_overview', {}],
         ['get_stats', { year: 2026 }],
       ])
@@ -254,6 +264,66 @@ describe('请求参数和 Channel', () => {
       ['set_story_export_dir', { dir: 'D:\\拾光导出' }],
       ['export_report', { year: 2026, dir: 'D:\\拾光导出' }],
       ['set_story_export_dir', { dir: null }],
+    ])
+  })
+  it('Phase 8 系统治理、应用锁、自定义数据存放位置与定时同步透传约定命令', async () => {
+    await bridge.getDataLocation()
+    await bridge.changeDataLocation('D:\\QiyuData', true)
+    await bridge.resetDataLocation(false)
+    await bridge.getAppLockStatus()
+    await bridge.setAppLockPassword({
+      currentPassword: null,
+      newPassword: 'secret-2026',
+      autoLockMinutes: 15,
+      windowsHelloEnabled: true,
+    })
+    await bridge.lockApp()
+    await bridge.unlockAppWithPassword('secret-2026')
+    await bridge.forgotAppLockReset(true)
+    await bridge.getGovernanceSettings()
+    await bridge.saveGovernanceSettings({
+      desktop: { closeAction: 'tray', launchOnStartup: true },
+      network: { mode: 'custom', proxyUrl: 'socks5://127.0.0.1:1080' },
+      updater: { mirrors: ['https://ghfast.top'], verifySha256: true },
+    })
+    await bridge.applyWindowCloseAction('tray', true)
+    await bridge.getStorageUsage()
+    await bridge.clearReclaimableCache()
+    await bridge.runDiagnostics()
+    await bridge.listSyncSchedules()
+    await bridge.saveSyncSchedule({
+      name: '每晚同步',
+      convNames: ['小王'],
+      frequency: 'daily',
+      hour: 22,
+      weekday: null,
+      enabled: true,
+      autoBuild: true,
+    })
+    await bridge.toggleSyncSchedule('s1', false)
+    await bridge.deleteSyncSchedule('s1')
+    await bridge.listSyncRuns(10)
+
+    expect(calls.mock.calls.map(([cmd]) => cmd)).toEqual([
+      'get_data_location',
+      'change_data_location',
+      'reset_data_location',
+      'get_app_lock_status',
+      'set_app_lock_password',
+      'lock_app',
+      'unlock_app_with_password',
+      'forgot_app_lock_reset',
+      'get_governance_settings',
+      'save_governance_settings',
+      'apply_window_close_action',
+      'get_storage_usage',
+      'clear_reclaimable_cache',
+      'run_diagnostics',
+      'list_sync_schedules',
+      'save_sync_schedule',
+      'toggle_sync_schedule',
+      'delete_sync_schedule',
+      'list_sync_runs',
     ])
   })
 })

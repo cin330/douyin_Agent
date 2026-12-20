@@ -73,7 +73,7 @@ pub fn resolve_export_dir(
     {
         return validate_export_dir(saved);
     }
-    Ok(state.paths.reports())
+    Ok(state.paths().reports())
 }
 
 /// 将匿名拾光海报或 AI 脱敏分享图 PNG 原子写入指定目录（不覆盖重名文件），返回完整保存路径。
@@ -83,6 +83,7 @@ pub fn save_story_png_impl(
     bytes: &[u8],
     override_dir: Option<&str>,
 ) -> Result<String, String> {
+    state.ensure_unlocked()?;
     if !valid_filename(filename) {
         return Err("图片文件名无效".into());
     }
@@ -202,7 +203,7 @@ mod tests {
         // 1. 配置自定义导出目录后，默认写入该目录
         let mut cfg = state.load_config().unwrap();
         cfg.export.story_dir = Some(custom_dir.display().to_string());
-        save_config(&cfg, &state.paths).unwrap();
+        save_config(&cfg, &state.paths()).unwrap();
 
         let saved1 = save_story_png_impl(&state, "story-2026-all-full.png", fake_png, None).unwrap();
         assert_eq!(PathBuf::from(&saved1), custom_dir.join("story-2026-all-full.png"));

@@ -66,7 +66,7 @@ pub fn run() {
     use tauri::{Emitter, Manager};
 
     let state = state::AppState::resolve();
-    install_panic_log(state.paths.logs());
+    install_panic_log(state.paths().logs());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 二次启动时唤醒已有主窗口，防止重复打开争夺数据库和浏览器登录态
@@ -101,21 +101,56 @@ pub fn run() {
                         "栖语仍在后台运行",
                         "当前有同步或建库任务未完成，窗口已隐藏至系统托盘，完成后将通知您。",
                     );
+                } else {
+                    let close_action = state
+                        .load_config()
+                        .map(|c| c.desktop.close_action)
+                        .unwrap_or_else(|_| "ask".to_string());
+                    match close_action.as_str() {
+                        "tray" => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                        "exit" => {
+                            state.tasks.cancel_all();
+                        }
+                        _ => {
+                            // "ask"：交由前端弹出确认框（最小化到托盘 / 退出程序 / 记住选择）
+                            api.prevent_close();
+                            let _ = window.app_handle().emit("app-close-requested", ());
+                        }
+                    }
                 }
             }
         })
         .setup(|app| {
             quick::setup(app.handle());
             let show = MenuItem::with_id(app, "show", "打开栖语", true, None::<&str>)?;
+            let lock_now = MenuItem::with_id(app, "lock_now", "立即锁定", true, None::<&str>)?;
             let daily = MenuItem::with_id(app, "daily_memory", "今日记忆提醒", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &daily, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &lock_now, &daily, &quit])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("栖语")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
+                    "lock_now" => {
+                        let state = app.state::<state::AppState>();
+                        if douyin_core::security::is_app_lock_configured(&state.paths()) {
+                            state.set_locked(true);
+                            let _ = app.emit("app-locked", true);
+                            notify_safe(app, "栖语已锁定", "已锁定桌面端与本地 MCP 访问。");
+                        } else {
+                            show_main_window(app);
+                            notify_safe(
+                                app,
+                                "尚未开启应用锁",
+                                "可在「模型设置 › 应用锁与安全」中设置应用密码后使用一键锁定。",
+                            );
+                        }
+                    }
                     "daily_memory" => {
                         show_main_window(app);
                         let state = app.state::<state::AppState>();
@@ -207,6 +242,79 @@ pub fn run() {
                     }
                 }
             });
+            // 定时增量同步后台巡检（每 60 秒检查一次到期计划，仅在解锁且无活跃后台任务时执行）
+            let sched_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let state = sched_handle.state::<state::AppState>();
+                    if state.is_locked() || state.tasks.has_active_background_task() {
+                        continue;
+                    }
+                    let paths = state.paths();
+                    if !paths.db().is_file() {
+                        continue;
+                    }
+                    let now_ts = chrono::Utc::now().timestamp();
+                    let due = match douyin_core::db::connect(&paths)
+                        .and_then(|c| douyin_core::scheduler::due_schedules(&c, now_ts))
+                    {
+                        Ok(list) => list,
+                        Err(_) => continue,
+                    };
+                    let Some(schedule) = due.into_iter().next() else {
+                        continue;
+                    };
+                    let Ok((tid, cancel)) = state.tasks.begin_exclusive() else {
+                        continue;
+                    };
+                    if let Ok(c) = douyin_core::db::connect(&paths) {
+                        let _ = douyin_core::scheduler::mark_schedule_dispatched(&c, &schedule, now_ts);
+                    }
+                    let cfg = match state.load_config() {
+                        Ok(c) => c,
+                        Err(_) => {
+                            state.tasks.finish(&tid);
+                            continue;
+                        }
+                    };
+                    let emb = state.get_embedder(&cfg);
+                    let res = douyin_core::scheduler::run_tracked_sync_batch(
+                        &paths,
+                        &cfg,
+                        emb,
+                        Some(&schedule.id),
+                        &schedule.conv_names,
+                        true,
+                        schedule.auto_build,
+                        cancel,
+                        |_, _, _, _| {},
+                        None,
+                    )
+                    .await;
+                    state.tasks.finish(&tid);
+                    match res {
+                        Ok(run) => {
+                            let _ = sched_handle.emit("sync-schedule-finished", &run);
+                            notify_safe(
+                                &sched_handle,
+                                &format!("栖语 · 定时同步「{}」已完成", schedule.name),
+                                &run.summary,
+                            );
+                        }
+                        Err(e) => {
+                            notify_safe(
+                                &sched_handle,
+                                &format!("栖语 · 定时同步「{}」未完成", schedule.name),
+                                &e.to_user_message(),
+                            );
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -261,6 +369,32 @@ pub fn run() {
             commands::sync::choose_directory,
             commands::sync::start_task,
             commands::sync::cancel_task,
+            commands::system::get_data_location,
+            commands::system::change_data_location,
+            commands::system::reset_data_location,
+            commands::system::get_app_lock_status,
+            commands::system::set_app_lock_password,
+            commands::system::update_app_lock_settings,
+            commands::system::disable_app_lock,
+            commands::system::lock_app,
+            commands::system::unlock_app_with_password,
+            commands::system::unlock_app_with_windows_hello,
+            commands::system::forgot_app_lock_reset,
+            commands::system::get_governance_settings,
+            commands::system::save_governance_settings,
+            commands::system::apply_window_close_action,
+            commands::system::get_storage_usage,
+            commands::system::clear_reclaimable_cache,
+            commands::system::run_diagnostics,
+            commands::system::download_update_installer,
+            commands::system::launch_update_installer,
+            commands::system::list_sync_schedules,
+            commands::system::save_sync_schedule,
+            commands::system::toggle_sync_schedule,
+            commands::system::delete_sync_schedule,
+            commands::system::list_sync_runs,
+            commands::system::retry_sync_run_failed,
+            commands::system::retry_sync_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("启动栖语桌面窗口失败");

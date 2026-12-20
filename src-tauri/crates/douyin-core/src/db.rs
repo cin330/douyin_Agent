@@ -214,6 +214,46 @@ CREATE TABLE IF NOT EXISTS person_conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_person_conversations_conv
     ON person_conversations(conv_id);
+
+CREATE TABLE IF NOT EXISTS sync_schedules (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    conv_names_json TEXT NOT NULL,
+    frequency       TEXT NOT NULL DEFAULT 'daily',
+    hour            INTEGER NOT NULL DEFAULT 22,
+    weekday         INTEGER,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    auto_build      INTEGER NOT NULL DEFAULT 1,
+    last_run_at     INTEGER,
+    next_run_at     INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id           TEXT PRIMARY KEY,
+    schedule_id  TEXT,
+    started_at   INTEGER NOT NULL,
+    finished_at  INTEGER,
+    status       TEXT NOT NULL,
+    total_convs  INTEGER NOT NULL DEFAULT 0,
+    ok_convs     INTEGER NOT NULL DEFAULT 0,
+    failed_convs INTEGER NOT NULL DEFAULT 0,
+    summary      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sync_runs_started
+    ON sync_runs(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS sync_attempts (
+    id             TEXT PRIMARY KEY,
+    run_id         TEXT NOT NULL,
+    conv_name      TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    added_messages INTEGER NOT NULL DEFAULT 0,
+    error_message  TEXT NOT NULL DEFAULT '',
+    finished_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_attempts_run
+    ON sync_attempts(run_id, finished_at);
 "#;
 
 const MIGRATIONS: &[(&str, &str, &str)] = &[

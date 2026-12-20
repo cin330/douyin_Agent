@@ -814,3 +814,132 @@ fn ipc_story_export_dir_persists_and_routes_png_and_html_reports() {
     assert!(reset.custom_dir.is_none());
     assert_eq!(std::path::PathBuf::from(&reset.effective_dir), paths.reports());
 }
+
+#[tokio::test]
+async fn ipc_phase8_app_lock_governance_scheduler_storage_diagnostics_and_data_dir() {
+    use douyin_agent_desktop_lib::commands::system::{
+        self, DesktopSettingsDto, GovernanceSettingsDto, NetworkSettingsDto, UpdaterSettingsDto,
+    };
+    use douyin_core::scheduler::SyncScheduleInput;
+
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join(".portable"), "").unwrap();
+    let paths = Paths::new(&data_dir, dir.path());
+    let state = AppState::new(paths.clone());
+
+    // 1. 应用锁设置、立即锁定后阻断数据 IPC，解锁后恢复
+    let status0 = system::get_app_lock_status_impl(&state).unwrap();
+    assert!(!status0.configured);
+    assert!(!status0.locked);
+
+    let status1 = system::set_app_lock_password_impl(
+        &state,
+        None,
+        "qiyu-2026".into(),
+        Some(15),
+        Some(false),
+    )
+    .unwrap();
+    assert!(status1.configured);
+    assert!(!status1.locked);
+    assert_eq!(status1.auto_lock_minutes, 15);
+
+    let locked_status = system::lock_app_impl(&state).unwrap();
+    assert!(locked_status.locked);
+    assert!(douyin_core::security::is_mcp_locked(&paths));
+    // 锁定状态下所有敏感 IPC 均拒绝访问
+    assert!(memory::get_overview_impl(&state).is_err());
+    assert!(setup::get_config_impl(&state).is_err());
+    assert!(system::get_storage_usage_impl(&state).is_err());
+
+    // 错误密码无法解锁，正确密码解锁并同步清除 MCP 锁定标记
+    assert!(system::unlock_app_with_password_impl(&state, "wrong".into()).is_err());
+    let unlocked = system::unlock_app_with_password_impl(&state, "qiyu-2026".into()).unwrap();
+    assert!(!unlocked.locked);
+    assert!(!douyin_core::security::is_mcp_locked(&paths));
+    assert!(memory::get_overview_impl(&state).is_ok());
+
+    // 2. 治理设置（桌面关闭行为、自定义网络代理、更新加速镜像）
+    let saved_gov = system::save_governance_settings_impl(
+        &state,
+        GovernanceSettingsDto {
+            desktop: DesktopSettingsDto {
+                close_action: "tray".into(),
+                launch_on_startup: false,
+            },
+            network: NetworkSettingsDto {
+                mode: "custom".into(),
+                proxy_url: "socks5://127.0.0.1:1080".into(),
+            },
+            updater: UpdaterSettingsDto {
+                mirrors: vec!["https://ghfast.top/".into()],
+                verify_sha256: true,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(saved_gov.desktop.close_action, "tray");
+    assert_eq!(saved_gov.network.mode, "custom");
+    assert_eq!(saved_gov.updater.mirrors, vec!["https://ghfast.top".to_string()]);
+
+    // 3. 存储空间透视与安全清缓存
+    fs::create_dir_all(paths.logs()).unwrap();
+    fs::write(paths.logs().join("test.log"), vec![7u8; 2048]).unwrap();
+    let usage = system::get_storage_usage_impl(&state).unwrap();
+    assert_eq!(usage.categories.len(), 6);
+    assert!(usage.reclaimable_bytes >= 2048);
+    let cleaned = system::clear_reclaimable_cache_impl(&state).unwrap();
+    assert_eq!(cleaned.removed_files, 1);
+    assert_eq!(cleaned.freed_bytes, 2048);
+
+    // 4. 一键诊断自检探针（5 项）
+    let diag = system::run_diagnostics_impl(&state, Some("Ctrl+Alt+R".into()))
+        .await
+        .unwrap();
+    assert_eq!(diag.items.len(), 5);
+    assert_eq!(diag.items[0].status, "ok");
+    assert_eq!(diag.items[4].status, "ok");
+
+    // 5. 定时同步计划 CRUD + 同步记录与失败会话提取
+    let sched = system::save_sync_schedule_impl(
+        &state,
+        SyncScheduleInput {
+            id: None,
+            name: "每日晚间同步".into(),
+            conv_names: vec!["小王".into(), "小李".into()],
+            frequency: "daily".into(),
+            hour: 22,
+            weekday: None,
+            enabled: true,
+            auto_build: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(system::list_sync_schedules_impl(&state).unwrap().len(), 1);
+    let conn = douyin_core::db::connect(&paths).unwrap();
+    let run_id = douyin_core::scheduler::create_sync_run(&conn, Some(&sched.id), 2).unwrap();
+    douyin_core::scheduler::record_sync_attempt(&conn, &run_id, "小王", "ok", 10, "").unwrap();
+    douyin_core::scheduler::record_sync_attempt(&conn, &run_id, "小李", "failed", 0, "超时")
+        .unwrap();
+    douyin_core::scheduler::finish_sync_run(&conn, &run_id, "partial", 1, 1, "部分完成").unwrap();
+    drop(conn);
+
+    let runs = system::list_sync_runs_impl(&state, Some(10)).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        system::failed_conv_names_for_run_impl(&state, &run_id).unwrap(),
+        vec!["小李".to_string()]
+    );
+    assert!(system::delete_sync_schedule_impl(&state, sched.id).unwrap());
+
+    // 6. 自定义数据存放位置信息读取 + 运行时热切换
+    let loc = system::get_data_location_impl(&state).unwrap();
+    assert_eq!(PathBuf::from(&loc.current_dir), data_dir);
+    let dir2 = tempdir().unwrap();
+    fs::write(dir2.path().join(".portable"), "").unwrap();
+    state.set_paths(Paths::new(dir2.path(), dir.path()));
+    let loc2 = system::get_data_location_impl(&state).unwrap();
+    assert_eq!(PathBuf::from(&loc2.current_dir), dir2.path());
+}

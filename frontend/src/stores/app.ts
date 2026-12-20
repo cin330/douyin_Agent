@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
   bridge,
+  type AppLockStatus,
   type AvailableContact,
   type ContactGroup,
   type DailyNotificationPayload,
@@ -98,6 +99,33 @@ export const useApp = defineStore('app', () => {
   const loading = ref(false)
   const notice = ref('')
   const changelogOpen = ref(false)
+  const lockStatus = ref<AppLockStatus>({
+    configured: false,
+    locked: false,
+    autoLockMinutes: 0,
+    windowsHelloEnabled: false,
+    windowsHelloSupported: false,
+  })
+  async function refreshLockStatus() {
+    try {
+      const next = await bridge.getAppLockStatus()
+      if (next && typeof next === 'object') lockStatus.value = next
+    } catch {
+      // 忽略首次读取异常
+    }
+    return lockStatus.value
+  }
+  async function lockNow() {
+    if (!lockStatus.value.configured) {
+      toast('尚未设置应用锁密码，请先在「模型设置 › 应用锁与安全」中启用')
+      return
+    }
+    try {
+      lockStatus.value = await bridge.lockApp()
+    } catch (e) {
+      toast(failure(e))
+    }
+  }
   function openChangelog() {
     changelogOpen.value = true
   }
@@ -471,6 +499,57 @@ export const useApp = defineStore('app', () => {
       toast(failure(e))
     }
   }
+  async function startTrackedSyncCall(
+    invokeStart: (onProgress: (ev: TaskProgressEvent) => void) => Promise<string>,
+    fallbackReq: TaskStartRequest,
+  ) {
+    if (busy.value) return
+    cancelling.value = false
+    taskMinimized.value = false
+    taskKind.value = 'sync'
+    lastTaskReq.value = fallbackReq
+    progressSample = undefined
+    derivedSpeed.value = ''
+    derivedRemaining.value = ''
+    task.value = { taskId: '', progress: 0, status: 'running', step: '正在启动失败会话重试…' }
+    const early: TaskProgressEvent[] = []
+    let id = ''
+    function update(event: TaskProgressEvent) {
+      if (!id) {
+        early.push(event)
+        return
+      }
+      if (!busy.value || task.value?.taskId !== id || event.taskId !== id) return
+      const normalized: TaskProgressEvent = {
+        ...event,
+        progress: Math.round(Math.min(100, Math.max(0, event.progress))),
+      }
+      task.value = normalized
+      updateDerivedMetrics(normalized)
+      if (normalized.status !== 'running') cancelling.value = false
+      if (normalized.status === 'done') void refresh()
+    }
+    try {
+      id = await invokeStart(update)
+      task.value.taskId = id
+      early.forEach(update)
+    } catch (e) {
+      task.value = undefined
+      toast(failure(e))
+    }
+  }
+  async function retryFailedSync(runId: string) {
+    await startTrackedSyncCall(
+      (onProgress) => bridge.retrySyncRunFailed(runId, onProgress),
+      { kind: 'build' },
+    )
+  }
+  async function retrySingleSync(convName: string) {
+    await startTrackedSyncCall(
+      (onProgress) => bridge.retrySyncConversation(convName, onProgress),
+      { kind: 'sync', ids: [convName], incremental: true },
+    )
+  }
   async function retryTask() {
     if (busy.value) return
     const prev = lastTaskReq.value
@@ -542,6 +621,11 @@ export const useApp = defineStore('app', () => {
     changelogOpen,
     openChangelog,
     dismissChangelog,
+    lockStatus,
+    refreshLockStatus,
+    lockNow,
+    retryFailedSync,
+    retrySingleSync,
     task,
     taskKind,
     lastTaskReq,

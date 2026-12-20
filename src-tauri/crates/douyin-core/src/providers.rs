@@ -128,6 +128,15 @@ struct ModelEntry {
 
 /// 请求 `/models` 接口列出可用模型名。
 pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>> {
+    list_models_with_network(base_url, api_key, &crate::config::NetworkConfig::default()).await
+}
+
+/// 按统一网络代理配置请求 `/models` 接口列出可用模型名。
+pub async fn list_models_with_network(
+    base_url: &str,
+    api_key: &str,
+    net: &crate::config::NetworkConfig,
+) -> Result<Vec<String>> {
     let normalized = normalize_base_url(base_url);
     let url = format!("{}/models", normalized);
     let key = if api_key.trim().is_empty() {
@@ -135,10 +144,8 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>> {
     } else {
         api_key.trim()
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| CoreError::Llm(format!("初始化网络客户端失败：{}", e)))?;
+    let client = crate::net::build_http_client(net, std::time::Duration::from_secs(30))
+        .map_err(|e| CoreError::Llm(e.to_user_message()))?;
 
     let resp = client
         .get(&url)
@@ -179,13 +186,21 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>> {
 
 /// 获取模型列表，若只填了域名会自动尝试补 `/v1`。
 pub async fn find_models(base_url: &str, api_key: &str) -> Result<(String, Vec<String>)> {
+    find_models_with_network(base_url, api_key, &crate::config::NetworkConfig::default()).await
+}
+
+pub async fn find_models_with_network(
+    base_url: &str,
+    api_key: &str,
+    net: &crate::config::NetworkConfig,
+) -> Result<(String, Vec<String>)> {
     let cands = candidates(base_url);
     if cands.is_empty() {
         return Err(CoreError::Llm("请先填写大模型接口地址".to_string()));
     }
     let mut errors = Vec::new();
     for url in cands {
-        match list_models(&url, api_key).await {
+        match list_models_with_network(&url, api_key, net).await {
             Ok(models) => return Ok((url, models)),
             Err(e) => errors.push(e),
         }

@@ -4,9 +4,17 @@
 //! - 仅向 `https://api.github.com/repos/<owner>/<repo>/releases/latest` 发起只读 GET 请求；
 //! - 校验外链与下载地址仅允许 `https://` 及受信任的 GitHub 发布域名。
 
+use crate::config::{NetworkConfig, Paths, UpdaterConfig};
 use crate::error::{CoreError, Result};
+use crate::net;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -34,7 +42,32 @@ pub struct UpdateCheckResult {
     pub release_url: String,
     pub published_at: Option<String>,
     pub installer_asset: Option<ReleaseAsset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_asset: Option<ReleaseAsset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
     pub checked_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub source_label: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadResult {
+    pub file_path: String,
+    pub file_name: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub verified: bool,
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,11 +231,169 @@ fn pick_installer_asset(assets: &[Value]) -> Option<ReleaseAsset> {
         .cloned()
 }
 
-/// 查询 GitHub Releases 最新版本并与当前版本进行语义化比较。
+fn pick_checksum_asset(assets: &[Value]) -> Option<ReleaseAsset> {
+    assets.iter().find_map(|item| {
+        let obj = item.as_object()?;
+        let name = obj.get("name")?.as_str()?.trim().to_string();
+        if !name.eq_ignore_ascii_case("SHA256SUMS.txt")
+            && !name.eq_ignore_ascii_case("SHA256SUMS")
+        {
+            return None;
+        }
+        let download_url = obj
+            .get("browser_download_url")?
+            .as_str()?
+            .trim()
+            .to_string();
+        if !is_safe_https_url(&download_url) {
+            return None;
+        }
+        let size = obj.get("size").and_then(Value::as_u64).unwrap_or(0);
+        Some(ReleaseAsset {
+            name,
+            size,
+            download_url,
+        })
+    })
+}
+
+/// 解析标准 `SHA256SUMS.txt`（支持 `<hash>  <filename>` 或 `<hash> *<filename>` 格式）。
+pub fn parse_sha256sums(content: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(hash_raw) = parts.next() else {
+            continue;
+        };
+        let Some(name_raw) = parts.next() else {
+            continue;
+        };
+        let hash = hash_raw.trim().to_ascii_lowercase();
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name = name_raw.trim().trim_start_matches('*').trim();
+        if !name.is_empty() {
+            map.insert(name.to_string(), hash);
+        }
+    }
+    map
+}
+
+/// 流式计算文件 SHA-256 十六进制摘要。
+pub fn compute_file_sha256(path: &Path) -> Result<String> {
+    let mut f = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 校验本地文件是否匹配期望的 SHA-256 哈希。
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoreError::Config("期望的 SHA-256 校验值格式无效".to_string()));
+    }
+    let actual = compute_file_sha256(path)?;
+    if actual != expected {
+        return Err(CoreError::Task(format!(
+            "安装包 SHA-256 校验失败（期望 {}，实际 {}），已阻止运行并删除文件",
+            &expected[..12],
+            &actual[..12]
+        )));
+    }
+    Ok(actual)
+}
+
+/// 校验并规范化国内 GitHub 加速镜像前缀（仅允许 `https://`）。
+pub fn normalize_mirror_prefix(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| CoreError::Config(format!("无效的镜像地址：{}", raw)))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(CoreError::Config(format!(
+            "出于安全考虑，更新镜像仅允许 HTTPS 地址：{}",
+            raw
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 按用户配置的镜像列表生成候选下载源（镜像优先，官方直连保底）。
+pub fn build_candidate_download_urls(
+    official_url: &str,
+    mirrors: &[String],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for m in mirrors {
+        let trimmed = m.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = Url::parse(trimmed) {
+            if matches!(parsed.scheme(), "https" | "http") {
+                let host = parsed.host_str().unwrap_or("mirror").to_string();
+                let candidate = format!("{}/{}", trimmed, official_url);
+                out.push((format!("镜像 {}", host), candidate));
+            }
+        }
+    }
+    out.push(("GitHub 官方直连".to_string(), official_url.to_string()));
+    out
+}
+
+fn sanitize_installer_filename(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(CoreError::Config("安装包文件名非法，已拒绝下载".to_string()));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.ends_with(".exe") && !lower.ends_with(".msi") {
+        return Err(CoreError::Config(
+            "仅支持下载 Windows 安装包（.exe / .msi）".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 查询 GitHub Releases 最新版本并与当前版本进行语义化比较（兼容旧签名）。
 pub async fn check_for_updates(
     api_base_override: Option<&str>,
     repo_override: Option<&str>,
     current_version_override: Option<&str>,
+) -> Result<UpdateCheckResult> {
+    check_for_updates_with_options(
+        api_base_override,
+        repo_override,
+        current_version_override,
+        &NetworkConfig::default(),
+        &UpdaterConfig::default(),
+    )
+    .await
+}
+
+/// 按统一网络代理与镜像配置查询 GitHub Releases 最新版本，并自动解析 `SHA256SUMS.txt`。
+pub async fn check_for_updates_with_options(
+    api_base_override: Option<&str>,
+    repo_override: Option<&str>,
+    current_version_override: Option<&str>,
+    net_cfg: &NetworkConfig,
+    updater_cfg: &UpdaterConfig,
 ) -> Result<UpdateCheckResult> {
     let current = current_version_override
         .map(str::trim)
@@ -223,11 +414,9 @@ pub async fn check_for_updates(
     let fallback_release_url = format!("https://github.com/{}/releases", repo);
     let checked_at = now_secs();
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent(format!("qiyu-desktop/{}", current))
-        .build()
-        .map_err(|e| CoreError::Task(format!("初始化更新检查客户端失败：{}", e)))?;
+    let ua = format!("qiyu-desktop/{}", current);
+    let client = net::build_http_client_with_ua(net_cfg, Duration::from_secs(15), Some(&ua))
+        .map_err(|e| CoreError::Task(format!("初始化更新检查客户端失败：{}", e.to_user_message())))?;
 
     let resp = client
         .get(&url)
@@ -252,6 +441,8 @@ pub async fn check_for_updates(
             release_url: fallback_release_url,
             published_at: None,
             installer_asset: None,
+            checksum_asset: None,
+            expected_sha256: None,
             checked_at,
         });
     }
@@ -310,10 +501,27 @@ pub async fn check_for_updates(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let installer_asset = body
-        .get("assets")
-        .and_then(Value::as_array)
-        .and_then(|arr| pick_installer_asset(arr));
+    let assets_arr = body.get("assets").and_then(Value::as_array);
+    let installer_asset = assets_arr.and_then(|arr| pick_installer_asset(arr));
+    let checksum_asset = assets_arr.and_then(|arr| pick_checksum_asset(arr));
+
+    // 若 Release 附带 SHA256SUMS.txt，尝试拉取解析对应安装包的预期 SHA-256
+    let mut expected_sha256 = None;
+    if let (Some(installer), Some(checksum)) = (&installer_asset, &checksum_asset) {
+        for (_, cand_url) in build_candidate_download_urls(&checksum.download_url, &updater_cfg.mirrors) {
+            if let Ok(resp) = client.get(&cand_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        let map = parse_sha256sums(&text);
+                        if let Some(hash) = map.get(&installer.name) {
+                            expected_sha256 = Some(hash.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Ok(UpdateCheckResult {
         current_version: current,
@@ -324,8 +532,219 @@ pub async fn check_for_updates(
         release_url,
         published_at,
         installer_asset,
+        checksum_asset,
+        expected_sha256,
         checked_at,
     })
+}
+
+/// 应用内流式下载安装包（支持镜像加速与失败自动回退官方直连），完成后校验 SHA-256。
+pub async fn download_and_verify_installer<F>(
+    paths: &Paths,
+    net_cfg: &NetworkConfig,
+    updater_cfg: &UpdaterConfig,
+    asset: &ReleaseAsset,
+    expected_sha256: Option<&str>,
+    on_progress: F,
+) -> Result<UpdateDownloadResult>
+where
+    F: FnMut(UpdateDownloadProgress),
+{
+    let safe_official = validate_release_url(&asset.download_url)?;
+    let safe_mirrors: Vec<String> = updater_cfg
+        .mirrors
+        .iter()
+        .filter_map(|m| normalize_mirror_prefix(m).ok())
+        .collect();
+    let candidates = build_candidate_download_urls(&safe_official, &safe_mirrors);
+    download_installer_from_candidates(
+        paths,
+        net_cfg,
+        &asset.name,
+        asset.size,
+        &candidates,
+        expected_sha256,
+        updater_cfg.verify_sha256,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_installer_from_candidates<F>(
+    paths: &Paths,
+    net_cfg: &NetworkConfig,
+    asset_name: &str,
+    asset_size: u64,
+    candidates: &[(String, String)],
+    expected_sha256: Option<&str>,
+    verify_sha256: bool,
+    mut on_progress: F,
+) -> Result<UpdateDownloadResult>
+where
+    F: FnMut(UpdateDownloadProgress),
+{
+    let safe_name = sanitize_installer_filename(asset_name)?;
+    let updates_dir = paths.updates();
+    fs::create_dir_all(&updates_dir)?;
+    let target_path = updates_dir.join(&safe_name);
+    let part_path = updates_dir.join(format!("{}.part", safe_name));
+
+    let ua = format!("qiyu-desktop/{}", CURRENT_VERSION);
+    let client = net::build_http_client_with_ua(net_cfg, Duration::from_secs(600), Some(&ua))
+        .map_err(|e| CoreError::Task(format!("初始化下载客户端失败：{}", e.to_user_message())))?;
+
+    let mut last_err = String::from("没有可用的下载源");
+    for (label, url) in candidates {
+        let _ = fs::remove_file(&part_path);
+        on_progress(UpdateDownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes: if asset_size > 0 { Some(asset_size) } else { None },
+            percent: 0.0,
+            source_label: label.clone(),
+            status: format!("正在连接 {}…", label),
+        });
+
+        let resp = match client.get(url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("{} 返回 HTTP {}", label, r.status().as_u16());
+                continue;
+            }
+            Err(e) => {
+                last_err = format!("{} 连接失败：{}", label, e);
+                continue;
+            }
+        };
+
+        let total = resp.content_length().or(if asset_size > 0 {
+            Some(asset_size)
+        } else {
+            None
+        });
+        let mut file = File::create(&part_path)?;
+        let mut hasher = Sha256::new();
+        let mut downloaded = 0u64;
+        let mut stream = resp.bytes_stream();
+        let mut stream_ok = true;
+
+        while let Some(chunk_res) = stream.next().await {
+            match chunk_res {
+                Ok(chunk) => {
+                    file.write_all(&chunk)?;
+                    hasher.update(&chunk);
+                    downloaded += chunk.len() as u64;
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 99.0))
+                        .unwrap_or(0.0);
+                    on_progress(UpdateDownloadProgress {
+                        downloaded_bytes: downloaded,
+                        total_bytes: total,
+                        percent: pct,
+                        source_label: label.clone(),
+                        status: format!("正在通过 {} 下载…", label),
+                    });
+                }
+                Err(e) => {
+                    last_err = format!("{} 下载中断：{}", label, e);
+                    stream_ok = false;
+                    break;
+                }
+            }
+        }
+        drop(file);
+
+        if !stream_ok {
+            let _ = fs::remove_file(&part_path);
+            continue;
+        }
+
+        let actual_sha256 = hex::encode(hasher.finalize());
+        let mut verified = false;
+        if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+            if verify_sha256 {
+                if !actual_sha256.eq_ignore_ascii_case(expected) {
+                    let _ = fs::remove_file(&part_path);
+                    last_err = format!(
+                        "{} 下载文件 SHA-256 不匹配（期望 {}，实际 {}），已丢弃并尝试下一源",
+                        label,
+                        &expected[..expected.len().min(12)],
+                        &actual_sha256[..12]
+                    );
+                    continue;
+                }
+                verified = true;
+            }
+        }
+
+        if target_path.exists() {
+            let _ = fs::remove_file(&target_path);
+        }
+        fs::rename(&part_path, &target_path)?;
+        on_progress(UpdateDownloadProgress {
+            downloaded_bytes: downloaded,
+            total_bytes: Some(downloaded),
+            percent: 100.0,
+            source_label: label.clone(),
+            status: if verified {
+                "下载完成，SHA-256 校验通过".to_string()
+            } else {
+                "下载完成".to_string()
+            },
+        });
+
+        return Ok(UpdateDownloadResult {
+            file_path: target_path.to_string_lossy().to_string(),
+            file_name: safe_name,
+            bytes: downloaded,
+            sha256: actual_sha256,
+            verified,
+            source_label: label.clone(),
+        });
+    }
+
+    Err(CoreError::Task(format!(
+        "安装包下载失败（所有候选源均不可用）：{}",
+        last_err
+    )))
+}
+
+/// 安全拉起位于 `<data>/updates/` 内已完成校验的安装包。
+pub fn launch_downloaded_installer(paths: &Paths, file_path: &str) -> Result<()> {
+    let updates_canon = fs::canonicalize(paths.updates())
+        .map_err(|_| CoreError::Config("未找到更新缓存目录".to_string()))?;
+    let target = PathBuf::from(file_path.trim());
+    let target_canon = fs::canonicalize(&target)
+        .map_err(|_| CoreError::Config("安装包文件不存在或已被移除".to_string()))?;
+    if !target_canon.starts_with(&updates_canon) || !target_canon.is_file() {
+        return Err(CoreError::Config(
+            "安全拒绝：仅允许启动位于栖语更新缓存目录内的已下载安装器".to_string(),
+        ));
+    }
+    let ext_ok = target_canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "msi"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err(CoreError::Config("目标文件不是有效的 Windows 安装器".to_string()));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new(&target_canon)
+            .spawn()
+            .map_err(|e| CoreError::Task(format!("无法启动安装程序：{}", e)))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(CoreError::Config(format!(
+            "当前系统无法直接运行 Windows 安装包：{}",
+            target_canon.display()
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -415,5 +834,87 @@ mod tests {
         assert!(!res.has_update);
         assert_eq!(res.latest_version, "0.2.0");
         assert_eq!(res.release_url, DEFAULT_RELEASES_URL);
+    }
+
+    #[test]
+    fn parse_sha256sums_and_mirror_candidates_work() {
+        let hash = "a".repeat(64);
+        let raw = format!(
+            "# comment\n{}  qiyu_0.3.0_x64-setup.exe\n{} *douyin-agent-rs.exe\ninvalid-line\n",
+            hash,
+            "b".repeat(64)
+        );
+        let parsed = parse_sha256sums(&raw);
+        assert_eq!(parsed.get("qiyu_0.3.0_x64-setup.exe"), Some(&hash));
+        assert_eq!(parsed.get("douyin-agent-rs.exe"), Some(&"b".repeat(64)));
+
+        let official =
+            "https://github.com/cin330/douyin_Agent/releases/download/v0.3.0/qiyu_0.3.0_x64-setup.exe";
+        let cands = build_candidate_download_urls(official, &["https://ghfast.top/".into()]);
+        assert_eq!(cands.len(), 2);
+        assert!(cands[0].1.starts_with("https://ghfast.top/https://github.com/"));
+        assert_eq!(cands[1].1, official);
+    }
+
+    #[tokio::test]
+    async fn download_installer_falls_back_from_bad_mirror_and_verifies_sha256() {
+        let server = MockServer::start().await;
+        let payload = b"synthetic-installer-payload-2026".to_vec();
+        let expected_hash = hex::encode(Sha256::digest(&payload));
+
+        Mock::given(method("GET"))
+            .and(path("/mirror-broken/setup.exe"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/mirror-tampered/setup.exe"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"tampered-bytes".to_vec()))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/official/setup.exe"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+        let candidates = vec![
+            (
+                "镜像1".into(),
+                format!("{}/mirror-broken/setup.exe", server.uri()),
+            ),
+            (
+                "镜像2".into(),
+                format!("{}/mirror-tampered/setup.exe", server.uri()),
+            ),
+            (
+                "官方直连".into(),
+                format!("{}/official/setup.exe", server.uri()),
+            ),
+        ];
+
+        let mut progress_hits = 0usize;
+        let res = download_installer_from_candidates(
+            &paths,
+            &NetworkConfig::default(),
+            "qiyu_0.3.0_x64-setup.exe",
+            payload.len() as u64,
+            &candidates,
+            Some(&expected_hash),
+            true,
+            |_| progress_hits += 1,
+        )
+        .await
+        .unwrap();
+
+        assert!(res.verified);
+        assert_eq!(res.sha256, expected_hash);
+        assert_eq!(res.source_label, "官方直连");
+        assert!(progress_hits >= 2);
+        assert!(Path::new(&res.file_path).is_file());
     }
 }

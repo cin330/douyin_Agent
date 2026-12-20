@@ -126,10 +126,10 @@ pub struct LlmRouter {
 
 impl LlmRouter {
     pub fn from_config(cfg: &AppConfig, paths: Option<&Paths>) -> Self {
-        let main = Arc::new(LlmClient::new(cfg.llm.clone()));
+        let main = Arc::new(LlmClient::new_with_network(cfg.llm.clone(), &cfg.network));
         let fast = cfg
             .effective_fast_llm()
-            .map(|fc| Arc::new(LlmClient::new(fc)));
+            .map(|fc| Arc::new(LlmClient::new_with_network(fc, &cfg.network)));
         Self::from_clients(main, fast, cfg, paths)
     }
 

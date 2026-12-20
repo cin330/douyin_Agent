@@ -77,11 +77,17 @@ pub struct ApiReranker {
 
 impl ApiReranker {
     pub fn new(cfg: RerankerConfig) -> Self {
+        Self::new_with_network(cfg, &crate::config::NetworkConfig::default())
+    }
+
+    pub fn new_with_network(cfg: RerankerConfig, net: &crate::config::NetworkConfig) -> Self {
         let timeout = Duration::from_millis(cfg.timeout_ms.clamp(200, 30_000));
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .unwrap_or_default();
+        let client = crate::net::build_http_client(net, timeout).unwrap_or_else(|_| {
+            reqwest::Client::builder()
+                .timeout(timeout)
+                .build()
+                .unwrap_or_default()
+        });
         let remote = !is_local_url(&cfg.base_url);
         let model_id = format!("{}:{}", cfg.provider, cfg.model);
         Self {

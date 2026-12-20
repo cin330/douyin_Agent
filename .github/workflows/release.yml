@@ -153,19 +153,37 @@ jobs:
           $cliMb = [math]::Round((Get-Item dist/douyin-agent-rs-windows-x86_64.exe).Length / 1MB, 2)
           "| 独立 CLI (douyin-agent-rs-windows-x86_64.exe) | $cliMb MB |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      - name: 上传独立 CLI 产物
+      - name: 生成 SHA256SUMS.txt 校验清单
+        shell: pwsh
+        run: |
+          $entries = @()
+          $nsisFiles = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe" -File
+          foreach ($f in $nsisFiles) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $entries += "$hash  $($f.Name)"
+          }
+          $cliFile = Get-Item "dist/douyin-agent-rs-windows-x86_64.exe"
+          $cliHash = (Get-FileHash -Path $cliFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $entries += "$cliHash  $($cliFile.Name)"
+          $entries -join "`n" | Set-Content -Path dist/SHA256SUMS.txt -Encoding UTF8 -NoNewline
+          Write-Host "Generated dist/SHA256SUMS.txt:"
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: 上传独立 CLI 与校验清单产物
         uses: actions/upload-artifact@v4
         with:
           name: DouyinAgent-CLI-Windows
-          path: dist/douyin-agent-rs-windows-x86_64.exe
+          path: |
+            dist/douyin-agent-rs-windows-x86_64.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: 将独立 CLI 附带到 GitHub Release（仅打标签时）
+      - name: 将独立 CLI 与 SHA256SUMS.txt 附带到 GitHub Release（仅打标签时）
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" dist/douyin-agent-rs-windows-x86_64.exe --clobber
+        run: gh release upload "${{ github.ref_name }}" dist/douyin-agent-rs-windows-x86_64.exe dist/SHA256SUMS.txt --clobber
 
   legacy-windows-installer:
     name: 旧版 Python + Inno Setup 回退安装包（可选）

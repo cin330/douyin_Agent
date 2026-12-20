@@ -21,8 +21,10 @@ use douyin_core::scopes::{self, ContactGroup, PersonRecord, ProfileScope};
 use douyin_core::stats::{self, StatsFilter};
 
 pub fn get_overview_impl(state: &AppState) -> Result<OverviewData, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    db::read_overview(&state.paths, cfg.privacy.include_groups).map_err(|e| e.to_user_message())
+    let paths = state.paths();
+    db::read_overview(&paths, cfg.privacy.include_groups).map_err(|e| e.to_user_message())
 }
 
 pub fn get_stats_impl(
@@ -32,8 +34,10 @@ pub fn get_stats_impl(
     since: Option<i64>,
     until: Option<i64>,
 ) -> Result<StatsDataDto, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(empty_stats(vec![]));
     };
     if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
@@ -193,8 +197,10 @@ pub fn get_slot_impl(
     since: Option<i64>,
     until: Option<i64>,
 ) -> Result<Vec<OriginalDto>, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     if !db::table_exists(&conn, "messages").map_err(|e| e.to_user_message())? {
@@ -237,6 +243,7 @@ pub fn get_profile_with_person_impl(
     year: Option<i32>,
     person_id: Option<String>,
 ) -> Result<ProfileDto, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let scope = ProfileScope::from_input_with_person(
         conv_ids.as_deref(),
@@ -254,16 +261,17 @@ pub fn get_profile_with_person_impl(
             exists: false,
         });
     }
-    let conn = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())?;
+    let paths = state.paths();
+    let conn = db::open_readonly(&paths).map_err(|e| e.to_user_message())?;
     let title = scopes::resolve_scope_title_with_person(
         conn.as_ref(),
         &scope,
         person_id.as_deref(),
         cfg.privacy.include_groups,
     );
-    let rec = scopes::load_scoped_profile(conn.as_ref(), &state.paths, &scope)
+    let rec = scopes::load_scoped_profile(conn.as_ref(), &paths, &scope)
         .map_err(|e| e.to_user_message())?;
-    let estimate = match profiler::estimate_scoped(&state.paths, Some(&cfg), conv_ids.as_deref(), year)
+    let estimate = match profiler::estimate_scoped(&paths, Some(&cfg), conv_ids.as_deref(), year)
     {
         Ok(plan) if !plan.contacts.is_empty() => plan.summary(),
         _ => "当前筛选范围暂无聊天记录，导入或调整范围后可生成心象".to_string(),
@@ -308,6 +316,7 @@ pub fn save_profile_with_person_impl(
     year: Option<i32>,
     person_id: Option<String>,
 ) -> Result<(), String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let scope = ProfileScope::from_input_with_person(
         conv_ids.as_deref(),
@@ -317,8 +326,9 @@ pub fn save_profile_with_person_impl(
     if scope.is_empty() {
         return Err("未选择聊天对象，无法保存心象".to_string());
     }
-    state.paths.ensure().map_err(|e| e.to_user_message())?;
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    let paths = state.paths();
+    paths.ensure().map_err(|e| e.to_user_message())?;
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     let title = scopes::resolve_scope_title_with_person(
         Some(&conn),
         &scope,
@@ -332,15 +342,17 @@ pub fn save_profile_with_person_impl(
     scopes::upsert_profile_record(&conn, &scope, &title, &body, &notes)
         .map_err(|e| e.to_user_message())?;
     if scope.is_all_time_global() {
-        scopes::mirror_global_profile(&state.paths, &body, &notes)
+        scopes::mirror_global_profile(&paths, &body, &notes)
             .map_err(|e| format!("心象已入库，但同步写入 my_profile.md 失败（可重试保存）：{}", e))?;
     }
     Ok(())
 }
 
 pub fn list_persons_impl(state: &AppState) -> Result<Vec<PersonRecord>, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     scopes::list_persons(&conn, cfg.privacy.include_groups).map_err(|e| e.to_user_message())
@@ -353,8 +365,10 @@ pub fn save_person_impl(
     note: Option<String>,
     conv_ids: Vec<String>,
 ) -> Result<PersonRecord, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     scopes::save_person(
         &conn,
         id.as_deref(),
@@ -367,12 +381,16 @@ pub fn save_person_impl(
 }
 
 pub fn delete_person_impl(state: &AppState, id: String) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     scopes::delete_person(&conn, &id).map_err(|e| e.to_user_message())
 }
 
 pub fn list_contact_groups_impl(state: &AppState) -> Result<Vec<ContactGroup>, String> {
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     scopes::list_contact_groups(&conn).map_err(|e| e.to_user_message())
@@ -384,13 +402,17 @@ pub fn save_contact_group_impl(
     name: String,
     conv_ids: Vec<String>,
 ) -> Result<ContactGroup, String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     scopes::save_contact_group(&conn, id.as_deref(), &name, &conv_ids)
         .map_err(|e| e.to_user_message())
 }
 
 pub fn delete_contact_group_impl(state: &AppState, id: String) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     scopes::delete_contact_group(&conn, &id).map_err(|e| e.to_user_message())
 }
 
@@ -402,9 +424,11 @@ pub fn get_interaction_analytics_impl(
     until: Option<i64>,
     granularity: Option<String>,
 ) -> Result<InteractionAnalyticsReport, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let gran = granularity.as_deref().unwrap_or("week");
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
         return interactions::compute_interactions(&mem, &StatsFilter::default(), gran)
             .map_err(|e| e.to_user_message());
@@ -426,8 +450,10 @@ pub fn get_period_messages_impl(
     conv_ids: Option<Vec<String>>,
     limit: Option<usize>,
 ) -> Result<Vec<OriginalDto>, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     let filter = StatsFilter {
@@ -459,9 +485,11 @@ pub fn get_daily_memory_cards_impl(
     reference_date: Option<String>,
     fading_days: Option<i64>,
 ) -> Result<DailyMemoryCardsReport, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
     let effective_fading = fading_days.or(Some(cfg.notifications.fading_days));
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
         return interactions::get_daily_memory_cards(
             &mem,
@@ -486,14 +514,18 @@ pub fn check_daily_memory_notification_impl(
     state: &AppState,
     reference_date: Option<&str>,
 ) -> Result<Option<DailyNotificationPayload>, String> {
+    if state.is_locked() {
+        return Ok(None);
+    }
     let cfg = state.load_config()?;
     if !cfg.notifications.daily_memory_enabled {
         return Ok(None);
     }
-    if !state.paths.db().exists() {
+    let paths = state.paths();
+    if !paths.db().exists() {
         return Ok(None);
     }
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     let payload = interactions::check_and_mark_daily_notification(
         &conn,
         &cfg.notifications,
@@ -508,6 +540,9 @@ pub fn check_daily_memory_notification_impl(
 }
 
 pub fn take_pending_daily_reminder_impl(state: &AppState) -> Option<DailyNotificationPayload> {
+    if state.is_locked() {
+        return None;
+    }
     state.take_daily_reminder()
 }
 
@@ -518,8 +553,10 @@ pub fn list_memory_items_impl(
     status: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<MemoryItem>, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     memories::list_memory_items(
@@ -538,21 +575,27 @@ pub fn update_memory_item_status_impl(
     id: String,
     status: String,
 ) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     memories::update_memory_item_status(&conn, &id, &status).map_err(|e| e.to_user_message())
 }
 
 pub fn delete_memory_item_impl(state: &AppState, id: String) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     memories::delete_memory_item(&conn, &id).map_err(|e| e.to_user_message())
 }
 
 pub async fn extract_memory_items_impl(state: &AppState, use_llm: bool) -> Result<usize, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
+    let paths = state.paths();
     if use_llm {
-        let router = LlmRouter::from_config(&cfg, Some(&state.paths));
+        let router = LlmRouter::from_config(&cfg, Some(&paths));
         memories::extract_memory_items_with_router(
-            &state.paths,
+            &paths,
             &router,
             cfg.privacy.masking,
             cfg.privacy.include_groups,
@@ -561,7 +604,7 @@ pub async fn extract_memory_items_impl(state: &AppState, use_llm: bool) -> Resul
         .await
         .map_err(|e| e.to_user_message())
     } else {
-        let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+        let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
         let inserted = memories::extract_memory_items_rule_based(&conn, cfg.privacy.include_groups)
             .map_err(|e| e.to_user_message())?;
         let _ = memories::build_episodes(&conn, cfg.privacy.include_groups);
@@ -577,8 +620,10 @@ pub fn list_episodes_impl(
     until: Option<i64>,
     limit: Option<usize>,
 ) -> Result<Vec<EpisodeItem>, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     let filter = StatsFilter {
@@ -597,12 +642,14 @@ pub fn compare_years_impl(
     year_b: i32,
     conv_ids: Option<Vec<String>>,
 ) -> Result<DualYearComparison, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         let mem = db::connect_in_memory().map_err(|e| e.to_user_message())?;
         return memories::compare_years(
             &mem,
-            &state.paths,
+            &paths,
             year_a,
             year_b,
             conv_ids.as_deref(),
@@ -612,7 +659,7 @@ pub fn compare_years_impl(
     };
     memories::compare_years(
         &conn,
-        &state.paths,
+        &paths,
         year_a,
         year_b,
         conv_ids.as_deref(),
@@ -626,7 +673,9 @@ pub fn list_user_facts_impl(
     conv_id: Option<String>,
     include_disabled: bool,
 ) -> Result<Vec<UserFact>, String> {
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Ok(vec![]);
     };
     memories::list_user_facts(&conn, conv_id.as_deref(), include_disabled)
@@ -641,7 +690,9 @@ pub fn save_user_fact_impl(
     source_session_id: Option<String>,
     enabled: Option<bool>,
 ) -> Result<UserFact, String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     memories::save_user_fact(
         &conn,
         id.as_deref(),
@@ -658,18 +709,24 @@ pub fn toggle_user_fact_impl(
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     memories::toggle_user_fact(&conn, &id, enabled).map_err(|e| e.to_user_message())
 }
 
 pub fn delete_user_fact_impl(state: &AppState, id: String) -> Result<(), String> {
-    let conn = db::connect(&state.paths).map_err(|e| e.to_user_message())?;
+    state.ensure_unlocked()?;
+    let paths = state.paths();
+    let conn = db::connect(&paths).map_err(|e| e.to_user_message())?;
     memories::delete_user_fact(&conn, &id).map_err(|e| e.to_user_message())
 }
 
 pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Err("还没有聊天数据，请先导入或同步聊天记录".to_string());
     };
     let rep = stats::compute(
@@ -685,8 +742,10 @@ pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
 }
 
 pub fn get_story_export_dir_impl(state: &AppState) -> Result<StoryExportDirDto, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let default_dir = state.paths.reports();
+    let paths = state.paths();
+    let default_dir = paths.reports();
     let custom_dir = cfg
         .export
         .story_dir
@@ -694,8 +753,7 @@ pub fn get_story_export_dir_impl(state: &AppState) -> Result<StoryExportDirDto, 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let effective_dir = state
-        .paths
+    let effective_dir = paths
         .effective_reports_dir(custom_dir.as_deref())
         .display()
         .to_string();
@@ -710,6 +768,7 @@ pub fn set_story_export_dir_impl(
     state: &AppState,
     dir: Option<String>,
 ) -> Result<StoryExportDirDto, String> {
+    state.ensure_unlocked()?;
     let mut cfg = state.load_config()?;
     let cleaned = dir
         .as_deref()
@@ -724,7 +783,8 @@ pub fn set_story_export_dir_impl(
     } else {
         cfg.export.story_dir = None;
     }
-    core_save_config(&cfg, &state.paths).map_err(|e| e.to_user_message())?;
+    let paths = state.paths();
+    core_save_config(&cfg, &paths).map_err(|e| e.to_user_message())?;
     get_story_export_dir_impl(state)
 }
 
@@ -733,8 +793,10 @@ pub fn export_report_impl(
     year: i32,
     override_dir: Option<String>,
 ) -> Result<String, String> {
+    state.ensure_unlocked()?;
     let cfg = state.load_config()?;
-    let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+    let paths = state.paths();
+    let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
         return Err("还没有聊天数据，无法导出拾光".to_string());
     };
     let rep = stats::compute(

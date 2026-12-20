@@ -168,6 +168,13 @@ impl McpServer {
     }
 
     fn call_tool(&self, name: &str, args: &Value) -> Value {
+        if crate::security::is_mcp_locked(&self.paths) {
+            return tool_error(
+                "应用锁已开启且当前处于锁定状态，本地只读 MCP 已暂停访问。请先在栖语桌面端解锁后再试。".to_string(),
+                json!({ "allowed": false, "locked": true, "masked": true, "items": [] }),
+            );
+        }
+
         if !matches!(
             name,
             "search_memories" | "get_scoped_stats" | "get_profile" | "list_promises"
@@ -1160,5 +1167,33 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM mask_map", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mask_rows, 0);
+
+        // 8. 应用锁锁定时，MCP 立即拒绝全部只读请求；解锁后恢复
+        crate::security::set_app_lock_password(&paths, None, "lock-pass-123").unwrap();
+        crate::security::write_lock_state(&paths, true).unwrap();
+        let blocked = server
+            .handle_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "list_promises", "arguments": {} }
+            }))
+            .unwrap();
+        assert_eq!(blocked["result"]["isError"].as_bool(), Some(true));
+        assert_eq!(
+            blocked["result"]["structuredContent"]["locked"].as_bool(),
+            Some(true)
+        );
+
+        crate::security::write_lock_state(&paths, false).unwrap();
+        let resumed = server
+            .handle_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "list_promises", "arguments": {} }
+            }))
+            .unwrap();
+        assert_eq!(resumed["result"]["isError"].as_bool(), Some(false));
     }
 }

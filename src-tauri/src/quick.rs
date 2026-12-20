@@ -48,7 +48,8 @@ fn bind(app: &AppHandle, key: &str, persist: bool) -> Result<(), String> {
         .map_err(|_| "快捷键被占用或系统拒绝注册，请改用其他组合")?;
     if persist {
         let state = app.state::<AppState>();
-        let dir = &state.paths.data;
+        let paths = state.paths();
+        let dir = &paths.data;
         if fs::create_dir_all(dir)
             .and_then(|_| fs::write(dir.join("quick-shortcut.txt"), key))
             .is_err()
@@ -63,10 +64,18 @@ fn bind(app: &AppHandle, key: &str, persist: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn current_shortcut(app: &AppHandle) -> Option<String> {
+    app.state::<Quick>()
+        .binding
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|s| s.to_string()))
+}
+
 pub fn setup(app: &AppHandle) {
     let key = fs::read_to_string(
         app.state::<AppState>()
-            .paths
+            .paths()
             .data
             .join("quick-shortcut.txt"),
     )
@@ -96,6 +105,10 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             if event.state() != ShortcutState::Pressed
                 || app.state::<Quick>().binding.lock().unwrap().as_ref() != Some(key)
             {
+                return;
+            }
+            if app.state::<AppState>().is_locked() {
+                crate::notify_safe(app, "栖语已锁定", "请先解锁主窗口后再使用随手帮回。");
                 return;
             }
             // 避免在系统快捷键回调中同步访问剪贴板或构建 WebView。
@@ -179,6 +192,7 @@ pub async fn quick_contacts(
     guard(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        state.ensure_unlocked()?;
         let text = app
             .state::<Quick>()
             .active
@@ -189,7 +203,8 @@ pub async fn quick_contacts(
             .map(|s| s.text.clone())
             .ok_or("已取消")?;
         let cfg = state.load_config()?;
-        let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
+        let paths = state.paths();
+        let Some(conn) = db::open_readonly(&paths).map_err(|e| e.to_user_message())? else {
             return Ok(vec![]);
         };
         let emb = state.get_embedder(&cfg);
@@ -214,6 +229,7 @@ pub async fn quick_generate(
     contact: String,
 ) -> Result<String, String> {
     guard(&window)?;
+    state.ensure_unlocked()?;
     let (question, cancel) = {
         let mut active = q.active.lock().unwrap();
         let s = active.as_mut().filter(|s| s.id == id).ok_or("已取消")?;
@@ -225,6 +241,7 @@ pub async fn quick_generate(
         return Err("请复制消息并选择联系人".into());
     }
     let cfg = state.load_config()?;
+    let paths = state.paths();
     let req = AskParams {
         question,
         contacts: Some(vec![contact]),
@@ -233,7 +250,7 @@ pub async fn quick_generate(
         ..Default::default()
     };
     ask_stream(
-        &state.paths,
+        &paths,
         Some(&cfg),
         req,
         Some(state.get_embedder(&cfg)),

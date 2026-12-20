@@ -1,7 +1,27 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { QrCode, CloudDownload, Database, FileUp, RefreshCw, X } from '@lucide/vue'
-import { bridge, demo, onFileDrop, type Contact } from '../api/bridge'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  QrCode,
+  CloudDownload,
+  Database,
+  FileUp,
+  RefreshCw,
+  X,
+  Clock,
+  RotateCcw,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Plus,
+} from '@lucide/vue'
+import {
+  bridge,
+  demo,
+  onFileDrop,
+  type Contact,
+  type SyncRunRecord,
+  type SyncSchedule,
+} from '../api/bridge'
 import { useApp, fmt, failure } from '../stores/app'
 const app = useApp()
 const loading = ref(false),
@@ -16,6 +36,108 @@ const cookie = ref(''),
   picker = ref<HTMLInputElement>()
 const query = ref('')
 const connectionError = ref('')
+const schedules = ref<SyncSchedule[]>([])
+const syncRuns = ref<SyncRunRecord[]>([])
+const schedName = ref('')
+const schedConvText = ref('')
+const schedFrequency = ref<'daily' | 'weekly'>('daily')
+const schedHour = ref(22)
+const schedWeekday = ref(7)
+const schedAutoBuild = ref(true)
+const schedBusy = ref(false)
+const schedError = ref('')
+const weekdayLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+async function loadSyncGovernance() {
+  try {
+    const [s, r] = await Promise.all([bridge.listSyncSchedules(), bridge.listSyncRuns(12)])
+    schedules.value = s
+    syncRuns.value = r
+  } catch {
+    // 忽略首次读取异常
+  }
+}
+
+watch(
+  () => app.busy,
+  (isBusy, wasBusy) => {
+    if (wasBusy && !isBusy) void loadSyncGovernance()
+  },
+)
+
+function fillSelectedToSchedule() {
+  const names = chosen.value
+    .map((id) => contacts.value.find((c) => c.id === id)?.name ?? id)
+    .filter(Boolean)
+  if (!names.length) {
+    app.toast('请先在上方勾选至少一个会话')
+    return
+  }
+  schedConvText.value = names.join('\n')
+  if (!schedName.value.trim()) {
+    schedName.value = `定时同步（${names.length} 个会话）`
+  }
+}
+
+async function createSchedule() {
+  schedError.value = ''
+  const convNames = schedConvText.value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (!schedName.value.trim()) {
+    schedError.value = '请填写计划名称'
+    return
+  }
+  if (!convNames.length) {
+    schedError.value = '请至少填写 1 个会话名称（每行一个，或点「填入已勾选会话」）'
+    return
+  }
+  schedBusy.value = true
+  try {
+    await bridge.saveSyncSchedule({
+      name: schedName.value.trim(),
+      convNames,
+      frequency: schedFrequency.value,
+      hour: schedHour.value,
+      weekday: schedFrequency.value === 'weekly' ? schedWeekday.value : null,
+      enabled: true,
+      autoBuild: schedAutoBuild.value,
+    })
+    schedName.value = ''
+    schedConvText.value = ''
+    await loadSyncGovernance()
+    app.toast('定时增量同步计划已创建')
+  } catch (e) {
+    schedError.value = failure(e)
+  } finally {
+    schedBusy.value = false
+  }
+}
+
+async function toggleSchedule(item: SyncSchedule) {
+  try {
+    await bridge.toggleSyncSchedule(item.id, !item.enabled)
+    await loadSyncGovernance()
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+async function removeSchedule(id: string) {
+  try {
+    await bridge.deleteSyncSchedule(id)
+    await loadSyncGovernance()
+    app.toast('已删除定时同步计划')
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+function fmtUnix(ts?: number | null): string {
+  if (!ts) return '尚未执行'
+  return new Date(ts * 1000).toLocaleString('zh-CN')
+}
 const matches = computed(() =>
   contacts.value.filter((c) => c.name.toLowerCase().includes(query.value.toLowerCase())),
 )
@@ -38,6 +160,7 @@ function resetLogin() {
 let unlisten: (() => void) | undefined
 let closed = false
 onMounted(async () => {
+  void loadSyncGovernance()
   try {
     unlisten = await onFileDrop(add)
     if (closed) unlisten()
@@ -218,5 +341,174 @@ function selectFiles(event: Event) {
         </button>
       </div>
     </section>
+
+    <!-- Phase 8.2：定时增量同步计划 -->
+    <section class="panel stack">
+      <div class="between wrap">
+        <div>
+          <h2 class="row"><Clock />定时增量同步计划</h2>
+          <small>桌面端在未锁定且无活跃任务时按计划自动增量采集，支持开启自动建库。</small>
+        </div>
+        <button v-if="chosen.length" class="quiet" type="button" @click="fillSelectedToSchedule">
+          填入上方已勾选会话（{{ chosen.length }}）
+        </button>
+      </div>
+
+      <div class="two">
+        <label>
+          计划名称
+          <input v-model.trim="schedName" placeholder="例如：每晚同步常联系好友" :disabled="schedBusy" />
+        </label>
+        <div class="row wrap">
+          <label>
+            频率
+            <select v-model="schedFrequency" :disabled="schedBusy">
+              <option value="daily">每天</option>
+              <option value="weekly">每周</option>
+            </select>
+          </label>
+          <label v-if="schedFrequency === 'weekly'">
+            星期
+            <select v-model.number="schedWeekday" :disabled="schedBusy">
+              <option v-for="(label, idx) in weekdayLabels" :key="label" :value="idx + 1">
+                {{ label }}
+              </option>
+            </select>
+          </label>
+          <label>
+            整点（0–23）
+            <input type="number" min="0" max="23" v-model.number="schedHour" :disabled="schedBusy" />
+          </label>
+        </div>
+      </div>
+
+      <label>
+        要同步的会话名称（每行一个）
+        <textarea
+          v-model="schedConvText"
+          rows="2"
+          placeholder="每行输入一个联系人或会话昵称"
+          :disabled="schedBusy"
+        />
+      </label>
+
+      <div class="between wrap">
+        <label class="row">
+          <input type="checkbox" v-model="schedAutoBuild" :disabled="schedBusy" />
+          <span>增量采集完成后自动更新知识库索引</span>
+        </label>
+        <button class="primary" type="button" :disabled="schedBusy" @click="createSchedule">
+          <Plus />{{ schedBusy ? '保存中…' : '新建定时计划' }}
+        </button>
+      </div>
+      <p v-if="schedError" class="error" role="alert">{{ schedError }}</p>
+
+      <div v-if="schedules.length" class="stack">
+        <div v-for="item in schedules" :key="item.id" class="sched-row between wrap">
+          <div>
+            <strong>{{ item.name }}</strong>
+            <small>
+              · {{ item.frequency === 'weekly' ? `每${weekdayLabels[(item.weekday ?? 1) - 1]}` : '每天' }}
+              {{ String(item.hour).padStart(2, '0') }}:00 · {{ item.convNames.join('、') }}
+            </small>
+            <div>
+              <small>下次执行：{{ fmtUnix(item.nextRunAt) }} · 上次执行：{{ fmtUnix(item.lastRunAt) }}</small>
+            </div>
+          </div>
+          <div class="row wrap">
+            <label class="row">
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="item.enabled"
+                @change="toggleSchedule(item)"
+              />
+              <small>{{ item.enabled ? '已启用' : '已暂停' }}</small>
+            </label>
+            <button class="icon" title="删除计划" @click="removeSchedule(item.id)">
+              <Trash2 />
+            </button>
+          </div>
+        </div>
+      </div>
+      <small v-else class="muted">尚未创建定时增量同步计划。</small>
+    </section>
+
+    <!-- Phase 8.2：同步记录与失败单条重试 -->
+    <section class="panel stack">
+      <div class="between wrap">
+        <div>
+          <h2 class="row"><RotateCcw />同步记录与失败单条重试</h2>
+          <small>逐会话记录每次同步结果；部分失败时仅重试失败项，绝不重复拉取已成功会话。</small>
+        </div>
+        <button class="quiet" type="button" @click="loadSyncGovernance">
+          <RefreshCw />刷新记录
+        </button>
+      </div>
+
+      <div v-if="syncRuns.length" class="stack">
+        <div v-for="run in syncRuns" :key="run.id" class="run-card stack">
+          <div class="between wrap">
+            <div class="row wrap">
+              <CheckCircle2 v-if="run.status === 'ok'" class="ok-icon" />
+              <AlertTriangle v-else class="warn-icon" />
+              <strong>{{ fmtUnix(run.startedAt) }}</strong>
+              <small>成功 {{ run.okConvs }}/{{ run.totalConvs }} · 失败 {{ run.failedConvs }}</small>
+            </div>
+            <button
+              v-if="run.failedConvs > 0"
+              class="primary"
+              type="button"
+              :disabled="app.busy"
+              @click="app.retryFailedSync(run.id)"
+            >
+              <RotateCcw />仅重试失败会话（{{ run.failedConvs }}）
+            </button>
+          </div>
+          <small v-if="run.summary">{{ run.summary }}</small>
+          <div v-if="run.attempts.length" class="attempt-list stack">
+            <div v-for="att in run.attempts" :key="att.id" class="between wrap attempt-row">
+              <div>
+                <span>{{ att.convName }}</span>
+                <small v-if="att.status === 'ok'"> · 成功，新增 {{ att.addedMessages }} 条</small>
+                <small v-else class="error"> · 失败：{{ att.errorMessage || '未知原因' }}</small>
+              </div>
+              <button
+                v-if="att.status !== 'ok'"
+                class="quiet"
+                type="button"
+                :disabled="app.busy"
+                @click="app.retrySingleSync(att.convName)"
+              >
+                <RotateCcw />单条重试
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <small v-else class="muted">暂无同步记录。</small>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.sched-row,
+.run-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.attempt-list {
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.attempt-row {
+  font-size: 0.9rem;
+}
+.ok-icon {
+  color: #16a34a;
+}
+.warn-icon {
+  color: #ca8a04;
+}
+</style>

@@ -1292,5 +1292,352 @@ const mock: AppBridge = {
     running.get(taskId)?.()
     running.delete(taskId)
   },
+  // Phase 8 & 自定义数据存放位置（演示桩实现）
+  async getDataLocation() {
+    return {
+      currentDir: demoDataLocation.currentDir,
+      defaultDir: 'data',
+      customDir: demoDataLocation.customDir,
+      envOverridden: false,
+    }
+  },
+  async changeDataLocation(targetDir, migrate) {
+    const prev = demoDataLocation.currentDir
+    demoDataLocation.currentDir = targetDir
+    demoDataLocation.customDir = targetDir
+    return {
+      currentDir: targetDir,
+      previousDir: prev,
+      migratedFiles: migrate ? 18 : 0,
+      migratedBytes: migrate ? 42_800_000 : 0,
+      requiresRestart: false,
+    }
+  },
+  async resetDataLocation(migrate) {
+    const prev = demoDataLocation.currentDir
+    demoDataLocation.currentDir = 'data'
+    demoDataLocation.customDir = null
+    return {
+      currentDir: 'data',
+      previousDir: prev,
+      migratedFiles: migrate ? 18 : 0,
+      migratedBytes: migrate ? 42_800_000 : 0,
+      requiresRestart: false,
+    }
+  },
+  async getAppLockStatus() {
+    return { ...demoLockState }
+  },
+  async setAppLockPassword(opts) {
+    if (demoLockState.configured && demoLockPassword && opts.currentPassword !== demoLockPassword) {
+      throw '当前应用锁密码不正确'
+    }
+    if ((opts.newPassword ?? '').length < 4) throw '应用锁密码长度至少需要 4 个字符'
+    demoLockPassword = opts.newPassword
+    demoLockState.configured = true
+    demoLockState.locked = false
+    if (opts.autoLockMinutes !== undefined) demoLockState.autoLockMinutes = opts.autoLockMinutes
+    if (opts.windowsHelloEnabled !== undefined) {
+      demoLockState.windowsHelloEnabled = opts.windowsHelloEnabled
+    }
+    return { ...demoLockState }
+  },
+  async updateAppLockSettings(autoLockMinutes, windowsHelloEnabled) {
+    demoLockState.autoLockMinutes = autoLockMinutes
+    demoLockState.windowsHelloEnabled = windowsHelloEnabled
+    return { ...demoLockState }
+  },
+  async disableAppLock(currentPassword) {
+    if (demoLockPassword && currentPassword !== demoLockPassword) throw '当前应用锁密码不正确'
+    demoLockPassword = ''
+    demoLockState.configured = false
+    demoLockState.locked = false
+    return { ...demoLockState }
+  },
+  async lockApp() {
+    if (!demoLockState.configured) throw '尚未设置应用锁密码'
+    demoLockState.locked = true
+    return { ...demoLockState }
+  },
+  async unlockAppWithPassword(password) {
+    if (demoLockPassword && password !== demoLockPassword) throw '应用锁密码不正确，请重新输入'
+    demoLockState.locked = false
+    return { ...demoLockState }
+  },
+  async unlockAppWithWindowsHello() {
+    demoLockState.locked = false
+    return { ...demoLockState }
+  },
+  async forgotAppLockReset(confirmed) {
+    if (!confirmed) throw '请先确认重置提示'
+    demoLockPassword = ''
+    demoLockState.configured = false
+    demoLockState.locked = false
+    return { clearedSecrets: true, clearedCollector: true, preservedDatabase: true }
+  },
+  async getGovernanceSettings() {
+    return structuredClone(demoGovernance)
+  },
+  async saveGovernanceSettings(settings) {
+    demoGovernance = structuredClone(settings)
+    return structuredClone(demoGovernance)
+  },
+  async applyWindowCloseAction() {},
+  async getStorageUsage() {
+    return {
+      dataDir: demoDataLocation.currentDir,
+      totalBytes: 186_400_000 + demoReclaimableBytes,
+      reclaimableBytes: demoReclaimableBytes,
+      categories: [
+        {
+          id: 'db',
+          label: '主数据库与向量索引',
+          description: 'app.db（聊天记录、心象、承诺与向量索引，受保护不可自动清理）',
+          path: `${demoDataLocation.currentDir}/app.db`,
+          bytes: 48_200_000,
+          fileCount: 1,
+          reclaimable: false,
+        },
+        {
+          id: 'media',
+          label: '本地照片与表情包',
+          description: 'SHA-256 去重缓存的图片与贴纸（受保护不可自动清理）',
+          path: `${demoDataLocation.currentDir}/media`,
+          bytes: 16_500_000,
+          fileCount: 142,
+          reclaimable: false,
+        },
+        {
+          id: 'models',
+          label: '本地 Candle 向量模型',
+          description: '本地语义检索模型权重文件',
+          path: `${demoDataLocation.currentDir}/models`,
+          bytes: 95_400_000,
+          fileCount: 3,
+          reclaimable: false,
+        },
+        {
+          id: 'collector',
+          label: '采集配置与中转缓存',
+          description: '浏览器登录态与采集导出中转文件',
+          path: `${demoDataLocation.currentDir}/collector`,
+          bytes: 18_300_000,
+          fileCount: 24,
+          reclaimable: true,
+        },
+        {
+          id: 'reports',
+          label: '拾光导出与离线报告',
+          description: '已导出的年度海报、分享图与离线 HTML 报告',
+          path: `${demoDataLocation.currentDir}/reports`,
+          bytes: 8_000_000,
+          fileCount: 6,
+          reclaimable: false,
+        },
+        {
+          id: 'logs',
+          label: '运行日志与临时文件',
+          description: '诊断日志、更新包缓存与原子写临时文件（可安全一键清理）',
+          path: `${demoDataLocation.currentDir}/logs`,
+          bytes: demoReclaimableBytes,
+          fileCount: demoReclaimableBytes > 0 ? 5 : 0,
+          reclaimable: true,
+        },
+      ],
+    }
+  },
+  async clearReclaimableCache() {
+    const freed = demoReclaimableBytes
+    demoReclaimableBytes = 0
+    return {
+      removedFiles: freed > 0 ? 5 : 0,
+      freedBytes: freed,
+      remainingReclaimableBytes: 0,
+    }
+  },
+  async runDiagnostics() {
+    return {
+      checkedAt: Math.floor(Date.now() / 1000),
+      overall: 'ok',
+      items: [
+        {
+          id: 'storage_db',
+          title: '数据目录读写与数据库完整性',
+          status: 'ok',
+          summary: '数据目录可写，app.db 完整性检查通过',
+          detail: `当前目录：${demoDataLocation.currentDir}`,
+          fixHint: '',
+        },
+        {
+          id: 'local_model',
+          title: '本地 Candle 向量模型与精度',
+          status: 'ok',
+          summary: 'BAAI/bge-small-zh-v1.5（配置精度：FP32，FP32 权重就绪）',
+          detail: '演示环境模拟就绪',
+          fixHint: '',
+        },
+        {
+          id: 'collector_sidecar',
+          title: '采集 Sidecar Python 与运行库',
+          status: 'ok',
+          summary: '独立采集 Python 运行时与核心 DLL 校验通过',
+          detail: '演示环境模拟就绪',
+          fixHint: '',
+        },
+        {
+          id: 'network_llm',
+          title: '网络代理与对话模型连通性',
+          status: 'ok',
+          summary: '对话模型连接正常（演示模式）',
+          detail: `代理策略：${demoGovernance.network.mode}`,
+          fixHint: '',
+        },
+        {
+          id: 'global_shortcut',
+          title: '随手帮回全局快捷键',
+          status: 'ok',
+          summary: '已成功注册全局快捷键：Ctrl+Alt+R',
+          detail: '演示模式模拟就绪',
+          fixHint: '',
+        },
+      ],
+    }
+  },
+  async downloadUpdateInstaller(asset, expectedSha256, onProgress) {
+    for (const pct of [20, 55, 85, 100]) {
+      onProgress({
+        downloadedBytes: Math.round((asset.size * pct) / 100),
+        totalBytes: asset.size,
+        percent: pct,
+        sourceLabel: 'GitHub 官方直连（演示）',
+        status: pct === 100 ? '下载完成，SHA-256 校验通过' : '正在下载…',
+      })
+      await wait(140)
+    }
+    return {
+      filePath: `data/updates/${asset.name}`,
+      fileName: asset.name,
+      bytes: asset.size,
+      sha256: expectedSha256 || 'demo'.repeat(16),
+      verified: true,
+      sourceLabel: 'GitHub 官方直连（演示）',
+    }
+  },
+  async launchUpdateInstaller() {},
+  async listSyncSchedules() {
+    return structuredClone(demoSchedules)
+  },
+  async saveSyncSchedule(input) {
+    const now = Math.floor(Date.now() / 1000)
+    const id = input.id || `sched-${crypto.randomUUID().slice(0, 8)}`
+    const rec = {
+      id,
+      name: input.name,
+      convNames: [...input.convNames],
+      frequency: input.frequency,
+      hour: input.hour,
+      weekday: input.frequency === 'weekly' ? (input.weekday ?? 1) : null,
+      enabled: input.enabled,
+      autoBuild: input.autoBuild,
+      lastRunAt: null,
+      nextRunAt: now + 3600 * 6,
+      updatedAt: now,
+    }
+    const idx = demoSchedules.findIndex((s) => s.id === id)
+    if (idx >= 0) demoSchedules[idx] = rec
+    else demoSchedules.unshift(rec)
+    return structuredClone(rec)
+  },
+  async toggleSyncSchedule(id, enabled) {
+    const found = demoSchedules.find((s) => s.id === id)
+    if (!found) return false
+    found.enabled = enabled
+    return true
+  },
+  async deleteSyncSchedule(id) {
+    const idx = demoSchedules.findIndex((s) => s.id === id)
+    if (idx < 0) return false
+    demoSchedules.splice(idx, 1)
+    return true
+  },
+  async listSyncRuns() {
+    return structuredClone(demoSyncRuns)
+  },
+  async retrySyncRunFailed(runId, onProgress) {
+    const run = demoSyncRuns.find((r) => r.id === runId)
+    const failed = run?.attempts.filter((a) => a.status !== 'ok').map((a) => a.convName) ?? []
+    if (!failed.length) throw '该次同步记录没有失败的会话需要重试'
+    return mock.startTask({ kind: 'sync', ids: failed, incremental: true }, onProgress)
+  },
+  async retrySyncConversation(convName, onProgress) {
+    return mock.startTask({ kind: 'sync', ids: [convName], incremental: true }, onProgress)
+  },
 }
+
+const demoDataLocation: { currentDir: string; customDir: string | null } = {
+  currentDir: 'data',
+  customDir: null,
+}
+let demoLockPassword = ''
+const demoLockState = {
+  configured: false,
+  locked: false,
+  autoLockMinutes: 0,
+  windowsHelloEnabled: false,
+  windowsHelloSupported: true,
+}
+let demoGovernance: import('./types').GovernanceSettings = {
+  desktop: { closeAction: 'ask', launchOnStartup: false },
+  network: { mode: 'system', proxyUrl: '' },
+  updater: { mirrors: [], verifySha256: true },
+}
+let demoReclaimableBytes = 6_450_000
+const demoSchedules: import('./types').SyncSchedule[] = [
+  {
+    id: 'sched-demo-1',
+    name: '每晚同步常联系好友',
+    convNames: ['林小夏', '陈默'],
+    frequency: 'daily',
+    hour: 22,
+    weekday: null,
+    enabled: true,
+    autoBuild: true,
+    lastRunAt: Math.floor(Date.now() / 1000) - 86400,
+    nextRunAt: Math.floor(Date.now() / 1000) + 18000,
+    updatedAt: Math.floor(Date.now() / 1000) - 86400,
+  },
+]
+const demoSyncRuns: import('./types').SyncRunRecord[] = [
+  {
+    id: 'run-demo-1',
+    scheduleId: 'sched-demo-1',
+    startedAt: Math.floor(Date.now() / 1000) - 7200,
+    finishedAt: Math.floor(Date.now() / 1000) - 7120,
+    status: 'partial',
+    totalConvs: 2,
+    okConvs: 1,
+    failedConvs: 1,
+    summary: '部分完成：1 个成功（新增 16 条），1 个失败（可在同步记录中仅重试失败会话）',
+    attempts: [
+      {
+        id: 'att-demo-1',
+        runId: 'run-demo-1',
+        convName: '林小夏',
+        status: 'ok',
+        addedMessages: 16,
+        errorMessage: '',
+        finishedAt: Math.floor(Date.now() / 1000) - 7160,
+      },
+      {
+        id: 'att-demo-2',
+        runId: 'run-demo-1',
+        convName: '陈默',
+        status: 'failed',
+        addedMessages: 0,
+        errorMessage: '抖音页面加载超时：网络可能比较慢，请稍后再试',
+        finishedAt: Math.floor(Date.now() / 1000) - 7120,
+      },
+    ],
+  },
+]
 export default mock

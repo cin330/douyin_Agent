@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QuickSettings from "../components/QuickSettings.vue"
+import SystemGovernancePanel from "../components/SystemGovernancePanel.vue"
 import { ref, computed, watch } from 'vue'
 import {
   Cpu,
@@ -11,6 +12,7 @@ import {
   Download,
   ExternalLink,
   Sparkles,
+  Play,
 } from '@lucide/vue'
 import {
   bridge,
@@ -18,6 +20,8 @@ import {
   normalizeBaseUrl,
   type AppConfig,
   type UpdateCheckResult,
+  type UpdateDownloadProgress,
+  type UpdateDownloadResult,
 } from '../api/bridge'
 import { useApp, failure } from '../stores/app'
 import { APP_VERSION, RELEASES_PAGE_URL, formatBytesMb } from '../changelog'
@@ -170,17 +174,58 @@ function toggleStoredKey() {
 const checkingUpdate = ref(false)
 const updateInfo = ref<UpdateCheckResult | null>(null)
 const updateError = ref('')
+const downloadingUpdate = ref(false)
+const downloadProgress = ref<UpdateDownloadProgress | null>(null)
+const downloadedUpdate = ref<UpdateDownloadResult | null>(null)
 
 async function checkUpdate() {
   if (checkingUpdate.value) return
   checkingUpdate.value = true
   updateError.value = ''
+  downloadedUpdate.value = null
+  downloadProgress.value = null
   try {
     updateInfo.value = await bridge.checkUpdate()
   } catch (e) {
     updateError.value = failure(e)
   } finally {
     checkingUpdate.value = false
+  }
+}
+
+async function downloadInApp() {
+  const asset = updateInfo.value?.installerAsset
+  if (!asset || downloadingUpdate.value) return
+  downloadingUpdate.value = true
+  updateError.value = ''
+  downloadedUpdate.value = null
+  try {
+    downloadedUpdate.value = await bridge.downloadUpdateInstaller(
+      asset,
+      updateInfo.value?.expectedSha256,
+      (p) => {
+        downloadProgress.value = p
+      },
+    )
+    app.toast(
+      downloadedUpdate.value.verified
+        ? '安装包下载完成，SHA-256 校验通过'
+        : '安装包下载完成',
+    )
+  } catch (e) {
+    updateError.value = failure(e)
+  } finally {
+    downloadingUpdate.value = false
+  }
+}
+
+async function launchDownloaded() {
+  if (!downloadedUpdate.value) return
+  try {
+    await bridge.launchUpdateInstaller(downloadedUpdate.value.filePath)
+    app.toast('已启动安装程序，请按向导完成更新')
+  } catch (e) {
+    updateError.value = failure(e)
   }
 }
 
@@ -318,6 +363,7 @@ function formatPublishedDate(iso?: string | null): string {
       </section>
     </fieldset>
     <QuickSettings />
+    <SystemGovernancePanel />
     <section class="panel stack update-card">
       <div class="between wrap">
         <div>
@@ -358,12 +404,21 @@ function formatPublishedDate(iso?: string | null): string {
               v-if="updateInfo.hasUpdate && updateInfo.installerAsset"
               type="button"
               class="primary"
-              @click="openRelease(updateInfo.installerAsset.downloadUrl)"
+              :disabled="downloadingUpdate"
+              @click="downloadInApp"
             >
-              <Download />下载安装包
+              <Download />{{ downloadingUpdate ? '下载校验中…' : '应用内下载安装包' }}
               <small v-if="updateInfo.installerAsset.size">
                 ({{ formatBytesMb(updateInfo.installerAsset.size) }})
               </small>
+            </button>
+            <button
+              v-if="downloadedUpdate"
+              type="button"
+              class="primary"
+              @click="launchDownloaded"
+            >
+              <Play />立即安装
             </button>
             <button
               type="button"
@@ -374,12 +429,26 @@ function formatPublishedDate(iso?: string | null): string {
             </button>
           </div>
         </div>
+        <small v-if="updateInfo.expectedSha256">
+          SHA-256 校验值已就绪（{{ updateInfo.expectedSha256.slice(0, 16) }}…），下载完成后将自动核验完整性。
+        </small>
+        <div v-if="downloadProgress" class="stack">
+          <small>
+            {{ downloadProgress.status }} · {{ downloadProgress.sourceLabel }} ·
+            {{ Math.round(downloadProgress.percent) }}%
+          </small>
+          <progress max="100" :value="Math.round(downloadProgress.percent)" />
+        </div>
+        <small v-if="downloadedUpdate">
+          已保存至：{{ downloadedUpdate.filePath }}
+          {{ downloadedUpdate.verified ? '（SHA-256 校验通过）' : '' }}
+        </small>
         <p v-if="updateInfo.releaseNotes" class="pre-line update-notes">
           {{ updateInfo.releaseNotes }}
         </p>
       </div>
 
-      <div v-else-if="updateError" class="between wrap" role="status">
+      <div v-if="updateError" class="between wrap" role="status">
         <span class="error">{{ updateError }}</span>
         <button type="button" class="quiet" @click="openRelease(RELEASES_PAGE_URL)">
           <ExternalLink />手动打开 Releases

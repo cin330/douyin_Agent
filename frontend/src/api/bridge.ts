@@ -8,6 +8,7 @@ import type {
   StatsFilterOptions,
   StreamEvent,
   TaskProgressEvent,
+  UpdateDownloadProgress,
 } from './types'
 
 export type * from './types'
@@ -174,6 +175,58 @@ const desktop: AppBridge = {
     return invoke('start_task', { req, onProgress: channel })
   },
   cancelTask: (taskId) => invoke('cancel_task', { taskId }),
+  // Phase 8 & 自定义数据存放位置
+  getDataLocation: () => invoke('get_data_location'),
+  changeDataLocation: (targetDir, migrate) =>
+    invoke('change_data_location', { targetDir, migrate }),
+  resetDataLocation: (migrate) => invoke('reset_data_location', { migrate }),
+  getAppLockStatus: () => invoke('get_app_lock_status'),
+  setAppLockPassword: (opts) =>
+    invoke('set_app_lock_password', {
+      currentPassword: opts.currentPassword ?? null,
+      newPassword: opts.newPassword,
+      autoLockMinutes: opts.autoLockMinutes ?? null,
+      windowsHelloEnabled: opts.windowsHelloEnabled ?? null,
+    }),
+  updateAppLockSettings: (autoLockMinutes, windowsHelloEnabled) =>
+    invoke('update_app_lock_settings', { autoLockMinutes, windowsHelloEnabled }),
+  disableAppLock: (currentPassword) => invoke('disable_app_lock', { currentPassword }),
+  lockApp: () => invoke('lock_app'),
+  unlockAppWithPassword: (password) => invoke('unlock_app_with_password', { password }),
+  unlockAppWithWindowsHello: () => invoke('unlock_app_with_windows_hello'),
+  forgotAppLockReset: (confirmed) => invoke('forgot_app_lock_reset', { confirmed }),
+  getGovernanceSettings: () => invoke('get_governance_settings'),
+  saveGovernanceSettings: (settings) => invoke('save_governance_settings', { settings }),
+  applyWindowCloseAction: (action, remember) =>
+    invoke('apply_window_close_action', { action, remember }),
+  getStorageUsage: () => invoke('get_storage_usage'),
+  clearReclaimableCache: () => invoke('clear_reclaimable_cache'),
+  runDiagnostics: () => invoke('run_diagnostics'),
+  downloadUpdateInstaller(asset, expectedSha256, onProgress) {
+    const channel = new Channel<UpdateDownloadProgress>()
+    channel.onmessage = onProgress
+    return invoke('download_update_installer', {
+      asset,
+      expectedSha256: expectedSha256 ?? null,
+      onProgress: channel,
+    })
+  },
+  launchUpdateInstaller: (filePath) => invoke('launch_update_installer', { filePath }),
+  listSyncSchedules: () => invoke('list_sync_schedules'),
+  saveSyncSchedule: (input) => invoke('save_sync_schedule', { input }),
+  toggleSyncSchedule: (id, enabled) => invoke('toggle_sync_schedule', { id, enabled }),
+  deleteSyncSchedule: (id) => invoke('delete_sync_schedule', { id }),
+  listSyncRuns: (limit = 20) => invoke('list_sync_runs', { limit }),
+  retrySyncRunFailed(runId, onProgress) {
+    const channel = new Channel<TaskProgressEvent>()
+    channel.onmessage = onProgress
+    return invoke('retry_sync_run_failed', { runId, onProgress: channel })
+  },
+  retrySyncConversation(convName, onProgress) {
+    const channel = new Channel<TaskProgressEvent>()
+    channel.onmessage = onProgress
+    return invoke('retry_sync_conversation', { convName, onProgress: channel })
+  },
 }
 
 export async function onFileDrop(receive: (paths: string[]) => void) {
@@ -190,5 +243,19 @@ export async function onDailyMemoryOpen(receive: (payload: DailyNotificationPayl
   return listen<DailyNotificationPayload>('open-daily-memory', (event) => {
     if (event.payload) receive(event.payload)
   })
+}
+
+export async function onAppLocked(receive: (locked: boolean) => void) {
+  if (demo) return () => {}
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<boolean>('app-locked', (event) => {
+    receive(Boolean(event.payload))
+  })
+}
+
+export async function onAppCloseRequested(receive: () => void) {
+  if (demo) return () => {}
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen('app-close-requested', () => receive())
 }
 export const bridge: AppBridge = demo ? (await import('./demo')).default : desktop

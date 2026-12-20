@@ -1270,7 +1270,10 @@ where
     let router = router.unwrap_or_else(|| Arc::new(LlmRouter::from_config(cfg, Some(paths))));
     let reranker: Option<Arc<dyn Reranker>> = reranker.or_else(|| {
         if cfg.reranker_ready() {
-            Some(Arc::new(ApiReranker::new(cfg.reranker.clone())))
+            Some(Arc::new(ApiReranker::new_with_network(
+                cfg.reranker.clone(),
+                &cfg.network,
+            )))
         } else {
             None
         }

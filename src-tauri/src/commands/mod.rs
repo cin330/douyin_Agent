@@ -4,6 +4,7 @@ pub mod chat;
 pub mod memory;
 pub mod setup;
 pub mod sync;
+pub mod system;
 
 use serde::{Deserialize, Serialize};
 

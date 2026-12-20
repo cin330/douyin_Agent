@@ -17,14 +17,16 @@ import {
   Trash2,
   ChevronDown,
   SquarePen,
+  Lock,
 } from '@lucide/vue'
-import { demo } from './api/bridge'
+import { bridge, demo, onAppCloseRequested, onAppLocked, type AppLockStatus } from './api/bridge'
 import { fmt, useApp } from './stores/app'
 import { useChat } from './stores/chat'
 import Overlay from './components/Overlay.vue'
 import TaskBanner from './components/TaskBanner.vue'
 import ViewSwitch from './components/ViewSwitch.vue'
 import ChangelogModal from './components/ChangelogModal.vue'
+import AppLockScreen from './components/AppLockScreen.vue'
 import { shouldShowChangelog } from './changelog'
 const app = useApp(),
   chat = useChat(),
@@ -39,7 +41,30 @@ const nav = [
 const compact = ref(false),
   open = ref(false),
   recent = ref(true),
-  deleting = ref('')
+  deleting = ref(''),
+  closePromptOpen = ref(false),
+  rememberCloseChoice = ref(false)
+let unlistenLock: (() => void) | undefined
+let unlistenClose: (() => void) | undefined
+let idleTimer: number | undefined
+
+function resetIdleTimer() {
+  if (idleTimer) window.clearTimeout(idleTimer)
+  const mins = app.lockStatus.autoLockMinutes
+  if (!app.lockStatus.configured || app.lockStatus.locked || !mins || mins <= 0) return
+  idleTimer = window.setTimeout(() => {
+    if (app.lockStatus.configured && !app.lockStatus.locked) {
+      void app.lockNow()
+    }
+  }, mins * 60 * 1000)
+}
+
+watch(
+  () => [app.lockStatus.configured, app.lockStatus.locked, app.lockStatus.autoLockMinutes],
+  () => resetIdleTimer(),
+  { immediate: true },
+)
+
 function newChat() {
   chat.cancel()
   chat.current = ''
@@ -47,8 +72,15 @@ function newChat() {
   open.value = false
 }
 function shortcut(e: KeyboardEvent) {
+  resetIdleTimer()
+  if (app.lockStatus.locked) return
   if (e.key === 'Escape') open.value = false
   if (document.querySelector('dialog[open]')) return
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l' && app.lockStatus.configured) {
+    e.preventDefault()
+    void app.lockNow()
+    return
+  }
   if (e.ctrlKey && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     newChat()
@@ -65,14 +97,46 @@ watch(
     app.notice = ''
   },
 )
-onMounted(() => {
-  void app.refresh()
-  // 桌面端读取历史可能触发旧会话迁移。概览页启动时只读取统计。
-  if (demo) void chat.init()
+onMounted(async () => {
+  const st = await app.refreshLockStatus()
+  if (!st.locked) {
+    void app.refresh()
+    // 桌面端读取历史可能触发旧会话迁移。概览页启动时只读取统计。
+    if (demo) void chat.init()
+  }
   if (shouldShowChangelog()) app.openChangelog()
+  try {
+    unlistenLock = await onAppLocked((locked) => {
+      app.lockStatus = { ...app.lockStatus, locked }
+    })
+    unlistenClose = await onAppCloseRequested(() => {
+      closePromptOpen.value = true
+    })
+  } catch {
+    // 非完整 Tauri 事件环境（如单元测试）中安全降级
+  }
   window.addEventListener('keydown', shortcut)
+  window.addEventListener('pointerdown', resetIdleTimer)
 })
-onUnmounted(() => window.removeEventListener('keydown', shortcut))
+onUnmounted(() => {
+  window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('pointerdown', resetIdleTimer)
+  if (idleTimer) window.clearTimeout(idleTimer)
+  unlistenLock?.()
+  unlistenClose?.()
+})
+function onUnlocked(next: AppLockStatus) {
+  app.lockStatus = next
+  void app.refresh()
+}
+async function chooseCloseAction(action: 'tray' | 'exit') {
+  closePromptOpen.value = false
+  try {
+    await bridge.applyWindowCloseAction(action, rememberCloseChoice.value)
+  } catch {
+    // 忽略窗口关闭失败
+  }
+}
 async function remove() {
   const id = deleting.value
   await chat.remove(id)
@@ -131,6 +195,14 @@ async function remove() {
         </template>
       </div>
       <div class="side-end">
+        <button
+          v-if="app.lockStatus.configured"
+          class="quiet"
+          title="立即锁定栖语 (Ctrl+Shift+L)"
+          @click="app.lockNow()"
+        >
+          <Lock /><span>立即锁定</span>
+        </button>
         <button class="icon mini-new" title="新建对话 (Ctrl+K)" @click="newChat"><SquarePen /></button>
         <RouterLink to="/sync" class="storage" title="QY Memory Engine · 本地存储与索引">
           <div class="row"><Database /><b>QY Memory Engine</b><i v-if="app.overview"></i></div>
@@ -177,7 +249,24 @@ async function remove() {
         ><button class="danger" @click="remove">确认删除</button>
       </div></Overlay
     >
-    <ChangelogModal v-if="app.changelogOpen" @close="app.dismissChangelog()" />
+    <Overlay v-if="closePromptOpen" title="关闭栖语主窗口" @close="closePromptOpen = false">
+      <p>请选择关闭窗口时的行为（最小化到托盘后可继续执行定时同步与每日记忆提醒）。</p>
+      <label class="row">
+        <input type="checkbox" v-model="rememberCloseChoice" />
+        <span>记住我的选择，以后不再询问</span>
+      </label>
+      <div class="actions">
+        <button @click="closePromptOpen = false">取消</button>
+        <button @click="chooseCloseAction('tray')">最小化到托盘</button>
+        <button class="danger" @click="chooseCloseAction('exit')">直接退出</button>
+      </div>
+    </Overlay>
+    <AppLockScreen
+      v-if="app.lockStatus.locked"
+      :status="app.lockStatus"
+      @unlocked="onUnlocked"
+    />
+    <ChangelogModal v-if="app.changelogOpen && !app.lockStatus.locked" @close="app.dismissChangelog()" />
     <div v-if="app.notice" role="status" class="toast">{{ app.notice }}</div>
   </div>
 </template>

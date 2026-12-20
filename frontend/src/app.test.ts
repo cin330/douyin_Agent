@@ -519,7 +519,7 @@ describe('页面交互与错误恢复', () => {
     const save = vi.spyOn(bridge, 'saveConfig').mockResolvedValue()
     const wrapper = mount(SetupView)
     await flushPromises()
-    const switches = wrapper.findAll('[role=switch]')
+    const switches = wrapper.findAll('fieldset [role=switch]')
     expect(switches).toHaveLength(3)
     await switches[2]!.setValue(true)
     await flushPromises()

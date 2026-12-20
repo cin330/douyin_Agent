@@ -29,12 +29,145 @@ export interface UpdateCheckResult {
   releaseUrl: string
   publishedAt?: string | null
   installerAsset?: ReleaseAsset | null
+  checksumAsset?: ReleaseAsset | null
+  expectedSha256?: string | null
   checkedAt: number
+}
+export interface UpdateDownloadProgress {
+  downloadedBytes: number
+  totalBytes?: number | null
+  percent: number
+  sourceLabel: string
+  status: string
+}
+export interface UpdateDownloadResult {
+  filePath: string
+  fileName: string
+  bytes: number
+  sha256: string
+  verified: boolean
+  sourceLabel: string
 }
 export interface StoryExportDir {
   customDir: string | null
   effectiveDir: string
   defaultDir: string
+}
+export interface DataLocationInfo {
+  currentDir: string
+  defaultDir: string
+  customDir: string | null
+  envOverridden: boolean
+}
+export interface DataLocationChangeResult {
+  currentDir: string
+  previousDir: string
+  migratedFiles: number
+  migratedBytes: number
+  requiresRestart: boolean
+}
+export interface AppLockStatus {
+  configured: boolean
+  locked: boolean
+  autoLockMinutes: number
+  windowsHelloEnabled: boolean
+  windowsHelloSupported: boolean
+}
+export interface ForgotPasswordResetResult {
+  clearedSecrets: boolean
+  clearedCollector: boolean
+  preservedDatabase: boolean
+}
+export interface GovernanceSettings {
+  desktop: {
+    closeAction: 'ask' | 'tray' | 'exit'
+    launchOnStartup: boolean
+  }
+  network: {
+    mode: 'system' | 'direct' | 'custom'
+    proxyUrl: string
+  }
+  updater: {
+    mirrors: string[]
+    verifySha256: boolean
+  }
+}
+export interface StorageCategoryUsage {
+  id: string
+  label: string
+  description: string
+  path: string
+  bytes: number
+  fileCount: number
+  reclaimable: boolean
+}
+export interface StorageUsageReport {
+  dataDir: string
+  totalBytes: number
+  reclaimableBytes: number
+  categories: StorageCategoryUsage[]
+}
+export interface CacheCleanupResult {
+  removedFiles: number
+  freedBytes: number
+  remainingReclaimableBytes: number
+}
+export interface DiagnosticItem {
+  id: string
+  title: string
+  status: 'ok' | 'warn' | 'error'
+  summary: string
+  detail: string
+  fixHint: string
+}
+export interface DiagnosticsReport {
+  checkedAt: number
+  overall: 'ok' | 'warn' | 'error'
+  items: DiagnosticItem[]
+}
+export interface SyncSchedule {
+  id: string
+  name: string
+  convNames: string[]
+  frequency: 'daily' | 'weekly'
+  hour: number
+  weekday: number | null
+  enabled: boolean
+  autoBuild: boolean
+  lastRunAt: number | null
+  nextRunAt: number
+  updatedAt: number
+}
+export interface SyncScheduleInput {
+  id?: string | null
+  name: string
+  convNames: string[]
+  frequency: 'daily' | 'weekly'
+  hour: number
+  weekday?: number | null
+  enabled: boolean
+  autoBuild: boolean
+}
+export interface SyncAttemptRecord {
+  id: string
+  runId: string
+  convName: string
+  status: 'ok' | 'failed' | 'cancelled'
+  addedMessages: number
+  errorMessage: string
+  finishedAt: number
+}
+export interface SyncRunRecord {
+  id: string
+  scheduleId: string | null
+  startedAt: number
+  finishedAt: number | null
+  status: 'running' | 'ok' | 'partial' | 'failed' | 'cancelled'
+  totalConvs: number
+  okConvs: number
+  failedConvs: number
+  summary: string
+  attempts: SyncAttemptRecord[]
 }
 export interface AppConfig {
   llm: LlmConfig
@@ -571,4 +704,43 @@ export interface AppBridge {
   chooseFiles(): Promise<string[]>
   startTask(req: TaskStartRequest, onProgress: (ev: TaskProgressEvent) => void): Promise<string>
   cancelTask(taskId: string): Promise<void>
+  // Phase 8 & 自定义数据存放位置
+  getDataLocation(): Promise<DataLocationInfo>
+  changeDataLocation(targetDir: string, migrate: boolean): Promise<DataLocationChangeResult>
+  resetDataLocation(migrate: boolean): Promise<DataLocationChangeResult>
+  getAppLockStatus(): Promise<AppLockStatus>
+  setAppLockPassword(opts: {
+    currentPassword?: string | null
+    newPassword: string
+    autoLockMinutes?: number
+    windowsHelloEnabled?: boolean
+  }): Promise<AppLockStatus>
+  updateAppLockSettings(autoLockMinutes: number, windowsHelloEnabled: boolean): Promise<AppLockStatus>
+  disableAppLock(currentPassword: string): Promise<AppLockStatus>
+  lockApp(): Promise<AppLockStatus>
+  unlockAppWithPassword(password: string): Promise<AppLockStatus>
+  unlockAppWithWindowsHello(): Promise<AppLockStatus>
+  forgotAppLockReset(confirmed: boolean): Promise<ForgotPasswordResetResult>
+  getGovernanceSettings(): Promise<GovernanceSettings>
+  saveGovernanceSettings(settings: GovernanceSettings): Promise<GovernanceSettings>
+  applyWindowCloseAction(action: 'tray' | 'exit', remember: boolean): Promise<void>
+  getStorageUsage(): Promise<StorageUsageReport>
+  clearReclaimableCache(): Promise<CacheCleanupResult>
+  runDiagnostics(): Promise<DiagnosticsReport>
+  downloadUpdateInstaller(
+    asset: ReleaseAsset,
+    expectedSha256: string | null | undefined,
+    onProgress: (ev: UpdateDownloadProgress) => void,
+  ): Promise<UpdateDownloadResult>
+  launchUpdateInstaller(filePath: string): Promise<void>
+  listSyncSchedules(): Promise<SyncSchedule[]>
+  saveSyncSchedule(input: SyncScheduleInput): Promise<SyncSchedule>
+  toggleSyncSchedule(id: string, enabled: boolean): Promise<boolean>
+  deleteSyncSchedule(id: string): Promise<boolean>
+  listSyncRuns(limit?: number): Promise<SyncRunRecord[]>
+  retrySyncRunFailed(runId: string, onProgress: (ev: TaskProgressEvent) => void): Promise<string>
+  retrySyncConversation(
+    convName: string,
+    onProgress: (ev: TaskProgressEvent) => void,
+  ): Promise<string>
 }
