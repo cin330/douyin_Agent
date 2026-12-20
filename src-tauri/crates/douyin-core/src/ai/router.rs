@@ -49,6 +49,7 @@ pub enum LlmTask {
     DeepAnalysis,
     StyleReply,
     ReportNarrative,
+    HistoryCompaction,
 }
 
 impl LlmTask {
@@ -64,6 +65,7 @@ impl LlmTask {
             LlmTask::DeepAnalysis => "deep_analysis",
             LlmTask::StyleReply => "style_reply",
             LlmTask::ReportNarrative => "report_narrative",
+            LlmTask::HistoryCompaction => "history_compaction",
         }
     }
 
@@ -75,6 +77,7 @@ impl LlmTask {
                 | LlmTask::ProfileContactSummary
                 | LlmTask::CommitmentExtract
                 | LlmTask::FactExtract
+                | LlmTask::HistoryCompaction
         )
     }
 
@@ -89,6 +92,7 @@ impl LlmTask {
             | LlmTask::ProfileContactSummary
             | LlmTask::CommitmentExtract
             | LlmTask::FactExtract
+            | LlmTask::HistoryCompaction
             | LlmTask::StyleReply => Some(false),
             LlmTask::DeepAnalysis => {
                 if ai_mode.eq_ignore_ascii_case("local_privacy") {

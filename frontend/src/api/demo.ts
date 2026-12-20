@@ -339,6 +339,7 @@ function scopeTitle(opts?: ProfileScopeOptions): string {
 }
 
 let builtAt = Date.parse('2026-12-15T19:32:00') / 1000
+let demoStoryExportDir: string | null = null
 let demoMemoryItems: MemoryItem[] = [
   {
     id: 'mi-demo-1',
@@ -1131,6 +1132,25 @@ const mock: AppBridge = {
     a.download = `拾光-${year}-演示.html`
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 3000)
+    return `拾光-${year}-演示.html`
+  },
+  async getStoryExportDir() {
+    return {
+      customDir: demoStoryExportDir,
+      effectiveDir: demoStoryExportDir ?? '浏览器默认下载目录',
+      defaultDir: '浏览器默认下载目录',
+    }
+  },
+  async setStoryExportDir(dir) {
+    demoStoryExportDir = dir?.trim() ? dir.trim() : null
+    return {
+      customDir: demoStoryExportDir,
+      effectiveDir: demoStoryExportDir ?? '浏览器默认下载目录',
+      defaultDir: '浏览器默认下载目录',
+    }
+  },
+  async chooseDirectory() {
+    return null
   },
   async listSessions() {
     return structuredClone(sessions)

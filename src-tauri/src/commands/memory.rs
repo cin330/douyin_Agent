@@ -2,10 +2,12 @@
 
 use crate::commands::{
     AvailableContactDto, BusiestDayDto, CommonShareDto, LatestNightDto, MonthlyDto, OriginalDto,
-    ProfileDto, RankDto, StatsDataDto, StatsTotalsDto, TopicDto,
+    ProfileDto, RankDto, StatsDataDto, StatsTotalsDto, StoryExportDirDto, TopicDto,
 };
 use crate::state::AppState;
+use crate::story;
 use douyin_core::ai::router::LlmRouter;
+use douyin_core::config::save_config as core_save_config;
 use douyin_core::db::{self, OverviewData};
 use douyin_core::interactions::{
     self, DailyMemoryCardsReport, DailyNotificationPayload, InteractionAnalyticsReport,
@@ -682,7 +684,55 @@ pub fn get_report_impl(state: &AppState, year: i32) -> Result<String, String> {
     Ok(report::render_html(&rep, None))
 }
 
-pub fn export_report_impl(state: &AppState, year: i32) -> Result<(), String> {
+pub fn get_story_export_dir_impl(state: &AppState) -> Result<StoryExportDirDto, String> {
+    let cfg = state.load_config()?;
+    let default_dir = state.paths.reports();
+    let custom_dir = cfg
+        .export
+        .story_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let effective_dir = state
+        .paths
+        .effective_reports_dir(custom_dir.as_deref())
+        .display()
+        .to_string();
+    Ok(StoryExportDirDto {
+        custom_dir,
+        effective_dir,
+        default_dir: default_dir.display().to_string(),
+    })
+}
+
+pub fn set_story_export_dir_impl(
+    state: &AppState,
+    dir: Option<String>,
+) -> Result<StoryExportDirDto, String> {
+    let mut cfg = state.load_config()?;
+    let cleaned = dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref raw) = cleaned {
+        let validated = story::validate_export_dir(raw)?;
+        std::fs::create_dir_all(&validated)
+            .map_err(|_| "无法访问或创建所选导出目录，请检查文件夹权限".to_string())?;
+        cfg.export.story_dir = Some(validated.display().to_string());
+    } else {
+        cfg.export.story_dir = None;
+    }
+    core_save_config(&cfg, &state.paths).map_err(|e| e.to_user_message())?;
+    get_story_export_dir_impl(state)
+}
+
+pub fn export_report_impl(
+    state: &AppState,
+    year: i32,
+    override_dir: Option<String>,
+) -> Result<String, String> {
     let cfg = state.load_config()?;
     let Some(conn) = db::open_readonly(&state.paths).map_err(|e| e.to_user_message())? else {
         return Err("还没有聊天数据，无法导出拾光".to_string());
@@ -696,8 +746,10 @@ pub fn export_report_impl(state: &AppState, year: i32) -> Result<(), String> {
         },
     )
     .map_err(|e| e.to_user_message())?;
-    report::write_report(&rep, &state.paths, None).map_err(|e| e.to_user_message())?;
-    Ok(())
+    let out_dir = story::resolve_export_dir(state, override_dir.as_deref())?;
+    let saved = report::write_report_to_dir(&rep, &out_dir, None)
+        .map_err(|e| e.to_user_message())?;
+    Ok(saved.display().to_string())
 }
 
 #[cfg(feature = "desktop")]
@@ -955,6 +1007,25 @@ pub fn get_report(state: tauri::State<'_, AppState>, year: i32) -> Result<String
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn export_report(state: tauri::State<'_, AppState>, year: i32) -> Result<(), String> {
-    export_report_impl(&state, year)
+pub fn get_story_export_dir(state: tauri::State<'_, AppState>) -> Result<StoryExportDirDto, String> {
+    get_story_export_dir_impl(&state)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn set_story_export_dir(
+    state: tauri::State<'_, AppState>,
+    dir: Option<String>,
+) -> Result<StoryExportDirDto, String> {
+    set_story_export_dir_impl(&state, dir)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn export_report(
+    state: tauri::State<'_, AppState>,
+    year: i32,
+    dir: Option<String>,
+) -> Result<String, String> {
+    export_report_impl(&state, year, dir)
 }

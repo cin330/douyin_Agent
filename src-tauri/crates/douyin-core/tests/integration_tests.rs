@@ -1744,3 +1744,309 @@ async fn phase3_time_aware_retrieval_memory_items_and_auditable_facts() {
     delete_user_fact(&conn, &saved.id).unwrap();
     assert!(list_user_facts(&conn, None, true).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn phase9_progressive_tools_and_result_store_pagination_preserve_prefix() {
+    struct Phase9ToolResponder {
+        calls: AtomicUsize,
+        first_prefix: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Respond for Phase9ToolResponder {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let tool_names: Vec<String> = body
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.pointer("/function/name").and_then(|s| s.as_str()))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if n == 0 {
+                assert!(tool_names.contains(&"read_result".to_string()));
+                assert!(tool_names.contains(&"request_tools".to_string()));
+                assert!(
+                    !tool_names.contains(&"compare_years".to_string()),
+                    "冷门工具未按需解锁前不应默认注入"
+                );
+                *self.first_prefix.lock().unwrap() = tool_names;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_req\",\"type\":\"function\",\"function\":{\"name\":\"request_tools\",\"arguments\":\"{\\\"names\\\":[\\\"compare_years\\\"]}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_exact\",\"type\":\"function\",\"function\":{\"name\":\"search_exact_messages\",\"arguments\":\"{\\\"keyword\\\":\\\"漫步\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse)
+            } else if n == 1 {
+                let prefix = self.first_prefix.lock().unwrap().clone();
+                assert_eq!(
+                    &tool_names[..prefix.len()],
+                    prefix.as_slice(),
+                    "按需解锁工具必须追加在尾部，保持前缀完全稳定以保护 Prompt Cache"
+                );
+                assert_eq!(tool_names.last().map(String::as_str), Some("compare_years"));
+
+                let msgs = body["messages"].as_array().unwrap();
+                let exact_out = msgs
+                    .iter()
+                    .find(|m| m.get("name").and_then(|v| v.as_str()) == Some("search_exact_messages"))
+                    .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                assert!(
+                    exact_out.contains("result_id=\"r1\""),
+                    "超过预算的工具结果应缓存到 ResultStore 并提示 read_result: {}",
+                    exact_out
+                );
+
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_read\",\"type\":\"function\",\"function\":{\"name\":\"read_result\",\"arguments\":\"{\\\"result_id\\\":\\\"r1\\\",\\\"query\\\":\\\"隐藏暗号\\\"}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_cmp\",\"type\":\"function\",\"function\":{\"name\":\"compare_years\",\"arguments\":\"{\\\"year_a\\\":2025,\\\"year_b\\\":2026}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse)
+            } else {
+                let msgs = body["messages"].as_array().unwrap();
+                let read_out = msgs
+                    .iter()
+                    .find(|m| m.get("name").and_then(|v| v.as_str()) == Some("read_result"))
+                    .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                assert!(
+                    read_out.contains("隐藏暗号"),
+                    "read_result 应支持按关键词定位完整结果末尾内容: {}",
+                    read_out
+                );
+                let cmp_out = msgs
+                    .iter()
+                    .find(|m| m.get("name").and_then(|v| v.as_str()) == Some("compare_years"))
+                    .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                assert!(cmp_out.contains("2025 vs 2026"), "compare_years 应返回跨年对比: {}", cmp_out);
+
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"已通过分页读取找到隐藏暗号，并完成2025与2026跨年对比。\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+            }
+        }
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(Phase9ToolResponder {
+            calls: AtomicUsize::new(0),
+            first_prefix: std::sync::Mutex::new(Vec::new()),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+
+    // 构造 12 条较长消息，使 search_exact_messages 结果超过 2000 字符预算，第 12 条尾部携带“隐藏暗号”
+    let mut lines = vec![
+        serde_json::json!({
+            "chatlab": { "version": "0.0.2" },
+            "meta": { "name": "小王", "type": "private", "convId": "conv_p9_big" },
+            "members": [
+                { "platformId": "me", "accountName": "我" },
+                { "platformId": "u_w", "accountName": "小王" }
+            ]
+        })
+        .to_string(),
+    ];
+    let pad = "这是一段用于测试大工具结果分页读取的虚构湖边漫步记录内容。".repeat(8);
+    for i in 0..12 {
+        let content = if i == 11 {
+            format!("第12次漫步记录：{} 隐藏暗号-星光码头", pad)
+        } else {
+            format!("第{}次漫步记录：{}", i + 1, pad)
+        };
+        let ts = if i < 6 {
+            1740000000 + i * 600 // 2025
+        } else {
+            1772000000 + i * 600 // 2026
+        };
+        lines.push(
+            serde_json::json!({
+                "sender": if i % 2 == 0 { "me" } else { "u_w" },
+                "accountName": if i % 2 == 0 { "我" } else { "小王" },
+                "timestamp": ts,
+                "type": 0,
+                "content": content
+            })
+            .to_string(),
+        );
+    }
+    let f = dir.path().join("p9_big.jsonl");
+    fs::write(&f, lines.join("\n")).unwrap();
+    import_paths(&[f], &paths, None, false).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".into();
+    cfg.llm.model = "fake-p9".into();
+    cfg.answer.result_budget_chars = 2_000;
+    cfg.answer.max_tool_rounds = 4;
+
+    let emb = Arc::new(FakeEmbedder::new());
+    build(
+        &paths,
+        Some(&cfg),
+        BuildOptions {
+            classify_videos: false,
+            embedder: Some(emb.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let llm = Arc::new(LlmClient::new(cfg.llm.clone()));
+    let ans = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-p9-tools".into(),
+            question: "帮我查漫步里的隐藏暗号并对比 2025 和 2026 年".into(),
+            ..Default::default()
+        },
+        Some(emb),
+        Some(llm),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(ans.contains("隐藏暗号"));
+    assert!(ans.contains("跨年对比"));
+}
+
+#[tokio::test]
+async fn phase9_compaction_and_stream_continuation_work_end_to_end() {
+    let server = MockServer::start().await;
+    let stream_calls = Arc::new(AtomicUsize::new(0));
+    let saw_compacted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    struct CompactionAndContinueResponder {
+        stream_calls: Arc<AtomicUsize>,
+        saw_compacted: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Respond for CompactionAndContinueResponder {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let is_stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !is_stream {
+                // 非流式调用来自历史自动压缩摘要器，检查敏感手机号已脱敏
+                let payload = body.to_string();
+                assert!(
+                    !payload.contains("13800138000"),
+                    "历史压缩请求绝不能包含未脱敏手机号"
+                );
+                return ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "choices": [{
+                        "message": {
+                            "content": "- 当前探讨的人物与时间范围：小王，2026年\n- 已确认事实与结论：周末约好去湖边骑车\n- 尚未解决或待跟进的问题：是否顺路买咖啡"
+                        }
+                    }]
+                }));
+            }
+            let sys = body
+                .pointer("/messages/0/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if sys.contains("<compacted-summary>") {
+                self.saw_compacted.store(true, Ordering::SeqCst);
+            }
+            let n = self.stream_calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // 首次流式返回半段后意外断流（无 [DONE] 且无 finish_reason）
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"综合之前聊的，\"}}]}\n\n",
+                    )
+            } else {
+                // 断线自动续写
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"周六可以顺路买两杯热拿铁。\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+            }
+        }
+    }
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CompactionAndContinueResponder {
+            stream_calls: stream_calls.clone(),
+            saw_compacted: saw_compacted.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path(), repo_root());
+    let f = dir.path().join("wang.jsonl");
+    fs::write(&f, sample_jsonl()).unwrap();
+    import_paths(&[f], &paths, None, false).unwrap();
+
+    // 预写入 4 轮较长对话历史（含虚构手机号以检验压缩前脱敏）
+    {
+        let conn = db::connect(&paths).unwrap();
+        let filler = "和小王讨论了周六湖边骑行路线与咖啡店安排，记得联系13800138000确认集合时间。".repeat(6);
+        for i in 1..=4 {
+            douyin_core::chatlog::append_turn(
+                &conn,
+                "sess-p9-compact",
+                &format!("第 {} 轮追问：和小王怎么安排？", i),
+                &filler,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+        }
+    }
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("{}/v1", server.uri());
+    cfg.llm.api_key = "sk-fake".into();
+    cfg.llm.model = "fake-main".into();
+    cfg.answer.agent_tools = false;
+    cfg.answer.context_budget_tokens = 1200;
+    cfg.privacy.masking = true;
+
+    let emb = Arc::new(FakeEmbedder::new());
+    let ans = ask_stream(
+        &paths,
+        Some(&cfg),
+        AskParams {
+            session_id: "sess-p9-compact".into(),
+            question: "那周六顺路买什么喝？".into(),
+            ..Default::default()
+        },
+        Some(emb),
+        None,
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(saw_compacted.load(Ordering::SeqCst), "超预算历史应触发压缩并注入 <compacted-summary>");
+    assert_eq!(stream_calls.load(Ordering::SeqCst), 2, "断流后应自动续写一次");
+    assert_eq!(ans, "综合之前聊的，周六可以顺路买两杯热拿铁。");
+}

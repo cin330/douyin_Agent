@@ -749,3 +749,68 @@ async fn ipc_check_update_respects_local_privacy_and_validates_release_url() {
         .unwrap_err();
     assert!(url_err.contains("官方 GitHub"));
 }
+
+#[test]
+fn ipc_story_export_dir_persists_and_routes_png_and_html_reports() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join(".portable"), "").unwrap();
+    let custom_dir = dir.path().join("自定义拾光导出");
+
+    let paths = Paths::new(&data_dir, repo_root());
+    let sample = dir.path().join("sample.jsonl");
+    fs::write(
+        &sample,
+        concat!(
+            "{\"chatlab\":{\"version\":\"0.0.2\"},\"meta\":{\"name\":\"小王\",\"type\":\"private\",\"convId\":\"c_exp\"},\"members\":[{\"platformId\":\"me\",\"accountName\":\"我\"},{\"platformId\":\"u1\",\"accountName\":\"小王\"}]}\n",
+            "{\"sender\":\"me\",\"accountName\":\"我\",\"timestamp\":1772000000,\"type\":0,\"content\":\"周六湖边见\"}\n",
+            "{\"sender\":\"u1\",\"accountName\":\"小王\",\"timestamp\":1772000060,\"type\":0,\"content\":\"好呀\"}\n"
+        ),
+    )
+    .unwrap();
+    douyin_core::loader::import_paths(&[sample], &paths, None, false).unwrap();
+
+    let state = AppState::new(paths.clone());
+
+    // 1. 默认指向 <data>/reports
+    let initial = memory::get_story_export_dir_impl(&state).unwrap();
+    assert!(initial.custom_dir.is_none());
+    assert_eq!(
+        std::path::PathBuf::from(&initial.effective_dir),
+        paths.reports()
+    );
+
+    // 2. 设置自定义拾光导出目录，海报 PNG 与离线 HTML 均写入该目录
+    let updated =
+        memory::set_story_export_dir_impl(&state, Some(custom_dir.display().to_string())).unwrap();
+    assert_eq!(
+        updated.custom_dir.as_deref(),
+        Some(custom_dir.to_string_lossy().as_ref())
+    );
+    assert!(custom_dir.is_dir());
+
+    let png_path = douyin_agent_desktop_lib::story::save_story_png_impl(
+        &state,
+        "story-2026-all-full.png",
+        b"\x89PNG\r\n\x1a\nfake-png",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(&png_path),
+        custom_dir.join("story-2026-all-full.png")
+    );
+
+    let html_path = memory::export_report_impl(&state, 2026, None).unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(&html_path),
+        custom_dir.join("拾光-2026.html")
+    );
+    assert!(custom_dir.join("拾光-2026.html").exists());
+
+    // 3. 清空自定义目录恢复默认
+    let reset = memory::set_story_export_dir_impl(&state, None).unwrap();
+    assert!(reset.custom_dir.is_none());
+    assert_eq!(std::path::PathBuf::from(&reset.effective_dir), paths.reports());
+}

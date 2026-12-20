@@ -549,6 +549,27 @@ pub async fn choose_files(app: tauri::AppHandle) -> Result<Vec<String>, String> 
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
+pub async fn choose_directory(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        dialog = dialog.set_title(t);
+    }
+    dialog.pick_folder(move |folder| {
+        let picked = folder
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.display().to_string());
+        let _ = tx.send(picked);
+    });
+    rx.await.map_err(|_| "目录选择已取消".to_string())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
 pub async fn start_task(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,

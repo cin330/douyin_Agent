@@ -185,6 +185,104 @@ pub struct StreamTurn {
     pub usage: Option<TokenUsage>,
 }
 
+pub const MAX_STREAM_RETRIES: usize = 3;
+pub const CONTINUATION_PROMPT: &str =
+    "上一段回复在传输中被中断，请严格从中断处接着往下写，不要重复已输出内容。";
+
+#[derive(Debug, Clone, Copy)]
+pub struct StreamRetryPolicy {
+    pub max_retries: usize,
+    pub base_delay_ms: u64,
+}
+
+impl Default for StreamRetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: MAX_STREAM_RETRIES,
+            base_delay_ms: 300,
+        }
+    }
+}
+
+impl StreamRetryPolicy {
+    /// 指数退避 + 轻量抖动，避免多请求同时雪崩重试。
+    pub fn delay_for_attempt(&self, attempt: usize) -> Duration {
+        let exp = 1u64.checked_shl(attempt.min(6) as u32).unwrap_or(64);
+        let base = self.base_delay_ms.saturating_mul(exp);
+        let jitter_span = (self.base_delay_ms / 2).max(1);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        let jitter = nanos % jitter_span;
+        Duration::from_millis(base.saturating_add(jitter))
+    }
+}
+
+/// 区分「账户余额/额度不足」（不可重试）与临时限流（可重试）。
+pub fn is_insufficient_balance(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "insufficient_quota",
+        "insufficient_balance",
+        "insufficient balance",
+        "quota exceeded",
+        "exceeded your current quota",
+        "out of credits",
+        "credit balance",
+        "billing_not_active",
+        "余额不足",
+        "额度不足",
+        "额度已用完",
+        "欠费",
+    ];
+    KEYWORDS.iter().any(|k| lower.contains(k) || body.contains(k))
+}
+
+/// 判定 HTTP 状态码是否属于可重试的瞬时故障（408 超时 / 非余额不足的 429 / 5xx）。
+pub fn is_retryable_status(status: StatusCode, body: &str) -> bool {
+    let code = status.as_u16();
+    if code == 408 || (500..=599).contains(&code) {
+        return true;
+    }
+    if code == 429 {
+        return !is_insufficient_balance(body);
+    }
+    false
+}
+
+/// 构造流式断线续写消息链（`addContinuation`）：
+/// 若中断前已推送部分正文 `carried`，将已生成片段作为 assistant 消息并附续写指令。
+pub fn build_continuation_messages(
+    base_messages: &[ChatMessage],
+    carried: &str,
+) -> Vec<ChatMessage> {
+    if carried.is_empty() {
+        return base_messages.to_vec();
+    }
+    let mut next = base_messages.to_vec();
+    next.push(ChatMessage::assistant(carried.to_string()));
+    next.push(ChatMessage::user(CONTINUATION_PROMPT));
+    next
+}
+
+struct StreamAttemptError {
+    err: CoreError,
+    retryable: bool,
+}
+
+fn merge_usage(acc: Option<TokenUsage>, incoming: Option<TokenUsage>) -> Option<TokenUsage> {
+    match (acc, incoming) {
+        (None, b) => b,
+        (a, None) => a,
+        (Some(a), Some(b)) => Some(TokenUsage {
+            prompt_tokens: a.prompt_tokens.saturating_add(b.prompt_tokens),
+            completion_tokens: a.completion_tokens.saturating_add(b.completion_tokens),
+            total_tokens: a.total_tokens.saturating_add(b.total_tokens),
+        }),
+    }
+}
+
 pub fn translate_reqwest_error(e: &reqwest::Error, base_url: &str) -> CoreError {
     if e.is_timeout() {
         CoreError::Llm("模型服务响应超时，请稍后再试".to_string())
@@ -402,12 +500,12 @@ impl LlmClient {
         (body, active)
     }
 
-    async fn send_with_downgrade(
+    async fn send_with_downgrade_detailed(
         &self,
         messages: &[ChatMessage],
         opts: &ChatOptions,
         stream: bool,
-    ) -> Result<reqwest::Response> {
+    ) -> std::result::Result<reqwest::Response, StreamAttemptError> {
         let url = self.endpoint();
         let base_url = normalize_base_url(&self.cfg.base_url);
         loop {
@@ -419,7 +517,10 @@ impl LlmClient {
                 .json(&payload)
                 .send()
                 .await
-                .map_err(|e| translate_reqwest_error(&e, &base_url))?;
+                .map_err(|e| StreamAttemptError {
+                    retryable: e.is_timeout() || e.is_connect() || e.is_body() || e.is_request(),
+                    err: translate_reqwest_error(&e, &base_url),
+                })?;
             let status = resp.status();
             if status.is_success() {
                 return Ok(resp);
@@ -435,12 +536,22 @@ impl LlmClient {
                     continue;
                 }
             }
-            return Err(translate_status_error(
-                status.as_u16(),
-                &body,
-                &self.cfg.model,
-            ));
+            return Err(StreamAttemptError {
+                retryable: is_retryable_status(status, &body),
+                err: translate_status_error(status.as_u16(), &body, &self.cfg.model),
+            });
         }
+    }
+
+    async fn send_with_downgrade(
+        &self,
+        messages: &[ChatMessage],
+        opts: &ChatOptions,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
+        self.send_with_downgrade_detailed(messages, opts, stream)
+            .await
+            .map_err(|e| e.err)
     }
 
     pub async fn chat_with_usage(
@@ -485,19 +596,115 @@ impl LlmClient {
         Ok(self.chat_json_with_usage(messages, opts).await?.0)
     }
 
-    /// 流式对话（SSE），同时支持正文增量与 OpenAI `tool_calls` 增量解析。
-    /// 若服务端直接返回非流式 `application/json`（部分中转站带 tools 时会忽略 stream），也会自动兼容解析。
+    /// 流式对话（SSE），同时支持正文增量、OpenAI `tool_calls` 增量解析、以及断线自动续写重试。
+    /// 遇到可重试错误（408/非余额不足 429/5xx/流中途断开）时执行指数退避 + 抖动（最多 3 次），
+    /// 若已推送部分正文则追加续写指令无缝拼接。
     pub async fn stream_chat_turn<F>(
         &self,
         messages: &[ChatMessage],
         opts: ChatOptions,
         cancel: Option<CancellationToken>,
+        on_delta: F,
+    ) -> Result<StreamTurn>
+    where
+        F: FnMut(&str),
+    {
+        self.stream_chat_turn_with_policy(
+            messages,
+            opts,
+            cancel,
+            StreamRetryPolicy::default(),
+            on_delta,
+        )
+        .await
+    }
+
+    /// 可指定重试策略的流式对话入口（便于单元测试快速验证断线续写与退避行为）。
+    pub async fn stream_chat_turn_with_policy<F>(
+        &self,
+        messages: &[ChatMessage],
+        opts: ChatOptions,
+        cancel: Option<CancellationToken>,
+        policy: StreamRetryPolicy,
         mut on_delta: F,
     ) -> Result<StreamTurn>
     where
         F: FnMut(&str),
     {
-        let resp = self.send_with_downgrade(messages, &opts, true).await?;
+        let mut combined = StreamTurn::default();
+        let mut attempt = 0usize;
+
+        loop {
+            if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                return Err(CoreError::Cancelled);
+            }
+            let req_messages = build_continuation_messages(messages, &combined.content);
+            let mut req_opts = opts.clone();
+            // 已经吐出部分正文后再续写时，关闭 tools 让模型专注把被截断的段落写完
+            if !combined.content.is_empty() {
+                req_opts.tools = None;
+                req_opts.tool_choice = None;
+            }
+
+            let mut attempt_turn = StreamTurn::default();
+            let res = self
+                .stream_chat_turn_once(
+                    &req_messages,
+                    &req_opts,
+                    cancel.clone(),
+                    &mut attempt_turn,
+                    &mut on_delta,
+                )
+                .await;
+
+            combined.content.push_str(&attempt_turn.content);
+            combined.reasoning.push_str(&attempt_turn.reasoning);
+            combined.usage = merge_usage(combined.usage.take(), attempt_turn.usage.take());
+            if attempt_turn.finish_reason.is_some() {
+                combined.finish_reason = attempt_turn.finish_reason.take();
+            }
+            if !attempt_turn.tool_calls.is_empty() {
+                combined.tool_calls = attempt_turn.tool_calls;
+            }
+
+            match res {
+                Ok(()) => return Ok(combined),
+                Err(attempt_err) => {
+                    if matches!(attempt_err.err, CoreError::Cancelled) {
+                        return Err(CoreError::Cancelled);
+                    }
+                    if !attempt_err.retryable || attempt >= policy.max_retries {
+                        return Err(attempt_err.err);
+                    }
+                    let delay = policy.delay_for_attempt(attempt);
+                    attempt += 1;
+                    if let Some(ref token) = cancel {
+                        tokio::select! {
+                            _ = token.cancelled() => return Err(CoreError::Cancelled),
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    } else {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stream_chat_turn_once<F>(
+        &self,
+        messages: &[ChatMessage],
+        opts: &ChatOptions,
+        cancel: Option<CancellationToken>,
+        turn: &mut StreamTurn,
+        on_delta: &mut F,
+    ) -> std::result::Result<(), StreamAttemptError>
+    where
+        F: FnMut(&str),
+    {
+        let resp = self
+            .send_with_downgrade_detailed(messages, opts, true)
+            .await?;
         let is_json = resp
             .headers()
             .get(CONTENT_TYPE)
@@ -505,11 +712,10 @@ impl LlmClient {
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
 
         if is_json {
-            let val: Value = resp
-                .json()
-                .await
-                .map_err(|e| CoreError::Llm(format!("解析模型响应失败：{}", e)))?;
-            let mut turn = StreamTurn::default();
+            let val: Value = resp.json().await.map_err(|e| StreamAttemptError {
+                retryable: false,
+                err: CoreError::Llm(format!("解析模型响应失败：{}", e)),
+            })?;
             if let Some(u) = TokenUsage::from_json(&val) {
                 turn.usage = Some(u);
             }
@@ -568,18 +774,20 @@ impl LlmClient {
                     });
                 }
             }
-            return Ok(turn);
+            return Ok(());
         }
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
-        let mut turn = StreamTurn::default();
         let mut tc_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
         loop {
             let next_chunk = if let Some(ref token) = cancel {
                 tokio::select! {
-                    _ = token.cancelled() => return Err(CoreError::Cancelled),
+                    _ = token.cancelled() => return Err(StreamAttemptError {
+                        retryable: false,
+                        err: CoreError::Cancelled,
+                    }),
                     item = stream.next() => item,
                 }
             } else {
@@ -589,8 +797,9 @@ impl LlmClient {
             let Some(chunk_res) = next_chunk else {
                 break;
             };
-            let bytes = chunk_res.map_err(|e| {
-                translate_reqwest_error(&e, &normalize_base_url(&self.cfg.base_url))
+            let bytes = chunk_res.map_err(|e| StreamAttemptError {
+                retryable: true,
+                err: translate_reqwest_error(&e, &normalize_base_url(&self.cfg.base_url)),
             })?;
             buf.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -606,7 +815,7 @@ impl LlmClient {
                 let data = data.trim();
                 if data == "[DONE]" {
                     turn.tool_calls = finalize_tool_calls(tc_map);
-                    return Ok(turn);
+                    return Ok(());
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(data) {
                     if let Some(u) = TokenUsage::from_json(&val) {
@@ -670,7 +879,18 @@ impl LlmClient {
         }
 
         turn.tool_calls = finalize_tool_calls(tc_map);
-        Ok(turn)
+        // 若流在未收到 [DONE] 且没有 finish_reason、没有 tool_calls 时提前 EOF 且已吐出部分正文，
+        // 判定为传输中断，触发断线自动续写。
+        if turn.finish_reason.is_none()
+            && turn.tool_calls.is_empty()
+            && !turn.content.is_empty()
+        {
+            return Err(StreamAttemptError {
+                retryable: true,
+                err: CoreError::Llm("流式响应意外中断，请重试".to_string()),
+            });
+        }
+        Ok(())
     }
 
     /// 流式对话（SSE），每收到一段文本就回调 `on_delta`，支持 `CancellationToken` 实时中断。
@@ -778,5 +998,122 @@ mod tests {
             .unwrap();
         assert_eq!(obj.get("ok"), Some(&Value::Bool(true)));
         assert!(client.dropped.lock().unwrap().contains("response_format"));
+    }
+
+    #[test]
+    fn retry_classification_distinguishes_balance_and_transient_errors() {
+        assert!(is_retryable_status(StatusCode::REQUEST_TIMEOUT, ""));
+        assert!(is_retryable_status(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded"));
+        assert!(!is_retryable_status(
+            StatusCode::TOO_MANY_REQUESTS,
+            "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"余额不足\"}}"
+        ));
+        assert!(is_retryable_status(StatusCode::BAD_GATEWAY, "bad gateway"));
+        assert!(!is_retryable_status(StatusCode::UNAUTHORIZED, "bad key"));
+    }
+
+    #[tokio::test]
+    async fn stream_auto_continues_after_midstream_eof_without_repeating() {
+        struct InterruptionResponder {
+            calls: AtomicUsize,
+        }
+        impl Respond for InterruptionResponder {
+            fn respond(&self, req: &Request) -> ResponseTemplate {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                if n == 0 {
+                    // 首段未发 [DONE] 且无 finish_reason，模拟流中途断开
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"第一半句，\"}}]}\n\n",
+                        )
+                } else {
+                    // 第二次请求应携带续写指令与已生成片段
+                    let msgs = body["messages"].as_array().unwrap();
+                    let last_assistant = &msgs[msgs.len() - 2];
+                    let last_user = &msgs[msgs.len() - 1];
+                    assert_eq!(last_assistant["role"], "assistant");
+                    assert_eq!(last_assistant["content"], "第一半句，");
+                    assert_eq!(last_user["role"], "user");
+                    assert!(last_user["content"].as_str().unwrap().contains("中断"));
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"接着写完第二半句。\"}}]}\n\ndata: [DONE]\n\n",
+                        )
+                }
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(InterruptionResponder {
+                calls: AtomicUsize::new(0),
+            })
+            .mount(&server)
+            .await;
+
+        let mut cfg = LlmConfig::default();
+        cfg.base_url = format!("{}/v1", server.uri());
+        cfg.api_key = "sk-fake".to_string();
+        cfg.model = "fake-model".to_string();
+
+        let client = LlmClient::new(cfg);
+        let mut streamed = String::new();
+        let turn = client
+            .stream_chat_turn_with_policy(
+                &[ChatMessage::user("请写一句完整的话")],
+                ChatOptions::default(),
+                None,
+                StreamRetryPolicy {
+                    max_retries: 3,
+                    base_delay_ms: 5,
+                },
+                |d| streamed.push_str(d),
+            )
+            .await
+            .unwrap();
+        assert_eq!(streamed, "第一半句，接着写完第二半句。");
+        assert_eq!(turn.content, "第一半句，接着写完第二半句。");
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_retry_insufficient_balance_429() {
+        let server = MockServer::start().await;
+        let counter = std::sync::Arc::new(AtomicUsize::new(0));
+        struct QuotaResponder(std::sync::Arc<AtomicUsize>);
+        impl Respond for QuotaResponder {
+            fn respond(&self, _req: &Request) -> ResponseTemplate {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(429).set_body_string("{\"error\":{\"message\":\"insufficient_quota: 账户余额不足\"}}")
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(QuotaResponder(counter.clone()))
+            .mount(&server)
+            .await;
+
+        let mut cfg = LlmConfig::default();
+        cfg.base_url = format!("{}/v1", server.uri());
+        cfg.api_key = "sk-fake".to_string();
+        cfg.model = "fake-model".to_string();
+        let client = LlmClient::new(cfg);
+        let res = client
+            .stream_chat_turn_with_policy(
+                &[ChatMessage::user("hi")],
+                ChatOptions::default(),
+                None,
+                StreamRetryPolicy {
+                    max_retries: 3,
+                    base_delay_ms: 5,
+                },
+                |_| {},
+            )
+            .await;
+        assert!(res.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
 }

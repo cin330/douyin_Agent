@@ -57,6 +57,14 @@ pub struct NotificationConfigDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StoryExportDirDto {
+    pub custom_dir: Option<String>,
+    pub effective_dir: String,
+    pub default_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfigDto {
     pub llm: LlmConfigDto,
     pub privacy: PrivacyConfigDto,

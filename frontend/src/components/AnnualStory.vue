@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { BookOpen, CheckSquare, Download, Eye, Sparkles, Users } from '@lucide/vue'
+import {
+  BookOpen,
+  CheckSquare,
+  Download,
+  Eye,
+  FolderOpen,
+  RotateCcw,
+  Sparkles,
+  Users,
+} from '@lucide/vue'
 import {
   bridge,
   demo,
@@ -11,6 +20,7 @@ import {
   type Original,
   type ProfileData,
   type StatsData,
+  type StoryExportDir,
 } from '../api/bridge'
 import { failure, useApp } from '../stores/app'
 import { drawCard, exportCanvas, filename, peakMonth, sections, storyCards } from '../story'
@@ -26,7 +36,44 @@ const person = ref(''),
   choosing = ref(false),
   masked = ref(true),
   busy = ref(false),
-  error = ref('')
+  error = ref(''),
+  exportDir = ref<StoryExportDir>()
+
+const displayExportDir = computed(() =>
+  demo
+    ? '浏览器默认下载目录'
+    : (exportDir.value?.customDir ?? exportDir.value?.effectiveDir ?? '本机默认报告目录'),
+)
+
+onMounted(async () => {
+  try {
+    exportDir.value = await bridge.getStoryExportDir()
+  } catch {
+    // 兼容未提供命令的旧宿主或测试桩
+  }
+})
+
+async function pickExportDir() {
+  if (demo) return
+  try {
+    const picked = await bridge.chooseDirectory('选择拾光导出位置')
+    if (!picked) return
+    exportDir.value = await bridge.setStoryExportDir(picked)
+    app.toast('拾光导出位置已设置为：' + exportDir.value.effectiveDir)
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
+
+async function resetExportDir() {
+  if (demo) return
+  try {
+    exportDir.value = await bridge.setStoryExportDir(null)
+    app.toast('已恢复默认拾光导出位置')
+  } catch (e) {
+    app.toast(failure(e))
+  }
+}
 
 // 允许用户自由挑选哪几张脱敏模块卡拼入分享长图（默认全选 6 张）
 const pickedIndices = ref<number[]>(sections.map((_, i) => i))
@@ -239,10 +286,14 @@ async function save(index?: number) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 30000)
     } else {
+      const headers: Record<string, string> = { 'x-story-file': name }
+      if (exportDir.value?.customDir) {
+        headers['x-story-dir'] = encodeURIComponent(exportDir.value.customDir)
+      }
       const saved = await invoke<string>('export_story', new Uint8Array(await png.arrayBuffer()), {
-        headers: { 'x-story-file': name },
+        headers,
       })
-      app.toast('已保存至本机报告目录 / ' + saved)
+      app.toast('已保存至：' + saved)
     }
   } catch (e) {
     app.toast(failure(e))
@@ -351,6 +402,25 @@ const evidenceAnchors = computed(() => {
         </button>
       </div>
       <label class="row"><input type="checkbox" role="switch" v-model="masked" />脱敏预览</label>
+    </div>
+
+    <div v-if="!demo" class="between wrap export-dir-bar">
+      <small class="export-dir-path" :title="displayExportDir">
+        导出位置：{{ displayExportDir }}
+      </small>
+      <div class="row wrap">
+        <button type="button" class="quiet" @click="pickExportDir">
+          <FolderOpen />自定义导出位置
+        </button>
+        <button
+          v-if="exportDir?.customDir"
+          type="button"
+          class="quiet"
+          @click="resetExportDir"
+        >
+          <RotateCcw />恢复默认
+        </button>
+      </div>
     </div>
 
     <div v-if="choosing" class="picker-panel stack">
@@ -516,6 +586,18 @@ const evidenceAnchors = computed(() => {
   background: var(--selected);
   color: var(--accent);
   font-weight: 600;
+}
+.export-dir-bar {
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--selected) 24%, transparent);
+  gap: 8px;
+}
+.export-dir-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 440px;
 }
 .picker-panel {
   padding: 12px 14px;

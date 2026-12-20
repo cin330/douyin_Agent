@@ -157,6 +157,15 @@ impl Paths {
         self.data.join("reports")
     }
 
+    /// 解析实际生效的拾光导出目录（优先自定义路径，留空回退默认 `data/reports/`）。
+    pub fn effective_reports_dir(&self, custom_dir: Option<&str>) -> PathBuf {
+        custom_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.reports())
+    }
+
     /// 定位 `prompts/` 目录（兼容开发根目录与 Tauri 打包后的 `resources/prompts/`）。
     pub fn prompts_dir(&self) -> PathBuf {
         let direct = self.root.join("prompts");
@@ -471,6 +480,10 @@ pub struct AnswerConfig {
     pub agent_tools: bool,
     /// 单次问答允许的最大本地工具调用轮次
     pub max_tool_rounds: usize,
+    /// 上下文自动压缩预算（估算 Token 数，默认 12,000，超过 75% 触发历史摘要压缩）
+    pub context_budget_tokens: usize,
+    /// 单次工具结果最大字符预算（0 表示按上下文窗口 20% 自动限幅在 2,000–12,000）
+    pub result_budget_chars: usize,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -484,6 +497,8 @@ impl Default for AnswerConfig {
             history_chars: 8000,
             agent_tools: true,
             max_tool_rounds: 3,
+            context_budget_tokens: 12_000,
+            result_budget_chars: 0,
             extra: BTreeMap::new(),
         }
     }
@@ -581,6 +596,16 @@ impl Default for NotificationConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ExportConfig {
+    /// 自定义拾光（海报 PNG / 离线 HTML / AI 脱敏分享图）导出目录；留空则使用默认 `<data>/reports/`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story_dir: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 fn default_ai_mode() -> String {
     "balanced".to_string()
 }
@@ -602,6 +627,7 @@ pub struct AppConfig {
     pub collector: CollectorConfig,
     pub notifications: NotificationConfig,
     pub mcp: McpConfig,
+    pub export: ExportConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
     /// 保留用户或旧版配置中的未知顶层字段，避免升级丢失配置。
@@ -625,6 +651,7 @@ impl Default for AppConfig {
             collector: CollectorConfig::default(),
             notifications: NotificationConfig::default(),
             mcp: McpConfig::default(),
+            export: ExportConfig::default(),
             owner_id: None,
             extra: BTreeMap::new(),
         }

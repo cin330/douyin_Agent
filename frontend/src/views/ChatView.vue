@@ -17,6 +17,7 @@ import {
   Check,
   X,
   Trash2,
+  Share2,
 } from '@lucide/vue'
 import { useChat } from '../stores/chat'
 import { useApp, failure } from '../stores/app'
@@ -30,6 +31,7 @@ import {
 } from '../api/bridge'
 import MarkdownStream from '../components/MarkdownStream.vue'
 import CitationDrawer from '../components/CitationDrawer.vue'
+import AgentReplyShareModal from '../components/AgentReplyShareModal.vue'
 import Overlay from '../components/Overlay.vue'
 const chat = useChat(),
   app = useApp(),
@@ -42,7 +44,8 @@ const prompt = ref(''),
   since = ref(''),
   until = ref('')
 const selected = ref<string[]>([]),
-  source = ref<ChunkHit>()
+  source = ref<ChunkHit>(),
+  shareTarget = ref<{ question: string; answer: string; sourceCount: number }>()
 const skillList = ['说人话', '不只靠记录', '先接住情绪', '出主意', '聊人和关系', '讲回忆', '闲聊']
 const skills = ref([...skillList])
 const examples = [
@@ -148,6 +151,29 @@ const filtered = computed(() => {
     c.name.toLowerCase().includes(q),
   )
 })
+const knownContactNames = computed(() => {
+  const names = new Set<string>()
+  for (const c of contacts.value ?? []) names.add(c.name)
+  for (const c of app.stats?.contacts ?? []) names.add(c.name)
+  for (const c of app.availableContacts ?? []) names.add(c.name)
+  for (const m of messages.value) {
+    for (const s of m.sources ?? []) {
+      if (s.sender && s.sender !== '我') names.add(s.sender)
+    }
+  }
+  return [...names].filter(Boolean)
+})
+function openShareCard(index: number) {
+  const list = messages.value
+  const msg = list[index]
+  if (!msg || msg.role !== 'assistant' || !msg.text.trim()) return
+  const prev = list[index - 1]
+  shareTarget.value = {
+    question: prev?.role === 'user' ? prev.text : '',
+    answer: msg.text,
+    sourceCount: msg.sources?.length ?? 0,
+  }
+}
 const messages = computed(() => chat.active?.messages ?? [])
 onMounted(async () => {
   await chat.init()
@@ -399,6 +425,14 @@ function retryMessage(index: number) {
             <button class="quiet" v-for="(hit, n) in m.sources" :key="n" @click="source = hit">
               [{{ n + 1 }}] {{ hit.sender }} · {{ hit.time }}
             </button>
+            <button
+              v-if="m.text.trim() && !(chat.streaming && i === messages.length - 1)"
+              type="button"
+              class="quiet"
+              @click="openShareCard(i)"
+            >
+              <Share2 />生成分享图
+            </button>
           </div>
           <div
             v-if="m.memorySuggestion && m.memorySuggestion.state === 'pending'"
@@ -560,4 +594,12 @@ function retryMessage(index: number) {
     </template>
   </Overlay>
   <CitationDrawer v-if="source" :key="source.chunkId" :source="source" @close="source = undefined" />
+  <AgentReplyShareModal
+    v-if="shareTarget"
+    :question="shareTarget.question"
+    :answer="shareTarget.answer"
+    :source-count="shareTarget.sourceCount"
+    :contact-names="knownContactNames"
+    @close="shareTarget = undefined"
+  />
 </template>

@@ -147,7 +147,11 @@ const desktop: AppBridge = {
   toggleUserFact: (id, enabled) => invoke('toggle_user_fact', { id, enabled }),
   deleteUserFact: (id) => invoke('delete_user_fact', { id }),
   getReport: (year) => invoke('get_report', { year }),
-  exportReport: (year) => invoke('export_report', { year }),
+  exportReport: (year, dir) =>
+    invoke('export_report', dir ? { year, dir } : { year }),
+  getStoryExportDir: () => invoke('get_story_export_dir'),
+  setStoryExportDir: (dir) => invoke('set_story_export_dir', { dir }),
+  chooseDirectory: (title) => invoke('choose_directory', title ? { title } : {}),
   listSessions: () => invoke('list_sessions'),
   deleteSession: (sessionId) => invoke('delete_session', { sessionId }),
   getChunkContext: (chunkId, before = 0, after = 0) =>

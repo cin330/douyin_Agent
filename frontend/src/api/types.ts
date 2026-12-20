@@ -31,6 +31,11 @@ export interface UpdateCheckResult {
   installerAsset?: ReleaseAsset | null
   checkedAt: number
 }
+export interface StoryExportDir {
+  customDir: string | null
+  effectiveDir: string
+  defaultDir: string
+}
 export interface AppConfig {
   llm: LlmConfig
   privacy: { masking: boolean; includeGroups: boolean }
@@ -553,7 +558,10 @@ export interface AppBridge {
   toggleUserFact(id: string, enabled: boolean): Promise<void>
   deleteUserFact(id: string): Promise<void>
   getReport(year: number): Promise<string>
-  exportReport(year: number): Promise<void>
+  exportReport(year: number, dir?: string | null): Promise<string | void>
+  getStoryExportDir(): Promise<StoryExportDir>
+  setStoryExportDir(dir: string | null): Promise<StoryExportDir>
+  chooseDirectory(title?: string): Promise<string | null>
   listSessions(): Promise<Session[]>
   deleteSession(sessionId: string): Promise<void>
   askStream(req: AskRequest, onEvent: (ev: StreamEvent) => void): Promise<() => void | Promise<void>>

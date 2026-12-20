@@ -6,8 +6,7 @@ pub mod commands;
 #[cfg(feature = "desktop")]
 mod quick;
 pub mod state;
-#[cfg(feature = "desktop")]
-mod story;
+pub mod story;
 
 #[cfg(feature = "desktop")]
 fn install_panic_log(logs: std::path::PathBuf) {
@@ -250,6 +249,8 @@ pub fn run() {
             commands::memory::delete_user_fact,
             commands::memory::get_report,
             commands::memory::export_report,
+            commands::memory::get_story_export_dir,
+            commands::memory::set_story_export_dir,
             commands::chat::list_sessions,
             commands::chat::delete_session,
             commands::chat::get_chunk_context,
@@ -257,6 +258,7 @@ pub fn run() {
             commands::sync::login,
             commands::sync::list_conversations,
             commands::sync::choose_files,
+            commands::sync::choose_directory,
             commands::sync::start_task,
             commands::sync::cancel_task,
         ])

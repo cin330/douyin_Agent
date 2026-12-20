@@ -10,7 +10,7 @@ use crate::stats::{fmt_duration, stats_card, StatsReport, WEEKDAYS};
 use chrono::Local;
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn period_label(s: &StatsReport) -> String {
     if let Some(y) = s.range.year {
@@ -314,9 +314,12 @@ pub fn render_html(s: &StatsReport, story: Option<&str>) -> String {
     charts::page(&format!("拾光 · {}", period), &body.join(""))
 }
 
-pub fn write_report(s: &StatsReport, paths: &Paths, story: Option<&str>) -> Result<PathBuf> {
-    let out_dir = paths.reports();
-    fs::create_dir_all(&out_dir)?;
+pub fn write_report_to_dir(
+    s: &StatsReport,
+    out_dir: &Path,
+    story: Option<&str>,
+) -> Result<PathBuf> {
+    fs::create_dir_all(out_dir)?;
     let filename = match s.range.year {
         Some(y) => format!("拾光-{}.html", y),
         None => "拾光-全部.html".to_string(),
@@ -325,4 +328,8 @@ pub fn write_report(s: &StatsReport, paths: &Paths, story: Option<&str>) -> Resu
     let html = render_html(s, story);
     fs::write(&target, html.as_bytes())?;
     Ok(target)
+}
+
+pub fn write_report(s: &StatsReport, paths: &Paths, story: Option<&str>) -> Result<PathBuf> {
+    write_report_to_dir(s, &paths.reports(), story)
 }

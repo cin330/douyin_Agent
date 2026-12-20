@@ -242,6 +242,20 @@ describe('请求参数和 Channel', () => {
       ['open_release_url', { url: 'https://github.com/cin330/douyin_Agent/releases' }],
     ])
   })
+  it('自定义拾光导出位置透传目录选择、读写与报告导出参数', async () => {
+    await bridge.getStoryExportDir()
+    await bridge.chooseDirectory('选择拾光导出位置')
+    await bridge.setStoryExportDir('D:\\拾光导出')
+    await bridge.exportReport(2026, 'D:\\拾光导出')
+    await bridge.setStoryExportDir(null)
+    expect(calls.mock.calls).toEqual([
+      ['get_story_export_dir', {}],
+      ['choose_directory', { title: '选择拾光导出位置' }],
+      ['set_story_export_dir', { dir: 'D:\\拾光导出' }],
+      ['export_report', { year: 2026, dir: 'D:\\拾光导出' }],
+      ['set_story_export_dir', { dir: null }],
+    ])
+  })
 })
 
 it('临时输入的密钥保留在同一服务，更换接口时立即清空', async () => {

@@ -8,7 +8,11 @@
 //! - 高保真「按我的语气回复」：结合最近双人对话上下文 + 语义相似的历史「对方→我」问答对 + 关系摘要；
 //! - 严格保证任何异常路径都会发送终止事件 `StreamEvent::Error`，前端永不卡死在生成中。
 
+use crate::ai::compaction::{
+    compact_history_if_needed, estimate_tokens, DEFAULT_CONTEXT_BUDGET_TOKENS,
+};
 use crate::ai::reranker::{apply_rerank, should_rerank, ApiReranker, Reranker};
+use crate::ai::result_store::{compute_result_budget, ResultStore};
 use crate::ai::router::{LlmRouter, LlmTask};
 use crate::chatlog::{append_turn, load_session_history, StoredSource};
 use crate::chunker::fmt_dt;
@@ -20,7 +24,8 @@ use crate::etl::take_chars;
 use crate::llm::{ChatMessage, ChatOptions, LlmClient, ToolCall, ToolDef};
 use crate::masking::{Masker, StreamUnmasker};
 use crate::memories::{
-    active_user_facts_for_prompt, detect_memory_suggestion, open_memory_items_for_prompt,
+    active_user_facts_for_prompt, compare_years, detect_memory_suggestion, list_memory_items,
+    open_memory_items_for_prompt,
 };
 use crate::retriever::{
     detect_contacts_in_text, earliest, enrich_hits, extract_time_intent, fetch, get_chunk_context,
@@ -325,6 +330,7 @@ fn system_prompt(
             "\n\n# 本地查阅工具使用原则\n\
              - 下方已附带系统预检索的聊天片段（编号 [1]、[2]…）。如果这些片段和画像已经足够回答，请直接自然回复，不必多调工具。\n\
              - 当问题涉及「比较多人/不同年份」「精确统计某词出现次数」「查更早/更近的记录」「当前片段被截断需要看前后文」或「预检索没命中目标事件」时，请主动调用工具补查，每次本地查询都是毫秒级的。\n\
+             - 若工具输出较长被缓存截断，可调用 `read_result` 按偏移或关键词继续读取；如需冷门扩展工具（`get_contact_overview` / `list_contacts` / `compare_years` / `list_memory_items`），可先调用 `request_tools` 按需解锁。\n\
              - 工具返回的新片段同样带有 [编号]，在回答中引用具体原话或事实时请标出对应 [编号]。",
         );
     }
@@ -424,7 +430,8 @@ fn register_source(
     idx
 }
 
-fn agent_tool_defs() -> Vec<ToolDef> {
+/// 核心工具列表（固定顺序，保护模型侧 Prompt Cache 前缀命中率；冷门工具通过 `request_tools` 按需追加到尾部）。
+fn core_tool_defs() -> Vec<ToolDef> {
     vec![
         ToolDef::function(
             "search_memories",
@@ -525,6 +532,60 @@ fn agent_tool_defs() -> Vec<ToolDef> {
             }),
         ),
         ToolDef::function(
+            "read_result",
+            "本地只读分段读取被截断缓存的大型工具结果（不消耗外部请求）。支持按字符 offset/limit 分页或按 query 关键词检索。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "result_id": {
+                        "type": "string",
+                        "description": "缓存结果短 ID，例如 r1"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "起始字符偏移（按关键词检索时表示命中条数偏移），默认 0"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "本次最多读取的字符数，默认按当前工具结果预算"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "可选，在完整缓存结果中按关键词检索匹配行"
+                    }
+                },
+                "required": ["result_id"]
+            }),
+        ),
+        ToolDef::function(
+            "request_tools",
+            "按需解锁冷门扩展工具并追加到工具列表尾部。可选扩展工具：get_contact_overview（联系人长期历史摘要）、list_contacts（联系人目录与消息数）、compare_years（双年份变化对比）、list_memory_items（承诺/约定/种草清单）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "get_contact_overview",
+                                "list_contacts",
+                                "compare_years",
+                                "list_memory_items"
+                            ]
+                        },
+                        "description": "需要解锁的扩展工具名称列表"
+                    }
+                },
+                "required": ["names"]
+            }),
+        ),
+    ]
+}
+
+fn extended_tool_def(name: &str) -> Option<ToolDef> {
+    match name {
+        "get_contact_overview" => Some(ToolDef::function(
             "get_contact_overview",
             "读取一个或多个联系人的历史关系摘要（长期聊天提炼）与起止互动日期。",
             json!({
@@ -538,8 +599,8 @@ fn agent_tool_defs() -> Vec<ToolDef> {
                 },
                 "required": ["contacts"]
             }),
-        ),
-        ToolDef::function(
+        )),
+        "list_contacts" => Some(ToolDef::function(
             "list_contacts",
             "列出本地库中的联系人列表及消息数，用于确认准确昵称或查看有哪些常聊对象。",
             json!({
@@ -551,8 +612,87 @@ fn agent_tool_defs() -> Vec<ToolDef> {
                     }
                 }
             }),
-        ),
-    ]
+        )),
+        "compare_years" => Some(ToolDef::function(
+            "compare_years",
+            "精确对比两个年份的聊天消息量、活跃天数、深夜占比、高频词与视频主题变化。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "year_a": { "type": "integer", "description": "对比年份 A，例如 2025" },
+                    "year_b": { "type": "integer", "description": "对比年份 B，例如 2026" },
+                    "contacts": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选，限定联系人昵称"
+                    }
+                },
+                "required": ["year_a", "year_b"]
+            }),
+        )),
+        "list_memory_items" => Some(ToolDef::function(
+            "list_memory_items",
+            "查询本地提取的承诺、约定、种草与推荐清单。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "contacts": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选，限定联系人昵称"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "done", "dismissed"],
+                        "description": "可选，筛选状态"
+                    },
+                    "limit": { "type": "integer", "description": "返回条数，默认 12" }
+                }
+            }),
+        )),
+        _ => None,
+    }
+}
+
+fn unlock_extended_tools(active_tools: &mut Vec<ToolDef>, requested: &[String]) -> String {
+    let mut added = Vec::new();
+    let mut already = Vec::new();
+    let mut unknown = Vec::new();
+    for raw in requested {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if active_tools.iter().any(|t| t.function.name == name) {
+            already.push(name.to_string());
+            continue;
+        }
+        if let Some(def) = extended_tool_def(name) {
+            // 追加在列表尾部，保证前缀工具定义字节序完全稳定以维持 Prompt Cache 命中率
+            active_tools.push(def);
+            added.push(name.to_string());
+        } else {
+            unknown.push(name.to_string());
+        }
+    }
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("已解锁扩展工具：{}，下一轮可直接调用。", added.join("、")));
+    }
+    if !already.is_empty() {
+        parts.push(format!("以下工具已在列表中：{}。", already.join("、")));
+    }
+    if !unknown.is_empty() {
+        parts.push(format!(
+            "未知扩展工具：{}（可选：get_contact_overview、list_contacts、compare_years、list_memory_items）。",
+            unknown.join("、")
+        ));
+    }
+    if parts.is_empty() {
+        "请通过 names 参数指定要解锁的工具名。".to_string()
+    } else {
+        parts.join(" ")
+    }
 }
 
 fn parse_str_array(args: &Value, key: &str) -> Vec<String> {
@@ -570,6 +710,7 @@ fn parse_str_array(args: &Value, key: &str) -> Vec<String> {
 }
 
 fn execute_tool_call(
+    paths: &Paths,
     conn: &Connection,
     cfg: &AppConfig,
     embedder: &dyn Embedder,
@@ -897,6 +1038,119 @@ fn execute_tool_call(
                 .join("\n")
         }
 
+        "compare_years" => {
+            let year_a = args.get("year_a").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let year_b = args.get("year_b").and_then(Value::as_i64).unwrap_or(0) as i32;
+            if year_a <= 0 || year_b <= 0 {
+                return "请提供有效的 year_a 和 year_b（例如 2025 和 2026）。".to_string();
+            }
+            let contacts = parse_str_array(&args, "contacts");
+            let conv_ids = if contacts.is_empty() {
+                None
+            } else {
+                match resolve_contacts(conn, &contacts) {
+                    Ok(ids) if !ids.is_empty() => Some(ids),
+                    Ok(_) => return format!("未找到联系人「{}」。", contacts.join("、")),
+                    Err(e) => return format!("解析联系人失败：{}", e),
+                }
+            };
+            match compare_years(
+                conn,
+                paths,
+                year_a,
+                year_b,
+                conv_ids.as_deref(),
+                cfg.privacy.include_groups,
+            ) {
+                Ok(cmp) => {
+                    let top_a = cmp
+                        .stats_a
+                        .top_words
+                        .iter()
+                        .take(5)
+                        .map(|(w, n)| format!("{}({})", w, n))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    let top_b = cmp
+                        .stats_b
+                        .top_words
+                        .iter()
+                        .take(5)
+                        .map(|(w, n)| format!("{}({})", w, n))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    format!(
+                        "### {} vs {} 跨年对比\n\
+                         - {} 年：{} 条消息（我 {} / 对方 {}），活跃 {} 天，分享 {} 次，深夜占比 {:.1}%；高频词：{}\n\
+                         - {} 年：{} 条消息（我 {} / 对方 {}），活跃 {} 天，分享 {} 次，深夜占比 {:.1}%；高频词：{}\n\
+                         - 变化量：消息 {:+} 条，活跃天数 {:+} 天，分享 {:+} 次",
+                        year_a,
+                        year_b,
+                        year_a,
+                        cmp.stats_a.messages,
+                        cmp.stats_a.mine,
+                        cmp.stats_a.theirs,
+                        cmp.stats_a.active_days,
+                        cmp.stats_a.shares,
+                        cmp.stats_a.late_night_ratio * 100.0,
+                        if top_a.is_empty() { "无".to_string() } else { top_a },
+                        year_b,
+                        cmp.stats_b.messages,
+                        cmp.stats_b.mine,
+                        cmp.stats_b.theirs,
+                        cmp.stats_b.active_days,
+                        cmp.stats_b.shares,
+                        cmp.stats_b.late_night_ratio * 100.0,
+                        if top_b.is_empty() { "无".to_string() } else { top_b },
+                        cmp.delta.messages_diff,
+                        cmp.delta.active_days_diff,
+                        cmp.delta.shares_diff,
+                    )
+                }
+                Err(e) => format!("跨年对比失败：{}", e),
+            }
+        }
+
+        "list_memory_items" => {
+            let contacts = parse_str_array(&args, "contacts");
+            let status = args.get("status").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 30))
+                .unwrap_or(12);
+            let conv_ids = if contacts.is_empty() {
+                None
+            } else {
+                match resolve_contacts(conn, &contacts) {
+                    Ok(ids) if !ids.is_empty() => Some(ids),
+                    Ok(_) => return format!("未找到联系人「{}」。", contacts.join("、")),
+                    Err(e) => return format!("解析联系人失败：{}", e),
+                }
+            };
+            match list_memory_items(
+                conn,
+                conv_ids.as_deref(),
+                None,
+                status,
+                cfg.privacy.include_groups,
+                limit,
+            ) {
+                Ok(items) if !items.is_empty() => items
+                    .into_iter()
+                    .map(|it| {
+                        format!(
+                            "- [{}|{}] {}（{}）：{}",
+                            it.category, it.status, it.contact_name, it.time, it.summary
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Ok(_) => "当前筛选范围内暂无承诺、约定或种草记录。".to_string(),
+                Err(e) => format!("读取承诺清单失败：{}", e),
+            }
+        }
+
         other => format!("未知工具：{}", other),
     }
 }
@@ -1048,6 +1302,7 @@ where
         picked: Vec<Skill>,
         searched: bool,
         skill_names: Vec<String>,
+        raw_history: Vec<(String, String)>,
         history: Vec<(String, String)>,
         conv_ids: Option<Vec<String>>,
         eff_since: Option<i64>,
@@ -1228,6 +1483,7 @@ where
             picked: picked.into_iter().cloned().collect(),
             searched,
             skill_names,
+            raw_history,
             history,
             conv_ids,
             eff_since,
@@ -1271,14 +1527,18 @@ where
 
     // 1. 阶段 C：补全追问引用/最新/最早上下文 + Small-to-Big 展开 + 构建系统提示词
     let (
-        mut messages,
-        masker,
+        hits,
+        mut sys,
+        mut masker,
+        masked_raw_history,
+        masked_fallback_history,
         mut sources,
         mut chunk_to_cite,
         skill_names,
         note,
         tools_enabled,
         conv_ids,
+        searched,
     ) = {
         let conn = db::connect(paths)?;
         let searched = prep.searched;
@@ -1368,14 +1628,24 @@ where
             focused_context.as_deref(),
             tools_enabled,
         )?;
-        let msgs = build_messages(
-            &params.question,
-            &hits,
-            sys,
-            masker.as_mut(),
-            &prep.history,
-            searched,
-        );
+
+        // 历史送入自动压缩摘要前先统一脱敏，防止压缩请求泄漏明文敏感信息
+        let masked_raw_history: Vec<(String, String)> = match masker.as_mut() {
+            Some(m) => prep
+                .raw_history
+                .iter()
+                .map(|(q, a)| (m.mask(q), m.mask(a)))
+                .collect(),
+            None => prep.raw_history,
+        };
+        let masked_fallback_history: Vec<(String, String)> = match masker.as_mut() {
+            Some(m) => prep
+                .history
+                .iter()
+                .map(|(q, a)| (m.mask(q), m.mask(a)))
+                .collect(),
+            None => prep.history,
+        };
         if let Some(m) = &mut masker {
             m.save(&conn)?;
         }
@@ -1386,16 +1656,57 @@ where
             chunk_to_cite.insert(s.chunk_id.clone(), i + 1);
         }
         (
-            msgs,
+            hits,
+            sys,
             masker,
+            masked_raw_history,
+            masked_fallback_history,
             sources,
             chunk_to_cite,
             prep.skill_names,
             prep.note,
             tools_enabled,
             conv_ids,
+            searched,
         )
     };
+
+    // 1. 阶段 D：对话历史自动压缩摘要（超预算 75% 时先裁剪旧轮次，再用 Fast/Main 生成结构化 <compacted-summary>）
+    let hits_tokens: usize = hits.iter().map(|h| estimate_tokens(&h.text) + 12).sum();
+    let sys_and_ctx_tokens = estimate_tokens(&sys) + hits_tokens;
+    let question_tokens = estimate_tokens(&params.question);
+    let budget_tokens = if cfg.answer.context_budget_tokens > 0 {
+        cfg.answer.context_budget_tokens
+    } else {
+        DEFAULT_CONTEXT_BUDGET_TOKENS
+    };
+    let compaction = compact_history_if_needed(
+        &masked_raw_history,
+        masked_fallback_history,
+        sys_and_ctx_tokens,
+        question_tokens,
+        budget_tokens,
+        &router,
+        None,
+    )
+    .await;
+    if let Some(summary) = compaction.summary {
+        sys.push_str("\n\n# 较早对话压缩摘要\n");
+        sys.push_str(&summary);
+    }
+
+    let mut messages = build_messages(
+        &params.question,
+        &hits,
+        sys,
+        masker.as_mut(),
+        &compaction.recent_history,
+        searched,
+    );
+    if let Some(m) = &mut masker {
+        let conn = db::connect(paths)?;
+        m.save(&conn)?;
+    }
 
     on_event(StreamEvent::Meta {
         sources: sources.clone(),
@@ -1403,11 +1714,18 @@ where
         note: note.clone(),
     });
 
-    let tool_defs = if tools_enabled {
-        Some(agent_tool_defs())
+    let mut active_tools = if tools_enabled {
+        Some(core_tool_defs())
     } else {
         None
     };
+
+    let result_budget = if cfg.answer.result_budget_chars > 0 {
+        cfg.answer.result_budget_chars
+    } else {
+        compute_result_budget(budget_tokens.saturating_mul(3))
+    };
+    let mut result_store = ResultStore::new(result_budget);
 
     let mut unmasker = StreamUnmasker::new(masker);
     let mut final_text = String::new();
@@ -1427,7 +1745,7 @@ where
             json_mode: false,
             temperature: Some(cfg.answer.temperature),
             tools: if allow_tools_this_round {
-                tool_defs.clone()
+                active_tools.clone()
             } else {
                 None
             },
@@ -1449,7 +1767,7 @@ where
             break;
         }
 
-        // 执行本轮全部本地毫秒级工具调用（统一经过 Masker 脱敏）
+        // 执行本轮全部本地毫秒级工具调用（统一经过 Masker 脱敏 + 大结果 ResultStore 分页缓存）
         messages.push(ChatMessage::assistant_tool_calls(
             Some(turn.content),
             Some(turn.reasoning),
@@ -1460,26 +1778,54 @@ where
         {
             let conn = db::connect(paths)?;
             for tc in &turn.tool_calls {
-                let raw_result = execute_tool_call(
-                    &conn,
-                    cfg,
-                    embedder.as_ref(),
-                    tc,
-                    &mut sources,
-                    &mut chunk_to_cite,
-                );
-                let masked_result = match unmasker.masker_mut() {
-                    Some(m) => {
-                        let s = m.mask(&raw_result);
-                        m.save(&conn)?;
-                        s
+                let tool_output = match tc.function.name.as_str() {
+                    "read_result" => {
+                        let args: Value = serde_json::from_str(&tc.function.arguments)
+                            .unwrap_or_else(|_| json!({}));
+                        let rid = args.get("result_id").and_then(Value::as_str).unwrap_or("");
+                        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let limit = args
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .map(|v| v as usize);
+                        let query = args.get("query").and_then(Value::as_str);
+                        result_store.read(rid, offset, limit, query)
                     }
-                    None => raw_result,
+                    "request_tools" => {
+                        let args: Value = serde_json::from_str(&tc.function.arguments)
+                            .unwrap_or_else(|_| json!({}));
+                        let names = parse_str_array(&args, "names");
+                        if let Some(ref mut defs) = active_tools {
+                            unlock_extended_tools(defs, &names)
+                        } else {
+                            "当前未启用工具模式。".to_string()
+                        }
+                    }
+                    _ => {
+                        let raw_result = execute_tool_call(
+                            paths,
+                            &conn,
+                            cfg,
+                            embedder.as_ref(),
+                            tc,
+                            &mut sources,
+                            &mut chunk_to_cite,
+                        );
+                        let masked_result = match unmasker.masker_mut() {
+                            Some(m) => {
+                                let s = m.mask(&raw_result);
+                                m.save(&conn)?;
+                                s
+                            }
+                            None => raw_result,
+                        };
+                        result_store.store_or_passthrough(&tc.function.name, masked_result)
+                    }
                 };
                 messages.push(ChatMessage::tool(
                     tc.id.clone(),
                     tc.function.name.clone(),
-                    masked_result,
+                    tool_output,
                 ));
             }
         }
