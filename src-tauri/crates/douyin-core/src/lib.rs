@@ -15,6 +15,7 @@ pub mod embedder;
 pub mod error;
 pub mod etl;
 pub mod index;
+pub mod interactions;
 pub mod llm;
 pub mod loader;
 pub mod masking;

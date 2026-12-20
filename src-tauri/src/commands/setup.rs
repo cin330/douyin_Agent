@@ -1,7 +1,8 @@
 //! SetupView 对应 IPC 服务与 Tauri 命令：配置读写、模型列表拉取、连通性测试。
 
 use crate::commands::{
-    AppConfigDto, ConnectionTestResult, EmbeddingConfigDto, LlmConfigDto, PrivacyConfigDto,
+    AppConfigDto, ConnectionTestResult, EmbeddingConfigDto, LlmConfigDto, NotificationConfigDto,
+    PrivacyConfigDto,
 };
 use crate::state::AppState;
 use douyin_core::config::{save_config as core_save_config, LlmConfig};
@@ -26,6 +27,10 @@ pub fn get_config_impl(state: &AppState) -> Result<AppConfigDto, String> {
             model: cfg.embedding.local_model,
             directory: cfg.embedding.model_dir.unwrap_or_default(),
         },
+        notifications: Some(NotificationConfigDto {
+            daily_memory_enabled: cfg.notifications.daily_memory_enabled,
+            fading_days: cfg.notifications.fading_days.max(1),
+        }),
     })
 }
 
@@ -55,6 +60,10 @@ pub fn save_config_impl(state: &AppState, dto: AppConfigDto) -> Result<(), Strin
     } else {
         Some(dir.to_string())
     };
+    if let Some(notif) = dto.notifications {
+        cfg.notifications.daily_memory_enabled = notif.daily_memory_enabled;
+        cfg.notifications.fading_days = notif.fading_days.clamp(7, 365);
+    }
 
     core_save_config(&cfg, &state.paths).map_err(|e| e.to_user_message())
 }

@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import type {
   AppBridge,
   AppConfig,
+  DailyNotificationPayload,
   LlmConfig,
   ProfileScopeOptions,
   StatsFilterOptions,
@@ -81,6 +82,27 @@ const desktop: AppBridge = {
   saveContactGroup: (name, convIds, id) =>
     invoke('save_contact_group', { ...(id ? { id } : {}), name, convIds }),
   deleteContactGroup: (id) => invoke('delete_contact_group', { id }),
+  getInteractionAnalytics: (year, opts) =>
+    invoke('get_interaction_analytics', {
+      year,
+      ...statsFilterArgs(opts),
+      ...(opts?.granularity ? { granularity: opts.granularity } : {}),
+    }),
+  getPeriodMessages: (startTs, endTs, opts) =>
+    invoke('get_period_messages', {
+      startTs,
+      endTs,
+      ...(opts?.convIds !== undefined && opts.convIds !== null ? { convIds: opts.convIds } : {}),
+      ...(opts?.limit != null ? { limit: opts.limit } : {}),
+    }),
+  getDailyMemoryCards: (opts) => {
+    const args: Record<string, unknown> = {}
+    if (opts?.convIds !== undefined && opts.convIds !== null) args.convIds = opts.convIds
+    if (opts?.referenceDate) args.referenceDate = opts.referenceDate
+    if (opts?.fadingDays != null) args.fadingDays = opts.fadingDays
+    return invoke('get_daily_memory_cards', args)
+  },
+  takePendingDailyReminder: () => invoke('take_pending_daily_reminder'),
   getReport: (year) => invoke('get_report', { year }),
   exportReport: (year) => invoke('export_report', { year }),
   listSessions: () => invoke('list_sessions'),
@@ -112,6 +134,14 @@ export async function onFileDrop(receive: (paths: string[]) => void) {
   const { getCurrentWebview } = await import('@tauri-apps/api/webview')
   return getCurrentWebview().onDragDropEvent(({ payload }) => {
     if (payload.type === 'drop') receive(payload.paths)
+  })
+}
+
+export async function onDailyMemoryOpen(receive: (payload: DailyNotificationPayload) => void) {
+  if (demo) return () => {}
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<DailyNotificationPayload>('open-daily-memory', (event) => {
+    if (event.payload) receive(event.payload)
   })
 }
 export const bridge: AppBridge = demo ? (await import('./demo')).default : desktop

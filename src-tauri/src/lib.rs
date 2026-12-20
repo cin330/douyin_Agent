@@ -60,7 +60,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 pub fn run() {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
 
     let state = state::AppState::resolve();
     install_panic_log(state.paths.logs());
@@ -89,14 +89,56 @@ pub fn run() {
         })
         .setup(|app| {
             let show = MenuItem::with_id(app, "show", "打开栖语", true, None::<&str>)?;
+            let daily = MenuItem::with_id(app, "daily_memory", "今日记忆提醒", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &daily, &quit])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("栖语")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
+                    "daily_memory" => {
+                        show_main_window(app);
+                        let state = app.state::<state::AppState>();
+                        if let Some(payload) = state.peek_daily_reminder() {
+                            let _ = app.emit("open-daily-memory", &payload);
+                        } else if let Ok(cards) =
+                            commands::memory::get_daily_memory_cards_impl(&state, None, None, None)
+                        {
+                            if let Some(first) = cards.on_this_day.first() {
+                                let payload = douyin_core::interactions::DailyNotificationPayload {
+                                    date: cards.reference_date,
+                                    title: "栖语 · 今日记忆提醒".to_string(),
+                                    body: String::new(),
+                                    card_id: first.id.clone(),
+                                    conv_id: first.conv_id.clone(),
+                                    start_ts: first.start_ts,
+                                    end_ts: first.end_ts,
+                                    drawer_title: format!(
+                                        "那年今日 · {}（{}年前 · {}）",
+                                        first.date, first.years_ago, first.contact_name
+                                    ),
+                                };
+                                let _ = app.emit("open-daily-memory", &payload);
+                            } else if let Some(first) = cards.fading_contacts.first() {
+                                let payload = douyin_core::interactions::DailyNotificationPayload {
+                                    date: cards.reference_date,
+                                    title: "栖语 · 今日记忆提醒".to_string(),
+                                    body: String::new(),
+                                    card_id: first.id.clone(),
+                                    conv_id: first.conv_id.clone(),
+                                    start_ts: first.last_window_start_ts,
+                                    end_ts: first.last_window_end_ts,
+                                    drawer_title: format!(
+                                        "上次与 {} 的对话（{}）",
+                                        first.contact_name, first.last_date
+                                    ),
+                                };
+                                let _ = app.emit("open-daily-memory", &payload);
+                            }
+                        }
+                    }
                     "quit" => {
                         let state = app.state::<state::AppState>();
                         state.tasks.cancel_all();
@@ -130,6 +172,23 @@ pub fn run() {
                     let _ = state.evict_idle_embedder();
                 }
             });
+
+            // 每日记忆托盘提醒巡检（仅当用户在设置中主动开启时生效，隐藏正文，同一天不重复推送）
+            let reminder_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1800));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let state = reminder_handle.state::<state::AppState>();
+                    if let Ok(Some(payload)) =
+                        commands::memory::check_daily_memory_notification_impl(&state, None)
+                    {
+                        notify_safe(&reminder_handle, &payload.title, &payload.body);
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -145,6 +204,10 @@ pub fn run() {
             commands::memory::list_contact_groups,
             commands::memory::save_contact_group,
             commands::memory::delete_contact_group,
+            commands::memory::get_interaction_analytics,
+            commands::memory::get_period_messages,
+            commands::memory::get_daily_memory_cards,
+            commands::memory::take_pending_daily_reminder,
             commands::memory::get_report,
             commands::memory::export_report,
             commands::chat::list_sessions,

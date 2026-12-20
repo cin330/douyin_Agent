@@ -4,6 +4,7 @@ import {
   bridge,
   type AvailableContact,
   type ContactGroup,
+  type DailyNotificationPayload,
   type IndexPhase,
   type OverviewData,
   type ScopeMode,
@@ -86,6 +87,7 @@ export const useApp = defineStore('app', () => {
   const availableContacts = ref<AvailableContact[]>([])
   const contactGroups = ref<ContactGroup[]>([])
   const groupsLoaded = ref(false)
+  const pendingReminderTarget = ref<DailyNotificationPayload | null>(null)
   const stats = ref<StatsData>()
   const error = ref('')
   const loading = ref(false)
@@ -458,6 +460,7 @@ export const useApp = defineStore('app', () => {
     scopeLabel,
     availableContacts,
     contactGroups,
+    pendingReminderTarget,
     loadContactGroups,
     saveContactGroup,
     deleteContactGroup,

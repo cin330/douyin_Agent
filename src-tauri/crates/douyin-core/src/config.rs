@@ -546,6 +546,27 @@ impl Default for CollectorConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotificationConfig {
+    /// 每日「那年今日 / 渐淡提醒」托盘通知开关（默认关闭，用户主动开启后生效）
+    pub daily_memory_enabled: bool,
+    /// 渐淡提醒天数阈值（历史高频对象最近 N 天未联系时提醒，默认 30 天）
+    pub fading_days: i64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            daily_memory_enabled: false,
+            fading_days: 30,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 fn default_ai_mode() -> String {
     "balanced".to_string()
 }
@@ -565,6 +586,7 @@ pub struct AppConfig {
     pub profile: ProfileConfig,
     pub privacy: PrivacyConfig,
     pub collector: CollectorConfig,
+    pub notifications: NotificationConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
     /// 保留用户或旧版配置中的未知顶层字段，避免升级丢失配置。
@@ -586,6 +608,7 @@ impl Default for AppConfig {
             profile: ProfileConfig::default(),
             privacy: PrivacyConfig::default(),
             collector: CollectorConfig::default(),
+            notifications: NotificationConfig::default(),
             owner_id: None,
             extra: BTreeMap::new(),
         }

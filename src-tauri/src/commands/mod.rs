@@ -50,10 +50,19 @@ pub struct EmbeddingConfigDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NotificationConfigDto {
+    pub daily_memory_enabled: bool,
+    pub fading_days: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfigDto {
     pub llm: LlmConfigDto,
     pub privacy: PrivacyConfigDto,
     pub embedding: EmbeddingConfigDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<NotificationConfigDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
