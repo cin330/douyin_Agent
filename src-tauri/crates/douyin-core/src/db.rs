@@ -199,6 +199,21 @@ CREATE TABLE IF NOT EXISTS episodes (
 );
 CREATE INDEX IF NOT EXISTS idx_episodes_conv_ts
     ON episodes(conv_id, start_ts);
+
+CREATE TABLE IF NOT EXISTS persons (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS person_conversations (
+    person_id TEXT NOT NULL,
+    conv_id   TEXT NOT NULL,
+    PRIMARY KEY (person_id, conv_id)
+);
+CREATE INDEX IF NOT EXISTS idx_person_conversations_conv
+    ON person_conversations(conv_id);
 "#;
 
 const MIGRATIONS: &[(&str, &str, &str)] = &[

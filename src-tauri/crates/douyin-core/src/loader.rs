@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::Result;
 use crate::etl::{
     clean_message, normalize_text_value, normalize_ts, parse_msg_type, parse_share, take_chars,
-    Cleaned, ShareInfo, TEXT,
+    Cleaned, ShareInfo, EMOJI, FILE, IMAGE, LOCATION, SHARE, SYSTEM, TEXT, VIDEO, VOICE,
 };
 use regex::Regex;
 use rusqlite::{params, Connection};
@@ -25,6 +25,36 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SUFFIXES: &[&str] = &["jsonl", "json"];
+
+/// 归一化多平台标识符，确保跨平台会话与消息 ID 拥有稳定且互不冲突的前缀命名空间。
+pub fn normalize_platform(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "" => "chat".to_string(),
+        "douyin" | "dy" | "tiktok_cn" | "抖音" => "douyin".to_string(),
+        "wechat" | "wx" | "weixin" | "微信" => "wechat".to_string(),
+        "qq" | "tim" | "ntqq" => "qq".to_string(),
+        "telegram" | "tg" => "telegram".to_string(),
+        _ => lower,
+    }
+}
+
+/// 从带前缀的 `conv_id`（如 `wechat:wxid_01`、`telegram:1001`）提取归一化平台标识。
+pub fn platform_from_conv_id(conv_id: &str) -> String {
+    let prefix = conv_id.split(':').next().unwrap_or("chat");
+    normalize_platform(prefix)
+}
+
+/// 返回平台的中文展示标签。
+pub fn platform_label(platform: &str) -> &'static str {
+    match normalize_platform(platform).as_str() {
+        "douyin" => "抖音",
+        "wechat" => "微信",
+        "qq" => "QQ",
+        "telegram" => "Telegram",
+        _ => "其他",
+    }
+}
 
 fn private_name_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -368,6 +398,12 @@ fn parse_file(path: &Path, report: &mut ImportReport) -> std::result::Result<Par
         let Value::Object(mut root) = doc else {
             return Err("JSON 顶层应该是对象".to_string());
         };
+
+        // 优先识别多平台原生导出格式（Telegram Desktop / 微信 / QQ），转换为统一 ChatLab 记录流
+        if let Some(adapted) = adapt_native_platform_json(&root, path, report) {
+            return Ok(adapted);
+        }
+
         let members = root.remove("members");
         let messages = root.remove("messages");
 
@@ -421,16 +457,511 @@ fn sha1_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+fn telegram_text(val: Option<&Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => {
+            let mut out = String::new();
+            for item in arr {
+                match item {
+                    Value::String(s) => out.push_str(s),
+                    Value::Object(obj) => {
+                        if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                            out.push_str(t);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        other => normalize_text_value(other),
+    }
+}
+
+fn qq_elements_text(val: Option<&Value>) -> String {
+    let Some(Value::Array(arr)) = val else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for el in arr {
+        let Some(obj) = el.as_object() else {
+            continue;
+        };
+        if let Some(t) = obj
+            .get("text")
+            .or_else(|| obj.get("content"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(t.to_string());
+            continue;
+        }
+        match obj.get("type").and_then(Value::as_str).unwrap_or("") {
+            "image" | "pic" => parts.push("[图片]".to_string()),
+            "voice" | "ptt" => parts.push("[语音]".to_string()),
+            "video" => parts.push("[视频]".to_string()),
+            "face" | "emoji" | "marketFace" => parts.push("[表情]".to_string()),
+            "file" => parts.push("[文件]".to_string()),
+            _ => {}
+        }
+    }
+    parts.join(" ")
+}
+
+fn bool_or_int_flag(v: Option<&Value>) -> Option<bool> {
+    match v {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Number(n)) => n.as_i64().map(|x| x != 0),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Some(true),
+            "0" | "false" | "no" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 检测并适配原生微信、QQ、Telegram JSON 导出文件为标准 ChatLab 记录流。
+/// 若为标准 ChatLab（含 `meta` 对象）则返回 `None` 交由原逻辑处理。
+fn adapt_native_platform_json(
+    root: &Map<String, Value>,
+    path: &Path,
+    report: &mut ImportReport,
+) -> Option<Parsed> {
+    if root.get("meta").and_then(Value::as_object).is_some() {
+        return None;
+    }
+    let msgs = root.get("messages").and_then(Value::as_array)?;
+    let explicit_platform = root
+        .get("platform")
+        .and_then(Value::as_str)
+        .map(normalize_platform);
+
+    let is_telegram = explicit_platform.as_deref() == Some("telegram")
+        || matches!(
+            root.get("type").and_then(Value::as_str),
+            Some(
+                "personal_chat"
+                    | "private_group"
+                    | "public_supergroup"
+                    | "private_supergroup"
+                    | "saved_messages"
+            )
+        )
+        || msgs
+            .iter()
+            .any(|m| m.get("date_unixtime").is_some() || m.get("from_id").is_some());
+
+    let is_wechat = !is_telegram
+        && (explicit_platform.as_deref() == Some("wechat")
+            || root.contains_key("wxid")
+            || root.contains_key("talker")
+            || msgs.iter().any(|m| {
+                m.get("StrContent").is_some()
+                    || m.get("CreateTime").is_some()
+                    || m.get("msgSvrId").is_some()
+                    || m.get("is_sender").is_some()
+                    || m.get("IsSender").is_some()
+            }));
+
+    let is_qq = !is_telegram
+        && !is_wechat
+        && (explicit_platform.as_deref() == Some("qq")
+            || root.contains_key("uin")
+            || root.contains_key("peerUid")
+            || root.contains_key("groupCode")
+            || msgs.iter().any(|m| {
+                m.get("senderUin").is_some()
+                    || m.get("senderUid").is_some()
+                    || m.get("msgSeq").is_some()
+            }));
+
+    if !is_telegram && !is_wechat && !is_qq {
+        return None;
+    }
+
+    let mut parsed = Parsed::default();
+    let fallback_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    if is_telegram {
+        let conv_raw_id = value_as_id(root.get("id").or_else(|| root.get("chat_id")));
+        let conv_name = {
+            let n = normalize_text_value(root.get("name"));
+            if n.is_empty() { fallback_name } else { n }
+        };
+        let conv_type = match root.get("type").and_then(Value::as_str).unwrap_or("personal_chat") {
+            "private_group" | "public_supergroup" | "private_supergroup" | "group" => "group",
+            _ => "private",
+        };
+        let owner_id = value_as_id(
+            root.get("owner_id")
+                .or_else(|| root.get("self_id"))
+                .or_else(|| root.get("ownerId")),
+        );
+
+        let mut meta = Map::new();
+        meta.insert("platform".into(), Value::String("telegram".into()));
+        meta.insert("type".into(), Value::String(conv_type.into()));
+        meta.insert("name".into(), Value::String(conv_name));
+        if !conv_raw_id.is_empty() {
+            meta.insert("convId".into(), Value::String(conv_raw_id));
+        }
+        if !owner_id.is_empty() {
+            meta.insert("ownerId".into(), Value::String(owner_id));
+        }
+        let mut header = Map::new();
+        header.insert("_type".into(), Value::String("header".into()));
+        header.insert("meta".into(), Value::Object(meta));
+        process_record(header, &mut parsed, report);
+
+        // 预先索引每条消息正文用于 reply_to_message_id 引用还原
+        let mut by_id: HashMap<String, (String, String)> = HashMap::new();
+        for item in msgs {
+            let Some(obj) = item.as_object() else { continue };
+            let mid = value_as_id(obj.get("id"));
+            if !mid.is_empty() {
+                let author = normalize_text_value(obj.get("from"));
+                let text = telegram_text(obj.get("text"));
+                by_id.insert(mid, (author, text));
+            }
+        }
+
+        for item in msgs {
+            let Some(obj) = item.as_object() else {
+                report.bad_lines += 1;
+                continue;
+            };
+            let tg_kind = obj.get("type").and_then(Value::as_str).unwrap_or("message");
+            let mut rec = Map::new();
+            rec.insert("_type".into(), Value::String("message".into()));
+            let mid = value_as_id(obj.get("id"));
+            if !mid.is_empty() {
+                rec.insert("platformMessageId".into(), Value::String(mid));
+            }
+            let ts_val = obj
+                .get("date_unixtime")
+                .or_else(|| obj.get("timestamp"))
+                .or_else(|| obj.get("date"));
+            if let Some(tv) = ts_val {
+                rec.insert("timestamp".into(), tv.clone());
+            }
+            let sender = {
+                let fid = value_as_id(obj.get("from_id").or_else(|| obj.get("actor_id")));
+                if !fid.is_empty() {
+                    fid
+                } else {
+                    normalize_text_value(obj.get("from"))
+                }
+            };
+            let sender_name = normalize_text_value(obj.get("from").or_else(|| obj.get("actor")));
+            rec.insert("sender".into(), Value::String(sender));
+            rec.insert("accountName".into(), Value::String(sender_name));
+
+            if tg_kind == "service" {
+                rec.insert("type".into(), Value::Number(SYSTEM.into()));
+                rec.insert("content".into(), Value::String("[系统消息]".into()));
+                process_record(rec, &mut parsed, report);
+                continue;
+            }
+
+            let media_type = obj.get("media_type").and_then(Value::as_str).unwrap_or("");
+            let mut text = telegram_text(obj.get("text"));
+            let mtype = if media_type == "voice_message" || media_type == "audio_file" {
+                if text.is_empty() {
+                    text = "[语音]".to_string();
+                } else {
+                    text = format!("[语音] {}", text);
+                }
+                VOICE
+            } else if media_type == "sticker" || media_type == "animation" {
+                if text.is_empty() {
+                    text = obj
+                        .get("sticker_emoji")
+                        .and_then(Value::as_str)
+                        .unwrap_or("[表情]")
+                        .to_string();
+                }
+                EMOJI
+            } else if media_type == "video_file" || media_type == "video_message" {
+                if text.is_empty() {
+                    text = "[视频]".to_string();
+                }
+                VIDEO
+            } else if obj.get("photo").is_some() {
+                if text.is_empty() {
+                    text = "[图片]".to_string();
+                }
+                IMAGE
+            } else if obj.get("file").is_some() {
+                if text.is_empty() {
+                    text = "[文件]".to_string();
+                }
+                FILE
+            } else if obj.get("location_information").is_some() {
+                if text.is_empty() {
+                    text = "[位置]".to_string();
+                }
+                LOCATION
+            } else {
+                TEXT
+            };
+
+            if let Some(reply_id) = obj.get("reply_to_message_id").map(|v| value_as_id(Some(v))) {
+                if let Some((ra, rc)) = by_id.get(&reply_id) {
+                    if !rc.is_empty() {
+                        let mut reply_obj = Map::new();
+                        reply_obj.insert("replyToAuthor".into(), Value::String(ra.clone()));
+                        reply_obj.insert("replyToContent".into(), Value::String(rc.clone()));
+                        rec.insert("replyTo".into(), Value::Object(reply_obj));
+                    }
+                }
+            }
+
+            rec.insert("type".into(), Value::Number(mtype.into()));
+            rec.insert("content".into(), Value::String(text));
+            process_record(rec, &mut parsed, report);
+        }
+        return Some(parsed);
+    }
+
+    if is_wechat {
+        let conv_raw_id = value_as_id(
+            root.get("wxid")
+                .or_else(|| root.get("talker"))
+                .or_else(|| root.get("chat_id"))
+                .or_else(|| root.get("convId"))
+                .or_else(|| root.get("id")),
+        );
+        let conv_name = {
+            let n = normalize_text_value(
+                root.get("remark")
+                    .or_else(|| root.get("nickname"))
+                    .or_else(|| root.get("name")),
+            );
+            if n.is_empty() { fallback_name } else { n }
+        };
+        let is_group = bool_or_int_flag(root.get("is_group")).unwrap_or_else(|| {
+            conv_raw_id.ends_with("@chatroom")
+                || root.get("type").and_then(Value::as_str) == Some("group")
+        });
+        let explicit_owner = value_as_id(
+            root.get("ownerId")
+                .or_else(|| root.get("owner_id"))
+                .or_else(|| root.get("self_wxid")),
+        );
+        let uses_is_sender = msgs.iter().any(|m| {
+            m.get("is_sender").is_some() || m.get("IsSender").is_some() || m.get("isSend").is_some()
+        });
+        let effective_owner = if !explicit_owner.is_empty() {
+            explicit_owner
+        } else if uses_is_sender {
+            "wechat_self".to_string()
+        } else {
+            String::new()
+        };
+
+        let mut meta = Map::new();
+        meta.insert("platform".into(), Value::String("wechat".into()));
+        meta.insert(
+            "type".into(),
+            Value::String(if is_group { "group" } else { "private" }.into()),
+        );
+        meta.insert("name".into(), Value::String(conv_name.clone()));
+        if !conv_raw_id.is_empty() {
+            meta.insert("convId".into(), Value::String(conv_raw_id.clone()));
+        }
+        if !effective_owner.is_empty() {
+            meta.insert("ownerId".into(), Value::String(effective_owner.clone()));
+        }
+        let mut header = Map::new();
+        header.insert("_type".into(), Value::String("header".into()));
+        header.insert("meta".into(), Value::Object(meta));
+        process_record(header, &mut parsed, report);
+
+        for item in msgs {
+            let Some(obj) = item.as_object() else {
+                report.bad_lines += 1;
+                continue;
+            };
+            let mut rec = Map::new();
+            rec.insert("_type".into(), Value::String("message".into()));
+            let mid = value_as_id(
+                obj.get("platformMessageId")
+                    .or_else(|| obj.get("msgSvrId"))
+                    .or_else(|| obj.get("localId"))
+                    .or_else(|| obj.get("id")),
+            );
+            if !mid.is_empty() {
+                rec.insert("platformMessageId".into(), Value::String(mid));
+            }
+            if let Some(tv) = obj
+                .get("timestamp")
+                .or_else(|| obj.get("createTime"))
+                .or_else(|| obj.get("CreateTime"))
+                .or_else(|| obj.get("StrTime"))
+            {
+                rec.insert("timestamp".into(), tv.clone());
+            }
+            let is_sender = bool_or_int_flag(
+                obj.get("is_sender")
+                    .or_else(|| obj.get("IsSender"))
+                    .or_else(|| obj.get("isSend")),
+            );
+            let sender = if is_sender == Some(true) && !effective_owner.is_empty() {
+                effective_owner.clone()
+            } else {
+                let s = value_as_id(
+                    obj.get("sender")
+                        .or_else(|| obj.get("talker"))
+                        .or_else(|| obj.get("from")),
+                );
+                if !s.is_empty() { s } else { conv_raw_id.clone() }
+            };
+            let sender_name = if is_sender == Some(true) {
+                "我".to_string()
+            } else {
+                let sn = normalize_text_value(
+                    obj.get("sender_name")
+                        .or_else(|| obj.get("nickName"))
+                        .or_else(|| obj.get("accountName")),
+                );
+                if !sn.is_empty() { sn } else { conv_name.clone() }
+            };
+            rec.insert("sender".into(), Value::String(sender));
+            rec.insert("accountName".into(), Value::String(sender_name));
+
+            let raw_type = obj
+                .get("type")
+                .or_else(|| obj.get("Type"))
+                .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .unwrap_or(1);
+            let mtype = match raw_type {
+                0 | 1 => TEXT,
+                3 => IMAGE,
+                34 => VOICE,
+                43 => VIDEO,
+                47 => EMOJI,
+                48 => LOCATION,
+                49 => SHARE,
+                10000 | 10002 => SYSTEM,
+                _ => TEXT,
+            };
+            let content = normalize_text_value(
+                obj.get("content")
+                    .or_else(|| obj.get("StrContent"))
+                    .or_else(|| obj.get("msg")),
+            );
+            rec.insert("type".into(), Value::Number(mtype.into()));
+            rec.insert("content".into(), Value::String(content));
+            process_record(rec, &mut parsed, report);
+        }
+        return Some(parsed);
+    }
+
+    // QQ JSON 导出适配
+    let conv_raw_id = value_as_id(
+        root.get("uin")
+            .or_else(|| root.get("peerUid"))
+            .or_else(|| root.get("groupCode"))
+            .or_else(|| root.get("chatId"))
+            .or_else(|| root.get("id")),
+    );
+    let conv_name = {
+        let n = normalize_text_value(
+            root.get("remark")
+                .or_else(|| root.get("peerName"))
+                .or_else(|| root.get("name")),
+        );
+        if n.is_empty() { fallback_name } else { n }
+    };
+    let is_group = root.contains_key("groupCode")
+        || matches!(root.get("chatType").and_then(Value::as_str), Some("group"))
+        || root.get("chatType").and_then(Value::as_i64) == Some(2)
+        || root.get("type").and_then(Value::as_str) == Some("group");
+    let owner_id = value_as_id(
+        root.get("selfUin")
+            .or_else(|| root.get("selfUid"))
+            .or_else(|| root.get("ownerId")),
+    );
+
+    let mut meta = Map::new();
+    meta.insert("platform".into(), Value::String("qq".into()));
+    meta.insert(
+        "type".into(),
+        Value::String(if is_group { "group" } else { "private" }.into()),
+    );
+    meta.insert("name".into(), Value::String(conv_name.clone()));
+    if !conv_raw_id.is_empty() {
+        meta.insert("convId".into(), Value::String(conv_raw_id));
+    }
+    if !owner_id.is_empty() {
+        meta.insert("ownerId".into(), Value::String(owner_id));
+    }
+    let mut header = Map::new();
+    header.insert("_type".into(), Value::String("header".into()));
+    header.insert("meta".into(), Value::Object(meta));
+    process_record(header, &mut parsed, report);
+
+    for item in msgs {
+        let Some(obj) = item.as_object() else {
+            report.bad_lines += 1;
+            continue;
+        };
+        let mut rec = Map::new();
+        rec.insert("_type".into(), Value::String("message".into()));
+        let mid = value_as_id(
+            obj.get("platformMessageId")
+                .or_else(|| obj.get("msgId"))
+                .or_else(|| obj.get("msgSeq"))
+                .or_else(|| obj.get("id")),
+        );
+        if !mid.is_empty() {
+            rec.insert("platformMessageId".into(), Value::String(mid));
+        }
+        if let Some(tv) = obj
+            .get("timestamp")
+            .or_else(|| obj.get("msgTime"))
+            .or_else(|| obj.get("time"))
+        {
+            rec.insert("timestamp".into(), tv.clone());
+        }
+        let sender = value_as_id(
+            obj.get("senderUin")
+                .or_else(|| obj.get("senderUid"))
+                .or_else(|| obj.get("sender")),
+        );
+        let sender_name = normalize_text_value(
+            obj.get("senderName")
+                .or_else(|| obj.get("senderNick"))
+                .or_else(|| obj.get("accountName")),
+        );
+        rec.insert("sender".into(), Value::String(sender));
+        rec.insert("accountName".into(), Value::String(sender_name));
+
+        let mut content = normalize_text_value(obj.get("content").or_else(|| obj.get("text")));
+        if content.is_empty() {
+            content = qq_elements_text(obj.get("elements"));
+        }
+        let mtype = parse_msg_type(obj.get("type"));
+        rec.insert("type".into(), Value::Number(mtype.into()));
+        rec.insert("content".into(), Value::String(content));
+        process_record(rec, &mut parsed, report);
+    }
+
+    Some(parsed)
+}
+
 fn conv_identity(parsed: &Parsed, path: &Path, owner: Option<&str>) -> (String, String, String) {
     let meta = parsed.header.get("meta").and_then(Value::as_object);
-    let platform = {
-        let p = normalize_text_value(meta.and_then(|m| m.get("platform")));
-        if p.is_empty() {
-            "chat".to_string()
-        } else {
-            p
-        }
-    };
+    let platform = normalize_platform(&normalize_text_value(
+        meta.and_then(|m| m.get("platform")),
+    ));
     let conv_type = if meta
         .and_then(|m| m.get("type"))
         .and_then(Value::as_str)
@@ -881,5 +1412,142 @@ mod tests {
         assert_eq!(r2[0].added, 0);
         assert_eq!(r2[0].updated, 0);
         assert_eq!(r2[0].duplicates, 2);
+    }
+
+    #[test]
+    fn multi_platform_adapters_prevent_id_collision_and_are_idempotent() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_data_dir(dir.path());
+
+        // 四个平台故意使用完全相同的数值会话 ID "1001" 与消息 ID "42"，验证零冲突与来源保留
+        let dy_file = dir.path().join("douyin.jsonl");
+        fs::write(
+            &dy_file,
+            concat!(
+                r#"{"_type":"header","meta":{"platform":"douyin","type":"private","name":"林夏","convId":"1001","ownerId":"u_me"}}"#,
+                "\n",
+                r#"{"_type":"message","platformMessageId":"42","sender":"u_dy","accountName":"林夏","timestamp":1746000000,"type":0,"content":"抖音发来一条视频"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let wx_file = dir.path().join("wechat.json");
+        fs::write(
+            &wx_file,
+            serde_json::json!({
+                "platform": "wechat",
+                "wxid": "1001",
+                "remark": "林夏微信",
+                "messages": [
+                    {
+                        "msgSvrId": "42",
+                        "is_sender": 0,
+                        "nickName": "林夏微信",
+                        "CreateTime": 1746000100,
+                        "Type": 1,
+                        "StrContent": "微信约周末喝咖啡"
+                    },
+                    {
+                        "msgSvrId": "43",
+                        "is_sender": 1,
+                        "CreateTime": 1746000200,
+                        "Type": 1,
+                        "StrContent": "好呀，周六下午见"
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let qq_file = dir.path().join("qq.json");
+        fs::write(
+            &qq_file,
+            serde_json::json!({
+                "platform": "qq",
+                "uin": "1001",
+                "peerName": "林夏QQ",
+                "selfUin": "9999",
+                "messages": [
+                    {
+                        "msgId": "42",
+                        "senderUin": "1001",
+                        "senderName": "林夏QQ",
+                        "msgTime": 1746000300,
+                        "elements": [{ "type": "text", "text": "QQ 传你一张路线图" }]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let tg_file = dir.path().join("telegram.json");
+        fs::write(
+            &tg_file,
+            serde_json::json!({
+                "name": "LinXia TG",
+                "type": "personal_chat",
+                "id": 1001,
+                "owner_id": "user_me",
+                "messages": [
+                    {
+                        "id": 42,
+                        "type": "message",
+                        "date_unixtime": "1746000400",
+                        "from": "LinXia TG",
+                        "from_id": "user_1001",
+                        "text": ["Telegram 发来链接 ", { "type": "link", "text": "https://example.org/map" }]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let files = vec![dy_file.clone(), wx_file.clone(), qq_file.clone(), tg_file.clone()];
+        let (reports, _) = import_paths(&files, &paths, None, false).unwrap();
+        assert_eq!(reports.len(), 4);
+        assert!(reports.iter().all(|r| r.error.is_none()));
+
+        let conv_ids: Vec<&str> = reports.iter().map(|r| r.conv_id.as_str()).collect();
+        assert_eq!(
+            conv_ids,
+            vec!["douyin:1001", "wechat:1001", "qq:1001", "telegram:1001"]
+        );
+
+        let conn = db::open_readonly(&paths).unwrap().unwrap();
+        let total_convs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))
+            .unwrap();
+        let total_msgs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_convs, 4);
+        assert_eq!(total_msgs, 5);
+
+        // 校验每条原话均带有对应平台命名空间且内容完整保留
+        let wx_me: i64 = conn
+            .query_row(
+                "SELECT is_me FROM messages WHERE id = 'wechat:1001#43'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wx_me, 1);
+
+        let tg_text: String = conn
+            .query_row(
+                "SELECT content FROM messages WHERE id = 'telegram:1001#42'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tg_text.contains("Telegram 发来链接"));
+
+        // 重复导入四平台文件，严格幂等（added == 0）
+        let (re_reports, _) = import_paths(&files, &paths, None, false).unwrap();
+        assert!(re_reports.iter().all(|r| r.added == 0 && r.error.is_none()));
     }
 }

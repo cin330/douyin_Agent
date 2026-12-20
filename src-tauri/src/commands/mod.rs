@@ -149,6 +149,7 @@ pub struct AvailableContactDto {
     pub name: String,
     pub messages: i64,
     pub is_group: bool,
+    pub platform: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +176,10 @@ pub struct OriginalDto {
     pub mine: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conv_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

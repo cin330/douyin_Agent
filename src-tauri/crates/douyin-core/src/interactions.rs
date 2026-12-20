@@ -10,6 +10,7 @@ use crate::config::NotificationConfig;
 use crate::db;
 use crate::error::Result;
 use crate::etl::take_chars;
+use crate::loader::platform_from_conv_id;
 use crate::stats::{append_filter_sql, SlotMessage, StatsFilter, REPLY_MAX_GAP, SILENCE_GAP};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, TimeZone, Timelike, Weekday};
 use rusqlite::{types::Value as SqlValue, Connection};
@@ -1247,7 +1248,7 @@ pub fn period_messages(
         include_groups: filter.include_groups,
     };
     let mut sql = String::from(
-        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content
+        "SELECT m.ts, m.is_me, m.sender_name, c.name, m.content, m.conv_id
          FROM messages m JOIN conversations c ON c.id = m.conv_id WHERE 1=1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
@@ -1263,12 +1264,13 @@ pub fn period_messages(
             r.get::<_, Option<String>>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (ts, is_me_int, sender_name, conv_name, content) = row?;
+        let (ts, is_me_int, sender_name, conv_name, content, conv_id) = row?;
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
         };
@@ -1278,11 +1280,14 @@ pub fn period_messages(
         } else {
             sender_name.filter(|s| !s.is_empty()).unwrap_or(conv_name)
         };
+        let platform = platform_from_conv_id(&conv_id);
         out.push(SlotMessage {
             sender,
             time: dt.format("%Y-%m-%d %H:%M").to_string(),
             text: content,
             mine,
+            conv_id: Some(conv_id),
+            platform: Some(platform),
         });
     }
     out.reverse();
