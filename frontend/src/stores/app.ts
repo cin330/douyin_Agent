@@ -14,6 +14,7 @@ import {
   type TaskProgressEvent,
   type TaskStartRequest,
 } from '../api/bridge'
+import { markChangelogSeen } from '../changelog'
 
 export const fmt = (n: number) => n.toLocaleString('zh-CN')
 export const failure = (err: unknown) => {
@@ -96,6 +97,14 @@ export const useApp = defineStore('app', () => {
   const error = ref('')
   const loading = ref(false)
   const notice = ref('')
+  const changelogOpen = ref(false)
+  function openChangelog() {
+    changelogOpen.value = true
+  }
+  function dismissChangelog() {
+    changelogOpen.value = false
+    markChangelogSeen()
+  }
   let timeout: number
   function toast(msg: string) {
     notice.value = msg
@@ -530,6 +539,9 @@ export const useApp = defineStore('app', () => {
     refresh,
     toast,
     notice,
+    changelogOpen,
+    openChangelog,
+    dismissChangelog,
     task,
     taskKind,
     lastTaskReq,

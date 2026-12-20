@@ -8,6 +8,7 @@ use crate::state::AppState;
 use douyin_core::config::{save_config as core_save_config, LlmConfig};
 use douyin_core::llm::LlmClient;
 use douyin_core::providers::find_models;
+use douyin_core::updater::{self, UpdateCheckResult};
 
 pub fn get_config_impl(state: &AppState) -> Result<AppConfigDto, String> {
     let cfg = state.load_config()?;
@@ -107,6 +108,35 @@ pub async fn list_models_impl(state: &AppState, dto: LlmConfigDto) -> Result<Vec
         .await
         .map_err(|e| e.to_user_message())?;
     Ok(models)
+}
+
+pub async fn check_update_impl(state: &AppState) -> Result<UpdateCheckResult, String> {
+    let cfg = state.load_config()?;
+    if cfg.is_local_privacy_mode() {
+        return Err(
+            "当前处于本地隐私模式，已禁止联网检查更新；请手动访问 GitHub Releases 页面查看新版本。"
+                .to_string(),
+        );
+    }
+    updater::check_for_updates(None, None, None)
+        .await
+        .map_err(|e| e.to_user_message())
+}
+
+pub fn open_release_url_impl(url: String) -> Result<(), String> {
+    updater::open_external_release_url(&url).map_err(|e| e.to_user_message())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn check_update(state: tauri::State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    check_update_impl(&state).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn open_release_url(url: String) -> Result<(), String> {
+    open_release_url_impl(url)
 }
 
 #[cfg(feature = "desktop")]

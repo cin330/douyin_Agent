@@ -31,4 +31,5 @@ pub mod skills;
 pub mod stats;
 pub mod tasks;
 pub mod textutil;
+pub mod updater;
 pub mod video_topics;

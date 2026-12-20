@@ -15,6 +15,22 @@ export interface NotificationConfig {
   dailyMemoryEnabled: boolean
   fadingDays: number
 }
+export interface ReleaseAsset {
+  name: string
+  size: number
+  downloadUrl: string
+}
+export interface UpdateCheckResult {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseName: string
+  releaseNotes: string
+  releaseUrl: string
+  publishedAt?: string | null
+  installerAsset?: ReleaseAsset | null
+  checkedAt: number
+}
 export interface AppConfig {
   llm: LlmConfig
   privacy: { masking: boolean; includeGroups: boolean }
@@ -458,6 +474,8 @@ export interface AppBridge {
   saveConfig(cfg: AppConfig): Promise<void>
   testLlmConnection(cfg: LlmConfig): Promise<{ ok: boolean; message: string }>
   listModels(cfg: LlmConfig): Promise<string[]>
+  checkUpdate(): Promise<UpdateCheckResult>
+  openReleaseUrl(url: string): Promise<void>
   getStats(year: number | null, opts?: StatsFilterOptions): Promise<StatsData>
   getSlot(
     year: number | null,

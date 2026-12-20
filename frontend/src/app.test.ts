@@ -9,6 +9,13 @@ import SyncView from './views/SyncView.vue'
 import SetupView from './views/SetupView.vue'
 import ChatView from './views/ChatView.vue'
 import MarkdownStream from './components/MarkdownStream.vue'
+import ChangelogModal from './components/ChangelogModal.vue'
+import {
+  CHANGELOG_STORAGE_KEY,
+  LATEST_ANNOUNCEMENT,
+  shouldShowChangelog,
+  markChangelogSeen,
+} from './changelog'
 import { router } from './router'
 import { useChat } from './stores/chat'
 import { useApp, failure, formatReplyDuration } from './stores/app'
@@ -619,5 +626,67 @@ describe('页面交互与错误恢复', () => {
     expect(app.persons.some((p) => p.id === saved.id)).toBe(false)
     expect(app.activePersonId).toBeNull()
     expect(app.activeConvIds?.length).toBe(1)
+  })
+
+  it('更新公告弹框首次自动展示全部更新点，关闭后记录已读，并支持检查更新', async () => {
+    localStorage.removeItem(CHANGELOG_STORAGE_KEY)
+    expect(shouldShowChangelog()).toBe(true)
+
+    const spyCheck = vi.spyOn(bridge, 'checkUpdate').mockResolvedValue({
+      currentVersion: '0.2.0',
+      latestVersion: '0.3.0',
+      hasUpdate: true,
+      releaseName: '栖语 v0.3.0',
+      releaseNotes: '- 新增功能测试说明',
+      releaseUrl: 'https://github.com/cin330/douyin_Agent/releases/tag/v0.3.0',
+      publishedAt: '2026-12-21T08:00:00Z',
+      installerAsset: {
+        name: 'qiyu_0.3.0_x64-setup.exe',
+        size: 83886080,
+        downloadUrl:
+          'https://github.com/cin330/douyin_Agent/releases/download/v0.3.0/qiyu_0.3.0_x64-setup.exe',
+      },
+      checkedAt: 1766304000,
+    })
+    const spyOpen = vi.spyOn(bridge, 'openReleaseUrl').mockResolvedValue()
+
+    // 1. 公告弹框展示全部更新分组，且支持在弹框内直接检查更新与下载
+    const modal = mount(ChangelogModal)
+    expect(modal.text()).toContain(LATEST_ANNOUNCEMENT.headline)
+    expect(modal.text()).toContain('软件检查更新与版本公告')
+    expect(modal.text()).toContain('本地只读 MCP')
+    expect(modal.text()).toContain('随手帮回')
+
+    const checkBtn = modal.findAll('button').find((b) => b.text().includes('检查更新'))!
+    await checkBtn.trigger('click')
+    await flushPromises()
+    expect(spyCheck).toHaveBeenCalledTimes(1)
+    expect(modal.text()).toContain('发现新版本 v0.3.0')
+
+    const dlBtn = modal.findAll('button').find((b) => b.text().includes('下载安装包'))!
+    await dlBtn.trigger('click')
+    expect(spyOpen).toHaveBeenCalledWith(
+      'https://github.com/cin330/douyin_Agent/releases/download/v0.3.0/qiyu_0.3.0_x64-setup.exe',
+    )
+    modal.unmount()
+
+    // 2. 标记已读后不再重复自动弹出
+    markChangelogSeen()
+    expect(shouldShowChangelog()).toBe(false)
+
+    // 3. 在模型设置页可点击「检查更新」与「查看本次更新公告」
+    const setup = mount(SetupView)
+    await flushPromises()
+    const setupCheckBtn = setup.findAll('button').find((b) => b.text().includes('检查更新'))!
+    await setupCheckBtn.trigger('click')
+    await flushPromises()
+    expect(setup.text()).toContain('栖语 v0.3.0')
+
+    const app = useApp()
+    expect(app.changelogOpen).toBe(false)
+    const reopenBtn = setup.findAll('button').find((b) => b.text().includes('查看本次更新公告'))!
+    await reopenBtn.trigger('click')
+    expect(app.changelogOpen).toBe(true)
+    setup.unmount()
   })
 })
