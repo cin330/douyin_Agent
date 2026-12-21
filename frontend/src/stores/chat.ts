@@ -8,12 +8,17 @@ export const useChat = defineStore('chat', () => {
   const current = ref('')
   const active = computed(() => sessions.value.find((s) => s.id === current.value))
   const streaming = ref(false)
+  const streamingSessionId = ref('')
   const error = ref('')
   const historyLoaded = ref(false)
   const loadingHistory = ref(false)
   let epoch = 0
   let stop: (() => void | Promise<void>) | undefined
   let flush: (() => void) | undefined
+
+  function flushNow() {
+    flush?.()
+  }
 
   async function init() {
     if (historyLoaded.value || loadingHistory.value) return
@@ -39,15 +44,20 @@ export const useChat = defineStore('chat', () => {
   }
   function cancel() {
     flush?.()
-    const last = active.value?.messages.at(-1)
+    const target =
+      (streamingSessionId.value
+        ? sessions.value.find((s) => s.id === streamingSessionId.value)
+        : undefined) ?? active.value
+    const last = target?.messages.at(-1)
     if (streaming.value && last?.role === 'assistant') last.note = '已停止生成'
     epoch++
     if (stop) void requestStop(stop)
     stop = flush = undefined
     streaming.value = false
+    streamingSessionId.value = ''
   }
   async function remove(id: string) {
-    if (id === current.value) cancel()
+    if (id === streamingSessionId.value) cancel()
     try {
       await bridge.deleteSession(id)
       sessions.value = sessions.value.filter((s) => s.id !== id)
@@ -65,19 +75,33 @@ export const useChat = defineStore('chat', () => {
     messages.push({ role: 'user', text: input.question }, { role: 'assistant', text: '' })
     const reply: Message = messages[messages.length - 1]!
     streaming.value = true
+    streamingSessionId.value = session.id
     let pending = '',
-      frame = 0
+      frame = 0,
+      bgTimer = 0
     flush = () => {
-      cancelAnimationFrame(frame)
+      if (frame) cancelAnimationFrame(frame)
+      if (bgTimer) window.clearTimeout(bgTimer)
       frame = 0
-      reply.text += pending
-      pending = ''
+      bgTimer = 0
+      if (pending) {
+        reply.text += pending
+        pending = ''
+      }
+    }
+    function scheduleFlush() {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!bgTimer) bgTimer = window.setTimeout(() => flush?.(), 50)
+      } else {
+        frame ||= requestAnimationFrame(() => flush?.())
+      }
     }
     function finish(reason?: string) {
       flush?.()
       if (reason) reply.note = reason
       stop = flush = undefined
       streaming.value = false
+      streamingSessionId.value = ''
     }
     try {
       const abort = await bridge.askStream({ ...input, sessionId: session.id }, (event) => {
@@ -88,7 +112,7 @@ export const useChat = defineStore('chat', () => {
             break
           case 'delta':
             pending += event.text
-            frame ||= requestAnimationFrame(() => flush?.())
+            scheduleFlush()
             break
           case 'memorySuggestion':
             reply.memorySuggestion = {
@@ -120,10 +144,12 @@ export const useChat = defineStore('chat', () => {
     active,
     current,
     streaming,
+    streamingSessionId,
     error,
     loadingHistory,
     historyLoaded,
     init,
+    flushNow,
     cancel,
     send,
     remove,

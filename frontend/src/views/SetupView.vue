@@ -27,6 +27,7 @@ import {
 import { useApp, failure } from '../stores/app'
 import { APP_VERSION, RELEASES_PAGE_URL, formatBytesMb } from '../changelog'
 import Overlay from '../components/Overlay.vue'
+import MarkdownStream from '../components/MarkdownStream.vue'
 const presets = [
   ['DeepSeek', 'https://api.deepseek.com', 'deepseek-flash'],
   ['通义千问', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'],
@@ -445,9 +446,11 @@ function formatPublishedDate(iso?: string | null): string {
           已保存至：{{ downloadedUpdate.filePath }}
           {{ downloadedUpdate.verified ? '（SHA-256 校验通过）' : '' }}
         </small>
-        <p v-if="updateInfo.releaseNotes" class="pre-line update-notes">
-          {{ updateInfo.releaseNotes }}
-        </p>
+        <MarkdownStream
+          v-if="updateInfo.releaseNotes"
+          class="update-notes"
+          :text="updateInfo.releaseNotes"
+        />
       </div>
 
       <div v-if="updateError" class="between wrap" role="status">

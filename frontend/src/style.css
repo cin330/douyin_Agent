@@ -1200,19 +1200,54 @@ iframe {
   overflow-x: auto;
   line-height: 1.9;
 }
-.markdown :is(h1, h2, h3, h4, p, ul, ol, pre) {
+.markdown :is(h1, h2, h3, h4, p, ul, ol, pre, blockquote, table) {
   margin: 0 0 12px;
   color: inherit;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--side);
+  padding: 1px 6px;
+  border-radius: 6px;
 }
 .markdown pre {
   overflow: auto;
   background: var(--side);
-  padding: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+.markdown pre code {
+  background: transparent;
+  padding: 0;
 }
 .markdown blockquote {
   border-left: 3px solid var(--accent);
   margin-left: 0;
-  padding-left: 14px;
+  padding: 4px 12px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-radius: 0 8px 8px 0;
+}
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 12px 0;
+}
+.markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92em;
+}
+.markdown :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  text-align: left;
 }
 .markdown .citation {
   font-size: 12px;
@@ -1736,7 +1771,32 @@ dialog:has(.changelog-modal) {
 }
 .update-notes {
   font-size: 13px;
+  line-height: 1.7;
   color: var(--text);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.update-notes.markdown :is(h1, h2, h3, h4) {
+  font-size: 13.5px;
+  margin-bottom: 6px;
+}
+.update-notes.markdown :is(p, ul, ol, blockquote) {
+  margin-bottom: 8px;
+}
+.changelog-item-md.markdown {
+  line-height: 1.65;
+}
+.changelog-item-md.markdown p {
+  margin: 0;
+}
+.streaming-tag {
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--selected);
+  color: var(--accent);
+  flex-shrink: 0;
 }
 .gender-badge {
   display: inline-flex;

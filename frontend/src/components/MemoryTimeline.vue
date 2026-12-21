@@ -23,6 +23,7 @@ import {
 } from '../api/bridge'
 import { failure, fmt, useApp } from '../stores/app'
 import Overlay from './Overlay.vue'
+import MarkdownStream from './MarkdownStream.vue'
 
 const app = useApp()
 const isExplicitEmpty = computed(
@@ -429,7 +430,11 @@ watch(
           <div class="grid two">
             <div class="timeline-item stack">
               <strong>{{ comparison.yearA }} 年概览与代表原话</strong>
-              <p v-if="comparison.profileA"><small>{{ comparison.profileA.contentMd.slice(0, 220) }}</small></p>
+              <MarkdownStream
+                v-if="comparison.profileA"
+                class="profile-excerpt"
+                :text="comparison.profileA.contentMd"
+              />
               <small v-else>暂无 {{ comparison.yearA }} 年心象快照</small>
               <div v-for="h in comparison.highlightsA" :key="'ha-' + h.ts + h.convId" class="between wrap">
                 <small>{{ h.time }} · {{ h.sender }}：{{ h.text }}</small>
@@ -443,7 +448,11 @@ watch(
             </div>
             <div class="timeline-item stack">
               <strong>{{ comparison.yearB }} 年概览与代表原话</strong>
-              <p v-if="comparison.profileB"><small>{{ comparison.profileB.contentMd.slice(0, 220) }}</small></p>
+              <MarkdownStream
+                v-if="comparison.profileB"
+                class="profile-excerpt"
+                :text="comparison.profileB.contentMd"
+              />
               <small v-else>暂无 {{ comparison.yearB }} 年心象快照</small>
               <div v-for="h in comparison.highlightsB" :key="'hb-' + h.ts + h.convId" class="between wrap">
                 <small>{{ h.time }} · {{ h.sender }}：{{ h.text }}</small>

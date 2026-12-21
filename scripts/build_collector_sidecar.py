@@ -226,7 +226,7 @@ def _prune_portable_python(py_home: Path) -> None:
 
 
 def _bundle_windows_runtimes(py_home: Path) -> list[str]:
-    """补齐 Windows VC++ 运行库并校验 python312.dll 及全部 PE 二进制依赖完整无缺。"""
+    """按 PE 导入表精准补齐 Windows VC++ 运行库（不拷贝未被依赖的系统同名 DLL），并校验全部二进制依赖完整无缺。"""
     py_exe = py_home / "python.exe"
     py_dll = py_home / "python312.dll"
     py3_dll = py_home / "python3.dll"
@@ -236,6 +236,16 @@ def _bundle_windows_runtimes(py_home: Path) -> list[str]:
     if (py_home / "pyvenv.cfg").exists():
         raise RuntimeError(f"独立 Python 不应包含 pyvenv.cfg：{py_home}")
 
+    # 先扫描全部 exe/dll/pyd 实际导入的运行库集合，避免打包无任何文件依赖的 msvcp140*.dll（减少杀软误报）
+    required_imports: set[str] = set()
+    binary_files: list[Path] = [
+        f for f in py_home.rglob("*") if f.suffix.lower() in (".dll", ".pyd", ".exe") and f.is_file()
+    ]
+    for f in binary_files:
+        for dll in pe_imports(f):
+            if BUNDLED_DLL_PATTERN.match(dll):
+                required_imports.add(dll.lower())
+
     system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     vc_floor_path = py_home / "vcruntime140.dll"
     floor = _file_version(vc_floor_path) if vc_floor_path.is_file() else (14, 0, 0, 0)
@@ -243,12 +253,13 @@ def _bundle_windows_runtimes(py_home: Path) -> list[str]:
     bundled_vc: list[str] = []
     for name in VC_RUNTIME:
         dst = py_home / name
-        src = system32 / name
-        if src.is_file():
-            src_ver = _file_version(src)
-            if not dst.is_file() or src_ver >= _file_version(dst):
-                if src_ver >= floor:
-                    shutil.copy2(src, dst)
+        needed = name.lower() in required_imports
+        if not needed and not dst.is_file():
+            continue
+        if not dst.is_file():
+            src = system32 / name
+            if src.is_file() and _file_version(src) >= floor:
+                shutil.copy2(src, dst)
         if dst.is_file():
             bundled_vc.append(name)
 
@@ -262,13 +273,12 @@ def _bundle_windows_runtimes(py_home: Path) -> list[str]:
     dlls_dir = py_home / "DLLs"
     site_libs = list((py_home / "Lib" / "site-packages").glob("*.libs"))
     missing: list[str] = []
-    for f in py_home.rglob("*"):
-        if f.suffix.lower() in (".dll", ".pyd", ".exe") and f.is_file():
-            for dll in pe_imports(f):
-                if BUNDLED_DLL_PATTERN.match(dll):
-                    search_dirs = (f.parent, py_home, dlls_dir, *site_libs)
-                    if not any((d / dll).exists() for d in search_dirs):
-                        missing.append(f"{f.relative_to(py_home)} -> {dll}")
+    for f in binary_files:
+        for dll in pe_imports(f):
+            if BUNDLED_DLL_PATTERN.match(dll):
+                search_dirs = (f.parent, py_home, dlls_dir, *site_libs)
+                if not any((d / dll).exists() for d in search_dirs):
+                    missing.append(f"{f.relative_to(py_home)} -> {dll}")
     if missing:
         raise RuntimeError("以下二进制依赖的运行库未随 Sidecar 打包：\n  " + "\n  ".join(missing))
 

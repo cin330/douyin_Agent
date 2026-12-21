@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Users,
@@ -175,8 +175,17 @@ function openShareCard(index: number) {
   }
 }
 const messages = computed(() => chat.active?.messages ?? [])
+const activeStreaming = computed(
+  () => chat.streaming && (!chat.streamingSessionId || chat.streamingSessionId === chat.current),
+)
+const backgroundStreamingSession = computed(() => {
+  if (!chat.streaming || !chat.streamingSessionId || chat.streamingSessionId === chat.current)
+    return undefined
+  return chat.sessions.find((s) => s.id === chat.streamingSessionId)
+})
 onMounted(async () => {
   await chat.init()
+  chat.flushNow()
   bottom()
 })
 async function people() {
@@ -197,12 +206,12 @@ watch(
   (id) => {
     const key = String(id || '')
     if (key !== chat.current) {
-      chat.cancel()
       chat.current = key
       prompt.value = ''
     }
     source.value = undefined
     modal.value = ''
+    chat.flushNow()
     bottom()
   },
   { immediate: true },
@@ -214,7 +223,6 @@ watch(
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 100) bottom()
   },
 )
-onBeforeUnmount(() => chat.cancel())
 async function send(question = prompt.value.trim()) {
   if (!question || chat.streaming || chat.loadingHistory) return
   if (since.value && until.value && since.value > until.value) {
@@ -248,7 +256,6 @@ function keydown(e: KeyboardEvent) {
   }
 }
 function newChat() {
-  chat.cancel()
   chat.current = ''
   prompt.value = ''
   router.push('/chat')
@@ -320,6 +327,24 @@ function retryMessage(index: number) {
         {{ app.readiness === 'imported' ? '开始建库' : '断点续跑建库' }}
       </button>
     </div>
+    <div
+      v-if="backgroundStreamingSession"
+      class="phase-notice between wrap"
+      role="status"
+    >
+      <small>
+        对话「{{ backgroundStreamingSession.title }}」正在后台继续生成回答，切换页面不会中断。
+      </small>
+      <div class="row">
+        <button
+          class="quiet"
+          @click="router.push('/chat/' + encodeURIComponent(backgroundStreamingSession.id))"
+        >
+          回到该对话
+        </button>
+        <button class="quiet" @click="chat.cancel">停止生成</button>
+      </div>
+    </div>
     <div class="thread" ref="thread">
       <p v-if="chat.loadingHistory" class="welcome" role="status">正在读取本机对话…</p>
       <div v-else-if="!messages.length" class="welcome">
@@ -334,74 +359,12 @@ function retryMessage(index: number) {
       </div>
       <article v-for="(m, i) in messages" :key="i" :class="m.role">
         <div v-if="m.role === 'user'">{{ m.text }}</div>
-        <template v-else-if="modal === '记忆卡片'">
-      <small>
-        仅「已确认且启用」的记忆卡片会参与后续问答；停用或删除后立即失效。
-      </small>
-      <div class="stack fact-form">
-        <select v-model="factConvId" aria-label="归属对象">
-          <option value="">全局（所有对话生效）</option>
-          <option v-for="c in contacts ?? app.stats?.contacts ?? []" :key="c.id" :value="c.id">
-            仅关于：{{ c.name }}
-          </option>
-        </select>
-        <input
-          v-model="factDraft"
-          placeholder="例如：我现在在杭州工作，平时不吃香菜"
-          aria-label="新增或编辑记忆卡片"
-        />
-        <div class="row">
-          <button
-            class="primary"
-            :disabled="!factDraft.trim() || savingFact"
-            @click="submitFact"
-          >
-            {{ editingFactId ? '更新卡片' : '新增记忆卡片' }}
-          </button>
-          <button
-            v-if="editingFactId"
-            class="quiet"
-            @click="editingFactId = undefined; factDraft = ''; factConvId = ''"
-          >
-            取消编辑
-          </button>
-        </div>
-      </div>
-      <p v-if="loadingFacts"><small>正在读取记忆卡片…</small></p>
-      <p v-else-if="!facts.length"><small>暂无记忆卡片。可在上方手动添加，或在对话中确认栖语的提议。</small></p>
-      <div v-else class="checklist stack">
-        <div v-for="f in facts" :key="f.id" class="panel stack fact-row">
-          <div class="between wrap">
-            <strong>{{ f.contactName ? `关于 ${f.contactName}` : '全局事实' }}</strong>
-            <label class="row">
-              <small>{{ f.enabled ? '已启用' : '已停用' }}</small>
-              <input
-                type="checkbox"
-                role="switch"
-                :checked="f.enabled"
-                @change="toggleFact(f)"
-              />
-            </label>
-          </div>
-          <p>{{ f.content }}</p>
-          <div class="between wrap">
-            <small>来源会话：{{ f.sourceSessionId || '手动添加' }}</small>
-            <div class="row">
-              <button class="quiet" @click="editFact(f)">编辑</button>
-              <button class="quiet" title="删除" @click="removeFact(f.id)">
-                <Trash2 />删除
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </template>
-    <template v-else>
+        <template v-else>
           <div class="row"><img class="app-avatar" src="/icon-192.png" width="26" alt="" />栖语 AI</div>
           <MarkdownStream
             :text="
               m.text ||
-              (!m.note && chat.streaming && i === messages.length - 1 ? '正在查找相关记忆…' : '')
+              (!m.note && activeStreaming && i === messages.length - 1 ? '正在查找相关记忆…' : '')
             "
             :sources="m.sources"
             @cite="source = $event"
@@ -410,7 +373,7 @@ function retryMessage(index: number) {
             <small>{{ m.note }}</small>
             <button
               v-if="
-                !chat.streaming &&
+                !activeStreaming &&
                 i === messages.length - 1 &&
                 messages[i - 1]?.role === 'user' &&
                 m.note !== '示例回答，未调用模型'
@@ -426,7 +389,7 @@ function retryMessage(index: number) {
               [{{ n + 1 }}] {{ hit.sender }} · {{ hit.time }}
             </button>
             <button
-              v-if="m.text.trim() && !(chat.streaming && i === messages.length - 1)"
+              v-if="m.text.trim() && !(activeStreaming && i === messages.length - 1)"
               type="button"
               class="quiet"
               @click="openShareCard(i)"
@@ -474,14 +437,14 @@ function retryMessage(index: number) {
         </button>
         <div class="row">
           <small>Shift + Enter 换行</small>
-          <button v-if="chat.streaming" class="icon primary" title="停止生成" @click="chat.cancel">
+          <button v-if="activeStreaming" class="icon primary" title="停止生成" @click="chat.cancel">
             <Square />
           </button>
           <button
             v-else
             class="icon primary"
-            title="发送"
-            :disabled="!prompt.trim() || chat.loadingHistory"
+            :title="chat.streaming ? '另一段对话正在后台生成中' : '发送'"
+            :disabled="!prompt.trim() || chat.loadingHistory || chat.streaming"
             @click="send()"
           >
             <ArrowUp />

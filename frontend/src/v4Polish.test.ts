@@ -8,6 +8,8 @@ import { useApp } from './stores/app'
 import AnnualStory from './components/AnnualStory.vue'
 import StoryExport from './components/StoryExport.vue'
 import AboutView from './views/AboutView.vue'
+import ChatView from './views/ChatView.vue'
+import ChangelogModal from './components/ChangelogModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
 import {
   DISCLAIMER_STORAGE_KEY,
@@ -15,7 +17,9 @@ import {
   acceptDisclaimer,
   shouldShowDisclaimer,
 } from './disclaimer'
-import { storyFiles } from './api/bridge'
+import { bridge, storyFiles, type StreamEvent } from './api/bridge'
+import { useChat } from './stores/chat'
+import { router } from './router'
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())
@@ -115,4 +119,76 @@ it('隐身脱敏模式稳定替换联系人昵称并可随时退出', () => {
   app.toggleStealth()
   expect(app.stealth).toBe(false)
   expect(app.displayName('林夏', 'douyin:1')).toBe('林夏')
+})
+
+it('离开栖语 AI 页面或切换其他标签不会中断正在进行的回答生成', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const chat = useChat()
+  let emit!: (e: StreamEvent) => void
+  const stop = vi.fn()
+  vi.spyOn(bridge, 'listSessions').mockResolvedValue([])
+  vi.spyOn(bridge, 'askStream').mockImplementation(async (_, onEvent) => {
+    emit = onEvent
+    return stop
+  })
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+
+  await router.push('/chat')
+  await router.isReady()
+  const view = mount(ChatView, { global: { plugins: [pinia, router] } })
+  await flushPromises()
+
+  await chat.send({ question: '最近和谁聊得最多？', skills: [], replyInStyle: false })
+  const sid = chat.current
+  expect(chat.streaming).toBe(true)
+  expect(chat.streamingSessionId).toBe(sid)
+
+  // 模拟用户离开「栖语 AI」页面切去其他页面：不应中止生成
+  view.unmount()
+  expect(stop).not.toHaveBeenCalled()
+  expect(chat.streaming).toBe(true)
+  expect(chat.streamingSessionId).toBe(sid)
+
+  // 后台继续收到流式分片与完成事件
+  emit({ type: 'delta', text: '**最近**聊得最多的是小夏。' })
+  emit({ type: 'done', messageId: 'm-bg-1' })
+
+  expect(chat.streaming).toBe(false)
+  expect(chat.streamingSessionId).toBe('')
+  const session = chat.sessions.find((s) => s.id === sid)
+  expect(session?.messages[1]?.text).toBe('**最近**聊得最多的是小夏。')
+  expect(session?.messages[1]?.note).toBeUndefined()
+})
+
+it('关于页与更新公告弹窗完整渲染 Markdown 更新日志而非原始符号', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  vi.spyOn(bridge, 'checkUpdate').mockResolvedValue({
+    currentVersion: '0.2.1',
+    latestVersion: '0.2.2',
+    hasUpdate: true,
+    releaseName: '栖语 v0.2.2',
+    releaseNotes: '> **永久完全免费**：详见 [MIT 协议](https://github.com/cin330/douyin_Agent/blob/main/LICENSE)\n\n- 修复 `Markdown` 渲染',
+    releaseUrl: 'https://github.com/cin330/douyin_Agent/releases/tag/v0.2.2',
+    publishedAt: '2026-12-21T08:00:00Z',
+    installerAsset: null,
+    checkedAt: 1766304000,
+  })
+
+  const about = mount(AboutView, { global: { plugins: [pinia] } })
+  const checkBtn = about.findAll('button').find((b) => b.text().includes('检查更新'))!
+  await checkBtn.trigger('click')
+  await flushPromises()
+  expect(about.find('.update-box blockquote strong').text()).toBe('永久完全免费')
+  expect(about.find('.update-box code').text()).toBe('Markdown')
+  expect(about.find('.update-box').text()).not.toContain('**')
+  expect(about.find('.update-box').text()).not.toContain('](https://')
+
+  const modal = mount(ChangelogModal, { global: { plugins: [pinia] } })
+  const modalCheck = modal.findAll('button').find((b) => b.text().includes('检查更新'))!
+  await modalCheck.trigger('click')
+  await flushPromises()
+  expect(modal.find('.update-banner blockquote strong').text()).toBe('永久完全免费')
+  expect(modal.find('.update-banner').text()).not.toContain('**')
 })
