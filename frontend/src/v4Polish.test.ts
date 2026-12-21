@@ -65,12 +65,12 @@ it('关闭脱敏预览后同样允许导出原版拾光，并提示仅本机留�
   expect(dlg.text()).toContain('未脱敏原版')
 })
 
-it('作者介绍页展示 mytu、GitHub 与 QQ 邮箱信息', async () => {
+it('作者介绍页展示 mytu、GitHub 与联系邮箱信息', async () => {
   const view = mount(AboutView, { global: { plugins: [createPinia()] } })
   await flushPromises()
   expect(view.text()).toContain('mytu')
   expect(view.text()).toContain('https://github.com/cin330/douyin_Agent')
-  expect(view.text()).toContain('1326576365@qq.com')
+  expect(view.text()).toContain('qi_yu@immytu.shop')
   expect(view.text()).toContain('100% 本地离线隐私承诺')
 })
 
