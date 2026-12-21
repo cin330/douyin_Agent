@@ -8,6 +8,13 @@ import { useApp } from './stores/app'
 import AnnualStory from './components/AnnualStory.vue'
 import StoryExport from './components/StoryExport.vue'
 import AboutView from './views/AboutView.vue'
+import DisclaimerModal from './components/DisclaimerModal.vue'
+import {
+  DISCLAIMER_STORAGE_KEY,
+  DISCLAIMER_VERSION,
+  acceptDisclaimer,
+  shouldShowDisclaimer,
+} from './disclaimer'
 import { storyFiles } from './api/bridge'
 
 enableAutoUnmount(afterEach)
@@ -65,13 +72,33 @@ it('关闭脱敏预览后同样允许导出原版拾光，并提示仅本机留�
   expect(dlg.text()).toContain('未脱敏原版')
 })
 
-it('作者介绍页展示 mytu、GitHub 与联系邮箱信息', async () => {
+it('作者介绍页展示 mytu、GitHub、联系邮箱、MIT 协议与永久免费防骗声明', async () => {
   const view = mount(AboutView, { global: { plugins: [createPinia()] } })
   await flushPromises()
   expect(view.text()).toContain('mytu')
   expect(view.text()).toContain('https://github.com/cin330/douyin_Agent')
   expect(view.text()).toContain('qi_yu@immytu.shop')
+  expect(view.text()).toContain('MIT')
+  expect(view.text()).toContain('付费的都是骗子')
   expect(view.text()).toContain('100% 本地离线隐私承诺')
+})
+
+it('首次启动免责声明弹窗要求勾选后方可同意，并持久化状态', async () => {
+  localStorage.removeItem(DISCLAIMER_STORAGE_KEY)
+  expect(shouldShowDisclaimer()).toBe(true)
+  const view = mount(DisclaimerModal, { props: { required: true } })
+  await flushPromises()
+  expect(view.text()).toContain('付费的都是骗子')
+  expect(view.text()).toContain('MIT')
+  const okBtn = view.get('button.primary')
+  expect(okBtn.attributes('disabled')).toBeDefined()
+  await view.get('input[type="checkbox"]').setValue(true)
+  expect(okBtn.attributes('disabled')).toBeUndefined()
+  await okBtn.trigger('click')
+  expect(view.emitted('accept')).toHaveLength(1)
+  acceptDisclaimer()
+  expect(localStorage.getItem(DISCLAIMER_STORAGE_KEY)).toBe(DISCLAIMER_VERSION)
+  expect(shouldShowDisclaimer()).toBe(false)
 })
 
 it('隐身脱敏模式稳定替换联系人昵称并可随时退出', () => {
