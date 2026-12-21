@@ -23,7 +23,7 @@ const AUTHOR_NAME = 'mytu'
 const GITHUB_PROFILE = 'https://github.com/cin330'
 const GITHUB_REPO = 'https://github.com/cin330/douyin_Agent'
 const GITHUB_ISSUES = 'https://github.com/cin330/douyin_Agent/issues/new'
-const AUTHOR_EMAIL = '1326576365@qq.com'
+const AUTHOR_EMAIL = 'qi_yu@immytu.shop'
 
 const app = useApp()
 const copied = ref(false)
@@ -139,7 +139,7 @@ const stackTags = [
           <div class="row">
             <Mail class="item-icon" />
             <div>
-              <strong>QQ 邮箱联系</strong>
+              <strong>联系邮箱</strong>
               <small>{{ AUTHOR_EMAIL }}</small>
             </div>
           </div>
