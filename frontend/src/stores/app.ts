@@ -16,6 +16,7 @@ import {
   type TaskStartRequest,
 } from '../api/bridge'
 import { markChangelogSeen } from '../changelog'
+import { acceptDisclaimer } from '../disclaimer'
 
 export const fmt = (n: number) => n.toLocaleString('zh-CN')
 export const failure = (err: unknown) => {
@@ -135,6 +136,8 @@ export const useApp = defineStore('app', () => {
   const loading = ref(false)
   const notice = ref('')
   const changelogOpen = ref(false)
+  const disclaimerOpen = ref(false)
+  const disclaimerRequired = ref(false)
   const lockStatus = ref<AppLockStatus>({
     configured: false,
     locked: false,
@@ -168,6 +171,19 @@ export const useApp = defineStore('app', () => {
   function dismissChangelog() {
     changelogOpen.value = false
     markChangelogSeen()
+  }
+  function openDisclaimer(required = false) {
+    disclaimerRequired.value = required
+    disclaimerOpen.value = true
+  }
+  function closeDisclaimer() {
+    if (disclaimerRequired.value) return
+    disclaimerOpen.value = false
+  }
+  function confirmDisclaimer() {
+    acceptDisclaimer()
+    disclaimerRequired.value = false
+    disclaimerOpen.value = false
   }
   let timeout: number
   function toast(msg: string) {
@@ -661,6 +677,11 @@ export const useApp = defineStore('app', () => {
     changelogOpen,
     openChangelog,
     dismissChangelog,
+    disclaimerOpen,
+    disclaimerRequired,
+    openDisclaimer,
+    closeDisclaimer,
+    confirmDisclaimer,
     lockStatus,
     refreshLockStatus,
     lockNow,

@@ -30,8 +30,10 @@ import Overlay from './components/Overlay.vue'
 import TaskBanner from './components/TaskBanner.vue'
 import ViewSwitch from './components/ViewSwitch.vue'
 import ChangelogModal from './components/ChangelogModal.vue'
+import DisclaimerModal from './components/DisclaimerModal.vue'
 import AppLockScreen from './components/AppLockScreen.vue'
 import { shouldShowChangelog } from './changelog'
+import { shouldShowDisclaimer } from './disclaimer'
 const app = useApp(),
   chat = useChat(),
   router = useRouter(),
@@ -115,7 +117,11 @@ onMounted(async () => {
     // 桌面端读取历史可能触发旧会话迁移。概览页启动时只读取统计。
     if (demo) void chat.init()
   }
-  if (shouldShowChangelog()) app.openChangelog()
+  if (shouldShowDisclaimer()) {
+    app.openDisclaimer(true)
+  } else if (shouldShowChangelog()) {
+    app.openChangelog()
+  }
   try {
     unlistenLock = await onAppLocked((locked) => {
       app.lockStatus = { ...app.lockStatus, locked }
@@ -146,6 +152,18 @@ async function chooseCloseAction(action: 'tray' | 'exit') {
     await bridge.applyWindowCloseAction(action, rememberCloseChoice.value)
   } catch {
     // 忽略窗口关闭失败
+  }
+}
+function onDisclaimerAccepted() {
+  app.confirmDisclaimer()
+  if (shouldShowChangelog()) app.openChangelog()
+}
+async function onDisclaimerDeclined() {
+  if (demo) return
+  try {
+    await bridge.applyWindowCloseAction('exit', false)
+  } catch {
+    // 忽略测试环境退出异常
   }
 }
 async function remove() {
@@ -290,7 +308,17 @@ async function remove() {
       :status="app.lockStatus"
       @unlocked="onUnlocked"
     />
-    <ChangelogModal v-if="app.changelogOpen && !app.lockStatus.locked" @close="app.dismissChangelog()" />
+    <DisclaimerModal
+      v-if="app.disclaimerOpen && !app.lockStatus.locked"
+      :required="app.disclaimerRequired"
+      @accept="onDisclaimerAccepted"
+      @decline="onDisclaimerDeclined"
+      @close="app.closeDisclaimer()"
+    />
+    <ChangelogModal
+      v-if="app.changelogOpen && !app.disclaimerOpen && !app.lockStatus.locked"
+      @close="app.dismissChangelog()"
+    />
     <div v-if="app.notice" role="status" class="toast">{{ app.notice }}</div>
   </div>
 </template>

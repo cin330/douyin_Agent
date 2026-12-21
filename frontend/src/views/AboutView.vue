@@ -13,10 +13,13 @@ import {
   RefreshCw,
   ScrollText,
   Heart,
+  ShieldAlert,
+  Scale,
 } from '@lucide/vue'
 import { bridge, demo, type UpdateCheckResult } from '../api/bridge'
 import { useApp, failure } from '../stores/app'
 import { APP_VERSION } from '../changelog'
+import { FREE_WARNING_TEXT } from '../disclaimer'
 import RichEmojiText from '../components/RichEmojiText.vue'
 
 const AUTHOR_NAME = 'mytu'
@@ -89,6 +92,14 @@ const stackTags = [
     </div>
     <span class="version-pill">栖语 v{{ APP_VERSION }}</span>
   </header>
+
+  <section class="panel free-banner" role="note">
+    <div class="row free-banner-head">
+      <ShieldAlert />
+      <strong>永久完全免费声明 · 付费的都是骗子</strong>
+    </div>
+    <p>{{ FREE_WARNING_TEXT }}</p>
+  </section>
 
   <div class="about-grid">
     <section class="panel author-card stack">
@@ -213,6 +224,21 @@ const stackTags = [
       </section>
 
       <section class="panel stack">
+        <div class="between wrap">
+          <h2 class="row"><Scale class="item-icon" />MIT 开源协议与免责声明</h2>
+          <small>MIT License</small>
+        </div>
+        <p class="muted">
+          本项目基于 <b>MIT 开源协议</b>按「现状（AS IS）」免费提供，与抖音或任何第三方平台无隶属/合作关系。使用产生的账号风控、本地数据保管与分享责任均由使用者自行承担。
+        </p>
+        <div class="row wrap">
+          <button type="button" @click="app.openDisclaimer(false)">
+            <Scale />查看完整使用协议与免责声明
+          </button>
+        </div>
+      </section>
+
+      <section class="panel stack">
         <h2 class="row"><Heart class="item-icon" />开源技术栈与致谢</h2>
         <div class="chips">
           <span v-for="tag in stackTags" :key="tag">{{ tag }}</span>
@@ -239,6 +265,27 @@ const stackTags = [
   font-weight: 600;
   background: var(--selected);
   color: var(--accent);
+}
+.free-banner {
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, #ef4444 10%, var(--card));
+  border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
+  display: grid;
+  gap: 6px;
+}
+.free-banner-head {
+  color: #dc2626;
+  font-size: 14.5px;
+}
+[data-theme='dark'] .free-banner-head {
+  color: #fca5a5;
+}
+.free-banner p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
 }
 .about-grid {
   display: grid;

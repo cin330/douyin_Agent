@@ -154,7 +154,10 @@ pub fn validate_release_url(raw: &str) -> Result<String> {
         .to_ascii_lowercase();
     let allowed = if host == "github.com" {
         let path_lower = parsed.path().to_ascii_lowercase();
-        path_lower.starts_with("/cin330/douyin_agent")
+        path_lower == "/cin330"
+            || path_lower == "/cin330/"
+            || path_lower == "/cin330/douyin_agent"
+            || path_lower.starts_with("/cin330/douyin_agent/")
     } else {
         host == "objects.githubusercontent.com"
             || host == "release-assets.githubusercontent.com"
@@ -916,5 +919,17 @@ mod tests {
         assert_eq!(res.source_label, "官方直连");
         assert!(progress_hits >= 2);
         assert!(Path::new(&res.file_path).is_file());
+    }
+
+    #[test]
+    fn validate_release_url_allows_author_and_repo_only() {
+        assert!(validate_release_url("https://github.com/cin330").is_ok());
+        assert!(validate_release_url("https://github.com/cin330/").is_ok());
+        assert!(validate_release_url("https://github.com/cin330/douyin_Agent").is_ok());
+        assert!(validate_release_url("https://github.com/cin330/douyin_Agent/issues/new").is_ok());
+        assert!(validate_release_url("https://github.com/cin330/douyin_Agent/releases/tag/v0.2.0").is_ok());
+        assert!(validate_release_url("https://github.com/cin330evil/douyin_Agent").is_err());
+        assert!(validate_release_url("https://github.com/cin330/other_repo").is_err());
+        assert!(validate_release_url("https://evil.example.com/setup.exe").is_err());
     }
 }
