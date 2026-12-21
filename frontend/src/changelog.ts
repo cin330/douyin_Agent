@@ -13,20 +13,30 @@ export interface ChangelogAnnouncement {
   sections: ChangelogSection[]
 }
 
-export const APP_VERSION = '0.2.0'
+export const APP_VERSION = '0.2.1'
 export const CHANGELOG_STORAGE_KEY = 'qiyu_changelog_seen_id'
 export const RELEASES_PAGE_URL = 'https://github.com/cin330/douyin_Agent/releases'
 
 export const LATEST_ANNOUNCEMENT: ChangelogAnnouncement = {
-  id: 'v0.2.0-douyin-emoji-avatar-gender-about',
+  id: 'v0.2.1-bg-chat-markdown-mit-signpath',
   version: APP_VERSION,
-  date: '2026-12-20',
-  headline: '栖语 v0.2.0 重大更新公告',
+  date: '2026-12-21',
+  headline: '栖语 v0.2.1 体验与合规修复公告',
   summary:
-    '内置 451 张官方真实抖音表情全链路渲染、联系人真实头像与性别标注筛选、不断联/早晚安/续火花仪式感卡片、拾光未脱敏原版导出、单人离线 HTML/Markdown 档案导出、一键隐身展示与 DeepSeek 工具调用兼容修复。',
+    '修复切换页面导致「栖语 AI」自动停止生成的问题、全应用 Markdown 完整渲染、作者主页外链白名单与安装包多余系统 DLL 精简，并上线 MIT 开源协议、首次启动免责声明、永久免费防骗公告及 SignPath 开源代码签名支持。',
   sections: [
     {
-      tag: '本次升级',
+      tag: '本次修复',
+      title: 'AI 后台持续生成、Markdown 完整渲染、外链修复与安装包精简',
+      items: [
+        '修复离开「栖语 AI」页面或切换其他标签时自动中止回答的问题：现在可在后台继续流式生成，侧边栏自动标注「生成中」，切回「栖语 AI」直接衔接原对话。',
+        '修复更新日志（关于页 / 设置页 / 公告弹窗）、拾光心象摘要与双年度对比中的 Markdown 未渲染问题，统一通过安全 Markdown 引擎排版展示。',
+        '修复「关于作者」页点击 GitHub 主页提示「不属于官方发布域名」的拦截问题，并新增 MIT 协议、首次启动免责声明弹窗与永久完全免费防骗横幅。',
+        '采集 Sidecar 改为按 PE 导入表精准打包运行库，移除无任何二进制依赖的 `msvcp140*.dll`，显著减少杀软安装写入拦截，并接入 SignPath Foundation 开源签名流水线与双文件名 `SHA256SUMS.txt`。',
+      ],
+    },
+    {
+      tag: 'v0.2.0 回顾',
       title: '抖音真实表情、好友头像性别、离线档案导出与作者页',
       items: [
         '内置 451 张抖音官方真实表情（离线可用），覆盖高频表情榜（点击直达原话）、聊天档案、原话抽屉、拾光海报长图与 9:16 短片。',

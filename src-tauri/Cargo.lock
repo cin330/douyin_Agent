@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "douyin-agent-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "douyin-core",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "douyin-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "clap",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "douyin-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "candle-core",

@@ -21,6 +21,7 @@ import { useApp, failure } from '../stores/app'
 import { APP_VERSION } from '../changelog'
 import { FREE_WARNING_TEXT } from '../disclaimer'
 import RichEmojiText from '../components/RichEmojiText.vue'
+import MarkdownStream from '../components/MarkdownStream.vue'
 
 const AUTHOR_NAME = 'mytu'
 const GITHUB_PROFILE = 'https://github.com/cin330'
@@ -202,7 +203,11 @@ const stackTags = [
                 : `当前已是最新 v${updateInfo.currentVersion}`
             }}
           </strong>
-          <small v-if="updateInfo.releaseNotes">{{ updateInfo.releaseNotes.slice(0, 140) }}</small>
+          <MarkdownStream
+            v-if="updateInfo.releaseNotes"
+            class="update-notes"
+            :text="updateInfo.releaseNotes"
+          />
           <button
             v-if="updateInfo.hasUpdate && updateInfo.releaseUrl"
             type="button"

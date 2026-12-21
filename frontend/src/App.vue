@@ -73,8 +73,12 @@ watch(
   { immediate: true },
 )
 
+function navTo(path: string) {
+  if (path !== '/chat') return path
+  const targetId = chat.streamingSessionId || chat.current
+  return targetId ? '/chat/' + encodeURIComponent(targetId) : '/chat'
+}
 function newChat() {
-  chat.cancel()
   chat.current = ''
   router.push('/chat')
   open.value = false
@@ -189,7 +193,7 @@ async function remove() {
         <RouterLink
           v-for="[path, label, icon] in nav"
           :key="path"
-          :to="path"
+          :to="navTo(path)"
           :title="label"
           :class="{ active: route.path.startsWith(path) }"
           @click="open = false"
@@ -210,7 +214,10 @@ async function remove() {
             :class="{ chosen: route.params.id === s.id }"
           >
             <RouterLink :to="'/chat/' + encodeURIComponent(s.id)" @click="open = false"
-              ><MessageCircle /><span>{{ s.title }}</span></RouterLink
+              ><MessageCircle /><span>{{ s.title }}</span
+              ><em v-if="chat.streaming && chat.streamingSessionId === s.id" class="streaming-tag"
+                >生成中</em
+              ></RouterLink
             >
             <button class="icon" title="删除对话" @click="deleting = s.id"><Trash2 /></button>
           </div>

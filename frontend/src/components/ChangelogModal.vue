@@ -5,6 +5,7 @@ import { bridge, type UpdateCheckResult } from '../api/bridge'
 import { failure } from '../stores/app'
 import { LATEST_ANNOUNCEMENT, RELEASES_PAGE_URL, formatBytesMb } from '../changelog'
 import Overlay from './Overlay.vue'
+import MarkdownStream from './MarkdownStream.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -56,7 +57,9 @@ async function openLink(url: string) {
             <h3>{{ sec.title }}</h3>
           </div>
           <ul>
-            <li v-for="item in sec.items" :key="item">{{ item }}</li>
+            <li v-for="item in sec.items" :key="item">
+              <MarkdownStream class="changelog-item-md" :text="item" />
+            </li>
           </ul>
         </section>
       </div>
@@ -91,9 +94,11 @@ async function openLink(url: string) {
             </button>
           </div>
         </div>
-        <small v-if="updateResult.releaseNotes" class="pre-line">
-          {{ updateResult.releaseNotes }}
-        </small>
+        <MarkdownStream
+          v-if="updateResult.releaseNotes"
+          class="update-notes"
+          :text="updateResult.releaseNotes"
+        />
       </div>
       <p v-else-if="updateError" class="error">{{ updateError }}</p>
 

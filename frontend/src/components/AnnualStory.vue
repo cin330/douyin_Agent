@@ -31,6 +31,7 @@ import {
 import { preloadDouyinEmojis } from '../utils/douyinEmoji'
 import Overlay from './Overlay.vue'
 import OriginalList from './OriginalList.vue'
+import MarkdownStream from './MarkdownStream.vue'
 
 const props = defineProps<{ year: number }>()
 const app = useApp()
@@ -594,9 +595,11 @@ const evidenceAnchors = computed(() => {
             脱敏预览下，海报第 6 章采用本地零幻觉结构化标签；AI
             心象原文因可能含真实昵称与地点，仅在关闭「脱敏预览」本机复盘时展示。
           </p>
-          <div v-else-if="data.profile?.text" class="profile-excerpt">
-            {{ data.profile.text.slice(0, 320) }}{{ data.profile.text.length > 320 ? '…' : '' }}
-          </div>
+          <MarkdownStream
+            v-else-if="data.profile?.text"
+            class="profile-excerpt"
+            :text="data.profile.text"
+          />
           <p v-else class="muted-note">
             尚未生成该范围的 AI 心象摘要。点击右上角「生成
             {{ year }} 心象」，系统会按时间窗切片统计后再归纳，避免长上下文丢失细节。
@@ -734,10 +737,11 @@ canvas {
   color: var(--muted);
 }
 .profile-excerpt {
-  white-space: pre-line;
   overflow-wrap: anywhere;
   font-size: 13.5px;
   line-height: 1.7;
+  max-height: 240px;
+  overflow-y: auto;
   padding: 12px 14px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--selected) 28%, transparent);
